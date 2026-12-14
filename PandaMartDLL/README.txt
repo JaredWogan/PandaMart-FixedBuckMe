@@ -2,6 +2,33 @@ PandaMart v3.2 | Vehicle registration and map markers
 VODKA 0.7.0 and game build 1794606036
 Offline story mode only
 
+New players
+
+1. Close the game and back up your saves. Enable Native mods in stock
+   VODKA.
+2. Copy the mods folder from PandaMartDLL into the folder containing
+   vodka.exe. Merge the folders if asked.
+3. Start story mode and open your phone. Select PandaMart and press A
+   or press Y on the phone home screen.
+
+Updating PandaMart
+
+1. Close the game. Back up your game saves, phonemod-saves and
+   pandamart.ini. Keep the saves in place.
+2. Move old PandaMart plugins (phonemod*.dll or phonemod.asi) out of
+   your mods folders. Leave other mods alone.
+3. Copy the new mods folder beside vodka.exe and merge. Replace old
+   catalog photos. Choose Skip for pandamart.ini to keep your settings.
+4. Enable just one PandaMart plugin. Check for these three items
+   beside vodka.exe, then start story mode.
+
+    mods\phonemod-v3.2.dll
+    mods\pandamart.ini
+    mods\catalog\
+
+Keep all 204 photos in catalog. If you have the old ready-to-run
+edition, use a separate stock VODKA installation for the DLL.
+
 New in v3.2
 
 PandaMart registers your purchases in the garage. If a vehicle you
@@ -50,25 +77,6 @@ Police and mission characters are excluded.
 The shared phone mode was tested on stock VODKA. Running both mods
 together still needs confirmation. If you use VISE, see the notes below.
 
-Install the DLL
-
-Close the game and back up your configuration and save files.
-Move older PandaMart plugins out of your mods folders, including
-phonemod-v3.1.dll, phonemod-v3.dll, phonemod-v2.1.dll, phonemod-v2.dll,
-phonemod.dll, phonemod.asi and any preview build.
-Keep your phonemod-saves folder.
-If you changed prices, choose Skip when asked to replace pandamart.ini.
-
-Use stock VODKA with Native mods enabled. Copy the mods folder from
-this package beside vodka.exe. Allow the two mods folders to merge.
-These three items belong together.
-
-    mods\phonemod-v3.2.dll
-    mods\pandamart.ini
-    mods\catalog\
-
-Keep the catalog folder with all 204 photos beside the DLL.
-Keep only one copy of the plugin enabled.
 Check an older phonemod.ini for LARP_SHOP=0 or PHONEMOD_PHONE_SCREEN=0
 if the phone app does not appear.
 

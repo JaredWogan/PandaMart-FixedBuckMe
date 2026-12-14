@@ -1,22 +1,25 @@
 # PandaMart v3.2
-Money buys everything.
 
-PandaMart is a phone app for story mode, offline. It sells vehicles, garages, homes, businesses, a drug empire, yachts, a cruise ship, guards and bribes.
+[**Download PandaMart v3.2**](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip) · [View the showcase](https://leering.github.io/PandaMart/)
 
-[View the showcase](https://leering.github.io/PandaMart/)
+PandaMart adds a shopping app to your phone in offline story mode.
 
-## [Download PandaMart v3.2](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip)
+## New players
 
-Use stock [VODKA](https://github.com/skuza-oss/vodka) with Native mods enabled. This DLL was tested with VODKA v0.7.0 and game build 1794606036 in offline story mode.
+1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
+2. Unzip the download and open `PandaMartDLL`. Copy its **`mods` folder** into the folder containing `vodka.exe`. Merge the folders if asked.
+3. Start story mode, open your phone and select **PandaMart**. On a controller, press **A** on the icon or **Y** on the phone home screen.
 
-1. Close the game and back up your saves and configuration.
-2. If you're upgrading, move `phonemod-v3.1.dll`, `phonemod-v3.dll`, `phonemod-v2.1.dll`, `phonemod-v2.dll` and other PandaMart plugins (`phonemod.dll` or `phonemod.asi`) out of your mods folders. Keep `phonemod-saves` and any custom `pandamart.ini`.
-3. Unpack the ZIP. Copy `PandaMartDLL/mods` beside `vodka.exe` and let the folders merge. Choose **Skip** if asked to replace your custom `pandamart.ini`. Keep only `phonemod-v3.2.dll` enabled for PandaMart. Include the `catalog` folder with all 204 photos.
-4. Load story mode and open the phone. Select the **PandaMart** icon with the D-pad and press **A**. You can also press **Y** on the home screen.
+## Updating PandaMart
 
-[Installation and troubleshooting](PandaMartDLL/README.txt) covers older saves and the standalone ViceHook conflict. The old ready-to-run edition already includes PandaMart. Installing the DLL there can load the mod twice.
+1. Close the game. Back up your game saves, `phonemod-saves` and `pandamart.ini`. **Keep your saves in place.**
+2. Move old PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
+3. Unzip the new download. Copy `PandaMartDLL/mods` beside `vodka.exe` and merge. Replace old catalog photos. Choose **Skip** for `pandamart.ini` to keep your custom settings.
+4. Check that `phonemod-v3.2.dll` is the only PandaMart plugin enabled, then start story mode.
 
-You need your own game and VODKA installation. The package includes no game, VODKA or NVIDIA binaries. The DLL leaves driver settings alone.
+**Using the old ready-to-run edition?** It already includes PandaMart. Use a separate stock VODKA installation for the DLL.
+
+[Installation help and troubleshooting](PandaMartDLL/README.txt) covers older saves, VISE and ViceHook. Tested with VODKA v0.7.0 and game build 1794606036. The download includes the DLL, configuration and 204 photos. You supply the game and VODKA. The DLL leaves driver settings alone.
 
 ## What changed in v3.2
 
@@ -24,7 +27,7 @@ You need your own game and VODKA installation. The package includes no game, VOD
 - **Customization** works around the advanced tracker that could block a registered car at the shop. PandaMart checks your purchase and serial before clearing that tracker. Other trackers and street vehicles stay unchanged. Each shop still decides which models it accepts.
 - **Map markers** for unowned properties appear only on the full map. Owned properties appear on the minimap when you are nearby.
 
-[Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) · [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
+[Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) Â· [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
 
 ## Included from v3.1
 
@@ -55,7 +58,7 @@ If you previously added `PHONEMOD_WINDOW` to `phonemod.ini`, remove that line to
 - PandaMart checks for a free garage space before charging. It now ignores parking reserved for background vehicles.
 - If a delivered Coquette D10 matches the known missing-wheel and front bumper issue, stay nearby for a few seconds. The factory repair can change its paint and plate.
 
-If you already paid for a missing vehicle, check **My Vehicles → Garage** before spending again. Buying a garage does not move an earlier purchase into it.
+If you already paid for a missing vehicle, check **My Vehicles â†’ Garage** before spending again. Buying a garage does not move an earlier purchase into it.
 
 ## Source and licences
 
