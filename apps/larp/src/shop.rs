@@ -553,6 +553,10 @@ extern "C" fn player_ped_id(context: *mut Context) {
     // SAFETY: the handler as it was (the detour's trampoline).
     let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
+    pandamart_tick(original);
+}
+
+fn pandamart_tick(original: usize) {
     crate::modaddr::tick(IMAGE.load(Ordering::Relaxed), original);
     buy_from_environment();
     ask_from_environment();
@@ -914,6 +918,125 @@ fn watch_request() {
 
 /// Places the probe when `LARP_SHOP_PROBE=1`. Call before the title runs,
 /// with the image at `image`.
+#[cfg(windows)]
+mod vicehook_bridge {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleA(name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn GetModuleHandleExA(flags: u32, address: *const u8, module: *mut *mut c_void) -> i32;
+    }
+
+    type Register = unsafe extern "C" fn(*mut c_void, extern "C" fn());
+    type Wait = unsafe extern "C" fn(u32);
+    type Init = unsafe extern "C" fn(u64);
+    type Call = unsafe extern "C" fn() -> *const u64;
+
+    struct Api {
+        wait: Wait,
+        init: Init,
+        call: Call,
+    }
+
+    static API: OnceLock<Api> = OnceLock::new();
+    static READY: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn player_adapter(context: *mut Context) {
+        let Some(api) = API.get() else { return };
+        if context.is_null() {
+            return;
+        }
+
+        unsafe {
+            (api.init)(0x6471f11ff69d8a77);
+            let result = (api.call)();
+
+            if !result.is_null() && !(*context).results.is_null() {
+                std::ptr::copy_nonoverlapping(
+                    result,
+                    (*context).results,
+                    2
+                );
+            }
+        }
+    }
+
+    extern "C" fn vicehook_script_main() {
+        let Some(api) = API.get() else { return };
+
+        tracing::info!("ViceHook bridge: script fiber started");
+
+        loop {
+            if READY.load(Ordering::Acquire) {
+                pandamart_tick(player_adapter as *const () as usize);
+            }
+
+            unsafe {
+                (api.wait)(0);
+            }
+        }
+    }
+
+    pub(super) fn install() -> bool {
+        unsafe {
+            let host = GetModuleHandleA(b"ViceHook.dll\0".as_ptr());
+
+            if host.is_null() {
+                return false;
+            }
+
+            let register = GetProcAddress(host, b"scriptRegister\0".as_ptr());
+            let wait = GetProcAddress(host, b"scriptWait\0".as_ptr());
+            let init = GetProcAddress(host, b"nativeInit\0".as_ptr());
+            let call = GetProcAddress(host, b"nativeCall\0".as_ptr());
+
+            if register.is_null() || wait.is_null() ||
+                init.is_null() || call.is_null() {
+                tracing::warn!("ViceHook bridge: required exports missing");
+                return false;
+            }
+
+            let mut module = std::ptr::null_mut();
+
+            if GetModuleHandleExA(
+                0x00000004 | 0x00000001,
+                vicehook_script_main as *const () as *const u8,
+                &mut module
+            ) == 0 {
+                tracing::warn!("ViceHook bridge: module lookup failed");
+                return false;
+            }
+
+            if API.set(Api {
+                wait: std::mem::transmute::<*mut c_void, Wait>(wait),
+                init: std::mem::transmute::<*mut c_void, Init>(init),
+                call: std::mem::transmute::<*mut c_void, Call>(call),
+            }).is_err() {
+                return false;
+            }
+
+            ORIGINAL.store(
+                player_adapter as *const () as usize,
+                Ordering::Release
+            );
+
+            let register: Register = std::mem::transmute(register);
+            register(module, vicehook_script_main);
+
+            tracing::info!("ViceHook bridge: script registered");
+            true
+        }
+    }
+
+    pub(super) fn ready() {
+        READY.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) fn install(image: usize) {
     let probe = std::env::var("LARP_SHOP_PROBE").as_deref() == Ok("1");
     let shop = std::env::var("LARP_SHOP").as_deref() == Ok("1");
@@ -1006,12 +1129,22 @@ pub(crate) fn install(image: usize) {
     // SAFETY: a native handler of this exact image; the displaced bytes are
     // found by decoding and refused if they hold or are the target of a
     // branch; the hook has the handler's signature; no title code runs yet.
+    #[cfg(windows)]
+    let vicehook_active = crate::modaddr::in_dll() && vicehook_bridge::install();
+
+    #[cfg(not(windows))]
+    let vicehook_active = false;
+
+    if vicehook_active {
+        tracing::info!("shop probe: ViceHook compatibility mode");
+    } else {
     match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
         Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
         Err(e) => {
             tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
             return;
         }
+    }
     }
     if shop {
         let at = image + PHONE_LIST;
@@ -1054,11 +1187,17 @@ pub(crate) fn install(image: usize) {
             }
         }
     }
+    #[cfg(windows)]
+    if vicehook_active {
+        vicehook_bridge::ready();
+    }
+
     if std::env::var_os("LARP_SHOP_SPAWN").is_none() {
         return;
     }
     let at = image + CREATE_VEHICLE;
     // SAFETY: as above, for the spawn native's handler.
+
     match unsafe { larp_loader::detour_found(at, at + 0x30, create_vehicle as *const () as usize, &CREATE_ORIGINAL) } {
         Ok(()) => tracing::info!("shop spawn: the title's spawn calls are watched"),
         Err(e) => tracing::warn!("shop spawn: the spawn native at title+{CREATE_VEHICLE:#x} not detoured: {e}"),
