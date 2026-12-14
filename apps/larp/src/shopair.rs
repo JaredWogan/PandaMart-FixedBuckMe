@@ -1,0 +1,1088 @@
+//! Private flights. The helicopter and its pilot belong to the maker thread.
+//! A scripted flight path moves the aircraft with the passenger in its seat.
+
+use super::{
+    CREATE_PED, DOES_ENTITY_EXIST, FREEZE_ENTITY_POSITION, GET_ENTITY_COORDS, GET_ENTITY_MODEL, GET_INTERIOR_FROM_ENTITY, LOS_PROBE,
+    REQUEST_COLLISION_AT_COORD, SET_ENTITY_AS_MISSION_ENTITY, SET_ENTITY_COORDS_NO_OFFSET, SET_ENTITY_ROTATION, SHAPE_RESULT, TASK_PIN, TASK_UNPIN,
+    call, dims, lottest, mm3, place, read_u64, rides::Command, spawn_allowed, token_of, unplace, with_program,
+};
+use crate::modaddr::Addr;
+use crate::shopprompt::{self, Source};
+use larp_hle::settings::shop as menu;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+type Pos = [f32; 3];
+type Entity = [u64; 2];
+type Task = (usize, [u64; 4]);
+const NONE: Entity = [0; 2];
+const PED_TASK: u64 = 0x50c4_00f3_3d4a_0d55;
+
+/// The same Task<Ped> as guards::make. The caller finishes it on the
+/// maker thread with lottest::poll, even for a cancelled request.
+///
+/// # Safety
+/// Called from the maker's script with its Native module and a loaded
+/// ped model. Position is at the feet and heading is in degrees.
+pub(super) unsafe fn start_driver(image: usize, native: usize, model: u64, pos: Pos, heading: f32) -> Option<Task> {
+    if !spawn_allowed(image) || image + TASK_PIN == 0 || image + TASK_UNPIN == 0 {
+        return None;
+    }
+    let token = token_of(native, PED_TASK)?;
+    let q = place(pos);
+    let cells = [model, q[0], q[1], u64::from(heading.to_radians().to_bits()), 0, 1, 0, 0, 0, 1, 0, 0, u64::from(token)];
+    let mut holder = [0u64; 4];
+    // SAFETY: CREATE_PED returns a Task<Ped> in the current program.
+    // Pin before removing its Native frame, as in shopguards.
+    let task = unsafe {
+        with_program(image, native, || {
+            let task = call(image + CREATE_PED, &cells)[0] as usize;
+            if task != 0 {
+                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                pin(holder.as_mut_ptr(), task as u64);
+            }
+            task
+        })
+    }?;
+    let header = read_u64(task)? as usize;
+    (holder[0] as u32 != 0 && (native..native + 0x400_0000).contains(&header)).then_some((task, holder))
+}
+
+// These signatures are shared with the lot, guards, and photo shoots.
+const REQUEST_MODEL: Addr = Addr(0x446_1060);
+const MODEL_LOADED: Addr = Addr(0x446_95e0);
+const MODEL_RELEASE: Addr = Addr(0x446_0770);
+// While the helicopter is high above a marker, the city can be drawn
+// without its ground collision. Stream the target as the photo survey does.
+const STREAM_AT: Addr = Addr(0x446_a220);
+const CLEAR_STREAM: Addr = Addr(0x445_c750);
+const ENGINE_ON: Addr = Addr(0x4a9_3160);
+const ON_GROUND: Addr = Addr(0x4a9_4020);
+const INTO_VEHICLE: Addr = Addr(0x4bf_8ea0);
+const IN_VEHICLE: Addr = Addr(0x4bf_5fa0);
+const IN_ANY: Addr = Addr(0x4bf_5e90);
+const PED_IN_SEAT: Addr = Addr(0x4a8_5110);
+const FREE_SEAT: Addr = Addr(0x4a8_a720);
+const LEAVE: Addr = Addr(0x44c_7440);
+const BLOCK_EVENTS: Addr = Addr(0x4bd_5cb0);
+const PILOT_RELEASE: Addr = Addr(0x3c1_2f70);
+const VEHICLE_RELEASE: Addr = Addr(0x3c1_3060);
+const DELETE_PED: Addr = Addr(0x4bc_9280);
+const DELETE_VEHICLE: Addr = Addr(0x4a8_0530);
+const PASSENGERS: Addr = Addr(0x4a8_4370);
+const GROUND_Z: Addr = Addr(0x3e8_5910);
+const WATER_HEIGHT: Addr = Addr(0x4a8_79a0);
+const DEAD: Addr = Addr(0x4bd_0030);
+const CUTSCENE: Addr = Addr(0x4bf_56c0);
+const SWITCHING: Addr = Addr(0x445_fe00);
+const DRIVER_SEAT: u64 = u32::MAX as u64;
+const AIRCRAFT: &str = "swift";
+// The uniformed model already used by the ship's crew.
+const PILOT: &str = "s_m_x_aa_yachtcaptainmid_00";
+
+static FLIGHT: Mutex<Option<Flight>> = Mutex::new(None);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) fn active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+// Missing optional natives resolve to zero. In particular a missing water,
+// motion or boarding query must not be mistaken for a clear landing site.
+fn available(image: usize) -> bool {
+    [
+        TASK_PIN,
+        TASK_UNPIN,
+        super::THREAD_ID,
+        super::GET_SAFE_COORD_FOR_PED,
+        CREATE_PED,
+        DOES_ENTITY_EXIST,
+        GET_ENTITY_MODEL,
+        GET_ENTITY_COORDS,
+        GET_INTERIOR_FROM_ENTITY,
+        FREEZE_ENTITY_POSITION,
+        SET_ENTITY_AS_MISSION_ENTITY,
+        SET_ENTITY_COORDS_NO_OFFSET,
+        SET_ENTITY_ROTATION,
+        REQUEST_COLLISION_AT_COORD,
+        STREAM_AT,
+        CLEAR_STREAM,
+        LOS_PROBE,
+        SHAPE_RESULT,
+        GROUND_Z,
+        WATER_HEIGHT,
+        DEAD,
+        IN_VEHICLE,
+        IN_ANY,
+        PED_IN_SEAT,
+        FREE_SEAT,
+        PASSENGERS,
+        INTO_VEHICLE,
+        LEAVE,
+        ENGINE_ON,
+        ON_GROUND,
+        BLOCK_EVENTS,
+        REQUEST_MODEL,
+        MODEL_LOADED,
+        MODEL_RELEASE,
+        PILOT_RELEASE,
+        VEHICLE_RELEASE,
+        DELETE_PED,
+        DELETE_VEHICLE,
+        CUTSCENE,
+        SWITCHING,
+    ]
+    .into_iter()
+    .all(|key| image + key != 0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    SearchPickup,
+    Aircraft,
+    Pilot,
+    Seat,
+    Approach,
+    Waiting,
+    Boarding,
+    Climb,
+    Cruise,
+    SearchLanding,
+    LineUp,
+    Descent,
+    Exit,
+}
+
+struct Flight {
+    generation: u64,
+    client: Entity,
+    target: Pos,
+    pickup: Pos,
+    phase: Phase,
+    since: u64,
+    last: u64,
+    next: u64,
+    trial: usize,
+    task: Option<Task>,
+    heli: Entity,
+    pilot: Entity,
+    pos: Pos,
+    heading: f32,
+    skid: f32,
+    rotor: f32,
+    speed: f32,
+    altitude: f32,
+    landing: Pos,
+    cancelled: bool,
+    returning: bool,
+    streaming: bool,
+    models: bool,
+    owner: u32,
+}
+
+impl Flight {
+    fn new(me: Entity, from: Pos, to: Pos, now: u64) -> Self {
+        Self {
+            generation: crate::modsave::generation(),
+            client: me,
+            // Map pins can include a missing-ground sentinel. Never ask
+            // the streamer for collision at the sentinel's altitude.
+            target: [to[0], to[1], to[2].clamp(0.0, 400.0)],
+            pickup: from,
+            phase: Phase::SearchPickup,
+            since: now,
+            last: now,
+            next: now,
+            trial: 0,
+            task: None,
+            heli: NONE,
+            pilot: NONE,
+            pos: from,
+            heading: heading(from, to),
+            skid: 0.0,
+            rotor: 0.0,
+            speed: 0.0,
+            altitude: cruise_z(from, to),
+            landing: from,
+            cancelled: false,
+            returning: false,
+            streaming: false,
+            models: false,
+            owner: 0,
+        }
+    }
+
+    fn change(&mut self, phase: Phase, now: u64) {
+        tracing::info!("air: {:?} to {phase:?} after {} ms at {:?}", self.phase, now.saturating_sub(self.since), self.pos);
+        self.phase = phase;
+        self.since = now;
+        self.next = now;
+        self.speed = 0.0;
+    }
+
+    fn course(&self) -> Pos {
+        if self.returning { self.pickup } else { self.target }
+    }
+
+    fn abort(&mut self, now: u64) {
+        if self.cancelled {
+            return;
+        }
+        self.cancelled = true;
+        match self.phase {
+            Phase::Climb | Phase::Cruise | Phase::SearchLanding | Phase::LineUp | Phase::Descent => {
+                self.returning = true;
+                self.trial = 0;
+                self.change(Phase::Climb, now);
+                menu::status("Flight cancelled. Returning to the pickup point.");
+            }
+            Phase::Exit => {}
+            _ => menu::status("Helicopter pickup cancelled."),
+        }
+    }
+}
+
+fn distance(a: Pos, b: Pos) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+fn heading(a: Pos, b: Pos) -> f32 {
+    (a[0] - b[0]).atan2(b[1] - a[1])
+}
+
+fn cruise_z(a: Pos, b: Pos) -> f32 {
+    // Map markers often carry no useful ground height. The actual touchdown
+    // height comes from streamed collision only, after the aircraft arrives.
+    300.0f32.max(a[2] + 120.0).max(b[2].clamp(0.0, 400.0) + 100.0)
+}
+
+fn valid_route(a: Pos, b: Pos) -> bool {
+    a.into_iter().chain(b).all(|v| v.is_finite() && v.abs() <= 30_000.0)
+        && (-10.0..=500.0).contains(&a[2])
+        && (100.0..=25_000.0).contains(&distance(a, b))
+}
+
+/// Stop within the distance left. Limit each step after a hitch or pause.
+fn advance(speed: &mut f32, left: f32, limit: f32, accel: f32, dt: f32) -> f32 {
+    *speed = (*speed + accel * dt).min(limit).min((2.0 * accel * left).sqrt());
+    (*speed * dt).min(left)
+}
+
+fn vertical(f: &mut Flight, z: f32, speed: f32, dt: f32) -> bool {
+    let dz = z - f.pos[2];
+    let d = advance(&mut f.speed, dz.abs(), speed, 6.0, dt);
+    f.pos[2] += d.copysign(dz);
+    d >= dz.abs()
+}
+
+fn horizontal(f: &mut Flight, to: Pos, limit: f32, dt: f32) -> bool {
+    let left = distance(f.pos, to);
+    if left <= 0.05 {
+        f.pos[0] = to[0];
+        f.pos[1] = to[1];
+        return true;
+    }
+    let turn = (heading(f.pos, to) - f.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    f.heading += turn.clamp(-0.9 * dt, 0.9 * dt);
+    if turn.abs() > 0.2 {
+        return false;
+    }
+    let d = advance(&mut f.speed, left, limit, 8.0, dt);
+    f.pos[0] += (to[0] - f.pos[0]) * (d / left);
+    f.pos[1] += (to[1] - f.pos[1]) * (d / left);
+    d >= left
+}
+
+fn candidate(origin: Pos, pickup: bool, i: usize) -> Pos {
+    if i == 0 && !pickup {
+        return origin;
+    }
+    let k = if pickup { i } else { i - 1 };
+    let angle = k as f32 * 2.399_963_1;
+    let radius = if pickup { 13.0 + 6.0 * (k / 8) as f32 } else { 14.0 + 12.0 * (k / 10) as f32 };
+    [origin[0] + radius * angle.cos(), origin[1] + radius * angle.sin(), origin[2]]
+}
+
+// As in shopphotos::ground and shopphotos::sight. A missing probe result
+// must never be taken as permission to put the skids on the ground.
+unsafe fn ground(image: usize, p: Pos) -> Option<f32> {
+    let (mut z, mut normal) = ([0u64; 4], [0u64; 4]);
+    let q = place(p);
+    // SAFETY: maker thread, outputs each have room for a whole vector.
+    let ok = unsafe { call(image + GROUND_Z, &[q[0], q[1], z.as_mut_ptr() as u64, normal.as_mut_ptr() as u64])[0] & 0xff != 0 };
+    let z = f32::from_bits(z[0] as u32);
+    (ok && z.is_finite() && z > -10.0 && z < 550.0).then_some(z)
+}
+
+/// Keep the result code so an unfinished probe can be distinguished from
+/// an obstruction. Neither permits landing.
+unsafe fn probe(image: usize, a: Pos, b: Pos, ignore: Entity) -> Result<(), u32> {
+    let (a, b) = (place(a), place(b));
+    let (mut hit, mut end, mut normal, mut entity) = ([0u64; 4], [0u64; 4], [0u64; 4], [0u64; 4]);
+    // SAFETY: synchronous LOS probe, including its ignored two-cell entity.
+    unsafe {
+        let h = call(image + LOS_PROBE, &[a[0], a[1], b[0], b[1], 511, ignore[0], ignore[1], 0])[0];
+        let status = call(
+            image + SHAPE_RESULT,
+            &[h, hit.as_mut_ptr() as u64, end.as_mut_ptr() as u64, normal.as_mut_ptr() as u64, entity.as_mut_ptr() as u64, 0],
+        )[0] as u32;
+        if status == 2 && hit[0] as u32 == 0 { Ok(()) } else { Err(status) }
+    }
+}
+
+unsafe fn clear(image: usize, a: Pos, b: Pos, ignore: Entity) -> bool {
+    // SAFETY: the caller supplies a live maker thread and probe coordinates.
+    unsafe { probe(image, a, b, ignore) }.is_ok()
+}
+
+// Open airfields may lack both road and pedestrian nodes. Only accept low,
+// flat ground with two complete rings of dry samples well beyond the rotor.
+fn open_field(z: f32, mut dry_height: impl FnMut(f32, f32) -> Option<f32>) -> bool {
+    (0.5..=5.0).contains(&z) && (0..8).all(|j| {
+        let (s, c) = (j as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        [11.0, 23.0].into_iter().all(|r| {
+            dry_height(c * r, s * r).is_some_and(|h| (h - z).abs() <= 0.65)
+        })
+    })
+}
+
+unsafe fn pad(image: usize, f: &Flight, at: Pos, pickup: bool) -> Option<Pos> {
+    let [x, y, base] = at;
+    let mut water = [0u64; 4];
+    let report = |why: std::fmt::Arguments<'_>| {
+        if std::env::var("LARP_SHOP_WHERE").as_deref() == Ok("1") {
+            tracing::info!("air: {:?} #{} at {at:.2?} radius {:.2}: {why}", f.phase, f.trial, f.rotor);
+        }
+    };
+    let ray = |status: u32| if status == 2 { "hit" } else { "no result" };
+    // SAFETY: the same streamed ground, water and sight queries as the
+    // photo shoots. Check the skids, rotor disk and vertical approach.
+    unsafe {
+        let known_floor = pickup || f.returning;
+        let Some(z) = ground(image, [x, y, (base + 45.0).min(f.altitude - 10.0)]) else {
+            report(format_args!("no ground at centre"));
+            return None;
+        };
+        if known_floor && (z - base).abs() > 3.0 {
+            report(format_args!("wrong level, ground {z:.2}"));
+            return None;
+        }
+        // Do not strand the passenger on a rooftop. At a waypoint there is
+        // no known walking height. Prefer a path or road at the landing
+        // level. Returns use the proven pickup level.
+        if !known_floor {
+            let q = place([x, y, z + 0.5]);
+            let mut walk = [0u64; 4];
+            let ok = call(image + super::GET_SAFE_COORD_FOR_PED, &[q[0], q[1], 1, walk.as_mut_ptr() as u64, 0])[0] & 0xff != 0;
+            let at = [x, y, z];
+            // The road can be streamed before the pedestrian mesh.
+            if !(ok && walkable(at, unplace(&walk))) && !super::rides::node(image, at).is_some_and(|(p, _)| near_road(at, p)) {
+                if !open_field(z, |dx, dy| {
+                    let p = [x + dx, y + dy, z + 4.0];
+                    let h = ground(image, p)?;
+                    let q = place(p);
+                    let wet = call(image + WATER_HEIGHT, &[q[0], q[1], water.as_mut_ptr() as u64])[0] & 0xff != 0
+                        && f32::from_bits(water[0] as u32) > h - 0.4;
+                    (!wet).then_some(h)
+                }) {
+                    report(format_args!("no accessible path, road or open field at {z:.2}"));
+                    return None;
+                }
+            }
+        }
+        let q = place([x, y, z + 4.0]);
+        if call(image + WATER_HEIGHT, &[q[0], q[1], water.as_mut_ptr() as u64])[0] & 0xff != 0 && f32::from_bits(water[0] as u32) > z - 0.4 {
+            report(format_args!("water {:.2}, ground {z:.2}", f32::from_bits(water[0] as u32)));
+            return None;
+        }
+        if let Err(status) = probe(image, [x, y, z + 0.5], [x, y, f.altitude - 9.0], f.heli) {
+            report(format_args!("centre approach {} (status {status})", ray(status)));
+            return None;
+        }
+        for j in 0..8 {
+            let (s, c) = (j as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let Some(floor) = ground(image, [x + c * 2.6, y + s * 2.6, z + 4.0]) else {
+                report(format_args!("no ground under skid {j}"));
+                return None;
+            };
+            if (floor - z).abs() > 0.4 {
+                report(format_args!("uneven skid {j}, delta {:.2}", floor - z));
+                return None;
+            }
+            let (u, v) = (x + c * f.rotor, y + s * f.rotor);
+            if let Err(status) = probe(image, [x, y, z + 1.1], [u, v, z + 1.1], f.heli) {
+                report(format_args!("radial {j} {} (status {status})", ray(status)));
+                return None;
+            }
+            if let Err(status) = probe(image, [u, v, z + 1.5], [u, v, f.altitude - 9.0], f.heli) {
+                report(format_args!("rotor approach {j} {} (status {status})", ray(status)));
+                return None;
+            }
+        }
+        let site = [x, y, z];
+        match super::vehicle_within(image, site, f.rotor) {
+            Some(false) => {
+                report(format_args!("clear, ground {z:.2}"));
+                Some(site)
+            }
+            blocked => {
+                report(format_args!("{}", if blocked.is_some() { "vehicle nearby" } else { "vehicle check unavailable" }));
+                None
+            }
+        }
+    }
+}
+
+fn walkable(site: Pos, path: Pos) -> bool {
+    distance(site, path) <= 8.0 && (site[2] - path[2]).abs() <= 1.5
+}
+
+fn near_road(site: Pos, road: Pos) -> bool {
+    distance(site, road) <= 45.0 && (site[2] - road[2]).abs() <= 3.0
+}
+
+unsafe fn exists(image: usize, e: Entity) -> bool {
+    // SAFETY: opaque handle checked before using the entity.
+    e != NONE && unsafe { call(image + DOES_ENTITY_EXIST, &e)[0] & 0xff != 0 }
+}
+
+unsafe fn belongs(image: usize, e: Entity, model: &str) -> bool {
+    // SAFETY: validate the handle before reading a possibly recycled model.
+    unsafe { exists(image, e) && call(image + GET_ENTITY_MODEL, &e)[0] == mm3(model) }
+}
+
+unsafe fn aboard(image: usize, ped: Entity, heli: Entity) -> bool {
+    // SAFETY: both entities are live on this script thread.
+    unsafe { call(image + IN_VEHICLE, &[ped[0], ped[1], heli[0], heli[1], 0, 0, 0])[0] & 0xff != 0 }
+}
+
+unsafe fn position(image: usize, f: &Flight) {
+    let h = f.heli;
+    let q = place(f.pos);
+    let pitch = if matches!(f.phase, Phase::Cruise | Phase::LineUp) { -(f.speed * 0.002).min(0.1) } else { 0.0 };
+    let r = place([pitch, 0.0, f.heading]);
+    // SAFETY: move the aircraft only. The title owns both seat attachments.
+    unsafe {
+        call(image + SET_ENTITY_COORDS_NO_OFFSET, &[h[0], h[1], q[0], q[1], 0, 0, 0, 0]);
+        call(image + SET_ENTITY_ROTATION, &[h[0], h[1], r[0], r[1], 2, 1]);
+    }
+}
+
+fn prompt(distance: f32, text: impl Into<String>) {
+    shopprompt::offer(Source::Ride, Some((distance, text.into())));
+}
+
+unsafe fn free_models(image: usize, f: &mut Flight) {
+    if f.models {
+        // SAFETY: paired with the two requests at dispatch.
+        unsafe {
+            call(image + MODEL_RELEASE, &[mm3(AIRCRAFT)]);
+            call(image + MODEL_RELEASE, &[mm3(PILOT)]);
+        }
+        f.models = false;
+    }
+}
+
+unsafe fn release(image: usize, f: &mut Flight) {
+    // SAFETY: release only the two entities made for this trip. Never
+    // delete a vehicle from under a passenger or move the player manually.
+    unsafe {
+        free_models(image, f);
+        let mut h = f.heli;
+        let mut p = f.pilot;
+        if belongs(image, h, AIRCRAFT) {
+            // A pickup cancelled on approach must not drop a frozen
+            // aircraft onto the street. Never remove a passenger's aircraft.
+            let airborne_pickup = matches!(f.phase, Phase::Aircraft | Phase::Pilot | Phase::Seat | Phase::Approach);
+            let seats = call(image + PASSENGERS, &h)[0] as i32;
+            let empty = airborne_pickup
+                && (1..=15).contains(&seats)
+                && (0..seats).all(|seat| call(image + FREE_SEAT, &[h[0], h[1], seat as u64])[0] & 0xff != 0);
+            let driver = call(image + PED_IN_SEAT, &[h[0], h[1], DRIVER_SEAT]);
+            let driver = [driver[0], driver[1]];
+            let our_driver = belongs(image, p, PILOT);
+            if empty && (driver == NONE || driver == p && our_driver) && (!exists(image, f.client) || !aboard(image, f.client, h)) {
+                if our_driver {
+                    call(image + DELETE_PED, &[p.as_mut_ptr() as u64]);
+                }
+                call(image + DELETE_VEHICLE, &[h.as_mut_ptr() as u64]);
+            }
+            if belongs(image, f.heli, AIRCRAFT) {
+                h = f.heli;
+                call(image + FREEZE_ENTITY_POSITION, &[h[0], h[1], 0]);
+                call(image + VEHICLE_RELEASE, &[h.as_mut_ptr() as u64]);
+            }
+        }
+        if belongs(image, p, PILOT) {
+            call(image + BLOCK_EVENTS, &[p[0], p[1], 0]);
+            call(image + PILOT_RELEASE, &[p.as_mut_ptr() as u64]);
+        }
+    }
+}
+
+unsafe fn driver_in_seat(image: usize, f: &Flight) -> bool {
+    // SAFETY: the flight's live aircraft, driver's seat as in the parking lot.
+    unsafe {
+        let v = call(image + PED_IN_SEAT, &[f.heli[0], f.heli[1], DRIVER_SEAT]);
+        [v[0], v[1]] == f.pilot && belongs(image, f.pilot, PILOT) && call(image + DEAD, &[f.pilot[0], f.pilot[1], 1])[0] & 0xff == 0
+    }
+}
+
+/// Show the distance and the map bearing as the aircraft arrives.
+fn bearing(a: Pos, b: Pos) -> &'static str {
+    let octant = (-heading(a, b) / std::f32::consts::FRAC_PI_4).round() as i32;
+    ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][octant.rem_euclid(8) as usize]
+}
+
+unsafe fn search_pickup(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<&'static str> {
+    if now.saturating_sub(f.since) > 20_000 {
+        return Some("Helicopter unavailable. Try again in an open area.");
+    }
+    if now < f.next {
+        return None;
+    }
+    f.next = now + 60;
+    let key = mm3(AIRCRAFT);
+    // SAFETY: the model must be streamed and have valid dimensions before
+    // calculating the height of the skids and radius of the clear area.
+    unsafe {
+        if call(image + MODEL_LOADED, &[key])[0] & 0xff == 0 || call(image + MODEL_LOADED, &[mm3(PILOT)])[0] & 0xff == 0 {
+            return None;
+        }
+        let Some((lo, hi)) = dims(image, key) else { return Some("The helicopter is unavailable.") };
+        f.skid = (-lo[2]).clamp(0.5, 3.0) + 0.08;
+        f.rotor = (-lo[1]).max(hi[1]).max(-lo[0]).max(hi[0]).max(7.0) + 0.75;
+        let trial = candidate(f.pickup, true, f.trial);
+        f.trial += 1;
+        let Some(site) = pad(image, f, trial, true) else {
+            return (f.trial == 48).then_some("No room to land. Try again in an open area.");
+        };
+        if !spawn_allowed(image) {
+            return Some("The helicopter is unavailable. Try again later.");
+        }
+        f.pickup = site;
+        f.pos = [site[0], site[1], site[2] + 35.0];
+        f.heading = heading(site, f.target);
+        f.owner = call(image + super::THREAD_ID, &[])[0] as u32;
+        f.task = lottest::start_vehicle(image, native, key, [site[0], site[1], f.pos[2], f.heading.to_degrees()]);
+        if f.task.is_none() {
+            return Some("The helicopter is unavailable.");
+        }
+        f.change(Phase::Aircraft, now);
+        f.trial = 0;
+    }
+    None
+}
+
+unsafe fn finish_task(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<&'static str> {
+    let Some((task, holder)) = f.task.as_mut() else { return Some("The pickup is unavailable.") };
+    // SAFETY: the pinned creation task belongs to this maker. lottest::poll
+    // unpins on completion or timeout, even if the client cancelled.
+    unsafe {
+        let Some((e, status)) = lottest::poll(image, *task, holder, f.since, now) else {
+            return (now.saturating_sub(f.since) > 31_000).then_some("The pickup did not respond.");
+        };
+        f.task = None;
+        tracing::info!("air: {:?} task returned status {status}, handle {e:x?}", f.phase);
+        if !belongs(image, e, if f.phase == Phase::Aircraft { AIRCRAFT } else { PILOT }) {
+            return Some("The helicopter is unavailable.");
+        }
+        call(image + SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
+        if f.phase == Phase::Aircraft {
+            f.heli = e;
+            if f.cancelled {
+                return Some("Helicopter pickup cancelled.");
+            }
+            call(image + FREEZE_ENTITY_POSITION, &[e[0], e[1], 1]);
+            call(image + ENGINE_ON, &[e[0], e[1], 1, 1, 0]);
+            position(image, f);
+            f.task = start_driver(image, native, mm3(PILOT), f.pickup, f.heading.to_degrees());
+            if f.task.is_none() {
+                return Some("No pilot is available.");
+            }
+            f.change(Phase::Pilot, now);
+        } else {
+            f.pilot = e;
+            free_models(image, f);
+            if f.cancelled {
+                return Some("Helicopter pickup cancelled.");
+            }
+            if !belongs(image, f.heli, AIRCRAFT) || call(image + FREE_SEAT, &[f.heli[0], f.heli[1], DRIVER_SEAT])[0] & 0xff == 0 {
+                return Some("The helicopter is unavailable.");
+            }
+            call(image + BLOCK_EVENTS, &[e[0], e[1], 1]);
+            call(image + INTO_VEHICLE, &[e[0], e[1], f.heli[0], f.heli[1], DRIVER_SEAT]);
+            f.change(Phase::Seat, now);
+        }
+    }
+    None
+}
+
+/// Recheck the skids' footprint after streaming and again near touchdown.
+/// End the rays below the cabin to avoid counting its own occupants.
+unsafe fn final_clear(image: usize, f: &Flight, at: Pos) -> bool {
+    let [x, y, z] = at;
+    let top = (f.pos[2] - f.skid - 0.2).min(z + 15.0);
+    if top <= z + 0.7 {
+        return true;
+    }
+    // SAFETY: the same static collision and dynamic-occupancy checks as pad.
+    unsafe {
+        for [dx, dy] in [[0.0, 0.0], [-2.0, 0.0], [2.0, 0.0], [0.0, -2.0], [0.0, 2.0]] {
+            if !clear(image, [x + dx, y + dy, z + 0.5], [x + dx, y + dy, top], f.heli) {
+                return false;
+            }
+        }
+        let Some(floor) = ground(image, [x, y, top]) else { return false };
+        (floor - z).abs() <= 0.45
+    }
+}
+
+unsafe fn descend(image: usize, f: &mut Flight, now: u64, dt: f32) -> Option<&'static str> {
+    let pickup = f.phase == Phase::Approach;
+    let site = if pickup { f.pickup } else { f.landing };
+    let h = f.heli;
+    let left = f.pos[2] - site[2] - f.skid;
+    // SAFETY: the current flight's validated vehicle. Touchdown is the only
+    // place we ask the game to settle the aircraft on its landing gear.
+    unsafe {
+        if now >= f.next {
+            f.next = now + 250;
+            call(image + REQUEST_COLLISION_AT_COORD, &place(site));
+            if left < 40.0 && !final_clear(image, f, site) {
+                if pickup {
+                    return Some("The pickup area is blocked. Try again in an open area.");
+                }
+                f.change(Phase::Climb, now);
+                menu::status("Landing area blocked. Looking for another spot.");
+                return None;
+            }
+        }
+        let limit = (left * 0.65).clamp(1.1, if pickup { 7.0 } else { 17.0 });
+        let landed = vertical(f, site[2] + f.skid, limit, dt);
+        position(image, f);
+        if landed {
+            call(image + ON_GROUND, &[h[0], h[1], 0, 0, 0]);
+            // The route is predictive. Confirm the actual aircraft reached
+            // the site before cutting power or asking the passenger to exit.
+            let actual = unplace(&call(image + GET_ENTITY_COORDS, &[h[0], h[1], 1]));
+            if !walkable(f.pos, actual) || distance(f.pos, actual) > 1.5 {
+                if pickup {
+                    return Some("The helicopter could not land.");
+                }
+                prompt(0.0, "Waiting for the helicopter to settle.");
+                return None;
+            }
+            call(image + ENGINE_ON, &[h[0], h[1], 0, 1, 1]);
+            if pickup {
+                f.change(Phase::Waiting, now);
+                menu::status("Your helicopter has landed. Hold Y within 15 m to board.");
+            } else {
+                let [m, n] = f.client;
+                f.change(Phase::Exit, now);
+                call(image + LEAVE, &[m, n, 0, 0]);
+                menu::status(if f.returning { "Back at the pickup point." } else { "The helicopter has landed." });
+            }
+        }
+    }
+    None
+}
+
+// Hold from outside the rotor disk. The first open pickup is 13 m away.
+fn can_board(from: Pos, site: Pos) -> bool {
+    distance(from, site) <= 15.0 && (from[2] - site[2]).abs() < 3.0
+}
+
+unsafe fn board(image: usize, f: &mut Flight, now: u64, my_pos: Pos, aboard_now: bool) -> Option<&'static str> {
+    let [m, n] = f.client;
+    let h = f.heli;
+    let d = distance(my_pos, f.pickup);
+    let elapsed = now.saturating_sub(f.since);
+    // SAFETY: only after touchdown and the player's hold. Recheck the pilot,
+    // seat and player before seating them, without pathing under a rotor.
+    unsafe {
+        if aboard_now {
+            if !driver_in_seat(image, f) {
+                return Some("The pilot is no longer at the controls.");
+            }
+            if f.phase != Phase::Boarding || elapsed >= 1200 {
+                call(image + ENGINE_ON, &[h[0], h[1], 1, 1, 0]);
+                f.pos = unplace(&call(image + GET_ENTITY_COORDS, &[h[0], h[1], 1]));
+                f.change(Phase::Climb, now);
+                menu::status("Taking off. Cancel the flight to return to the pickup point.");
+            }
+        } else if d > 150.0 || elapsed > 120_000 {
+            return Some("The helicopter pickup expired.");
+        } else if f.phase == Phase::Waiting {
+            if can_board(my_pos, f.pickup) {
+                prompt(d, "Hold Y   Board the helicopter");
+                if shopprompt::pressed(Source::Ride)
+                    && driver_in_seat(image, f)
+                    && call(image + FREE_SEAT, &[h[0], h[1], 0])[0] & 0xff != 0
+                    && call(image + IN_ANY, &[m, n, 0, 0, 0])[0] & 0xff == 0
+                {
+                    call(image + INTO_VEHICLE, &[m, n, h[0], h[1], 0]);
+                    f.change(Phase::Boarding, now);
+                }
+            } else {
+                prompt(d, format!("Helicopter · {} · {d:.0} m", bearing(my_pos, f.pickup)));
+            }
+        } else if elapsed > 3000 {
+            f.change(Phase::Waiting, now);
+            menu::status("The seat was not available. Hold Y to try again.");
+        }
+    }
+    None
+}
+
+unsafe fn travel(image: usize, f: &mut Flight, now: u64, dt: f32) {
+    let course = f.course();
+    let left = distance(f.pos, course);
+    // SAFETY: currents are finite and the aircraft is still occupied. Probe
+    // ahead in cruise. A blocked route climbs before making forward progress.
+    unsafe {
+        match f.phase {
+            Phase::Climb => {
+                if vertical(f, f.altitude, 18.0, dt) {
+                    f.change(Phase::Cruise, now);
+                }
+            }
+            Phase::Cruise => {
+                if now >= f.next {
+                    f.next = now + 240;
+                    if left <= 400.0 {
+                        call(image + REQUEST_COLLISION_AT_COORD, &place(course));
+                    }
+                    if left > 12.0 {
+                        let t = (100.0 / left).min(1.0);
+                        let ahead = [f.pos[0] + (course[0] - f.pos[0]) * t, f.pos[1] + (course[1] - f.pos[1]) * t, f.pos[2]];
+                        let dx = (course[0] - f.pos[0]) / left;
+                        let dy = (course[1] - f.pos[1]) / left;
+                        let blocked = [0.0, -f.rotor, f.rotor].into_iter().any(|side| {
+                            let offset = |p: Pos| [p[0] - side * dy, p[1] + side * dx, p[2] - 4.0];
+                            !clear(image, offset(f.pos), offset(ahead), f.heli)
+                        });
+                        if blocked {
+                            if f.altitude < 600.0 {
+                                f.altitude += 60.0;
+                                f.change(Phase::Climb, now);
+                            } else if !f.returning {
+                                f.returning = true;
+                                f.trial = 0;
+                                menu::status("Flight path blocked. Returning to the pickup point.");
+                            } else {
+                                f.target = [f.pos[0], f.pos[1], f.pickup[2]];
+                                f.returning = false;
+                                f.trial = 0;
+                                f.change(Phase::SearchLanding, now);
+                                menu::status("Route blocked. Looking for a place to land.");
+                            }
+                            return;
+                        }
+                    }
+                    prompt(0.0, format!("{} · {left:.0} m", if f.returning { "Pickup point" } else { "Waypoint" }));
+                }
+                if horizontal(f, course, 58.0, dt) {
+                    f.change(Phase::SearchLanding, now);
+                    call(image + REQUEST_COLLISION_AT_COORD, &place(course));
+                    let q = place(course);
+                    call(image + STREAM_AT, &[q[0], q[1], 0, 0]);
+                    f.streaming = true;
+                    f.next = now + 2500;
+                    menu::status("Looking for a clear landing area.");
+                }
+            }
+            Phase::SearchLanding => {
+                if now < f.next {
+                    return;
+                }
+                f.next = now + 90;
+                let spot = candidate(course, false, f.trial);
+                f.trial += 1;
+                call(image + REQUEST_COLLISION_AT_COORD, &place(spot));
+                if let Some(site) = pad(image, f, spot, false) {
+                    f.landing = site;
+                    f.change(Phase::LineUp, now);
+                    menu::status(format!(
+                        "Landing {:.0} m from the {}.",
+                        distance(course, site),
+                        if f.returning { "pickup point" } else { "waypoint" }
+                    ));
+                } else if f.trial >= 71 {
+                    f.trial = 0;
+                    if !f.returning {
+                        f.returning = true;
+                        f.change(Phase::Cruise, now);
+                        menu::status("No safe landing near the waypoint. Returning to the pickup point.");
+                    } else {
+                        // Don't release or eject a passenger over unstreamed ground.
+                        f.next = now + 2000;
+                        menu::status("The pickup point is blocked. Holding until a landing area clears.");
+                    }
+                }
+                return;
+            }
+            Phase::LineUp => {
+                let site = f.landing;
+                if horizontal(f, site, 15.0, dt) {
+                    f.change(Phase::Descent, now);
+                }
+            }
+            _ => return,
+        }
+        position(image, f);
+    }
+}
+
+unsafe fn step(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<&'static str> {
+    let dt = (now.saturating_sub(f.last) as f32 * 0.001).min(0.15);
+    f.last = now;
+    // SAFETY: all work including creation and polling runs only on the
+    // rooms' maker thread, with the player's live handle.
+    unsafe {
+        if f.task.is_some() {
+            return finish_task(image, native, f, now);
+        }
+        if f.cancelled && !f.returning && matches!(f.phase, Phase::SearchPickup | Phase::Seat | Phase::Approach | Phase::Waiting | Phase::Boarding) {
+            return Some("Helicopter pickup cancelled.");
+        }
+        if f.phase == Phase::SearchPickup {
+            return search_pickup(image, native, f, now);
+        }
+        if !belongs(image, f.heli, AIRCRAFT) {
+            return Some("Helicopter service ended.");
+        }
+        let aboard_now = aboard(image, f.client, f.heli);
+        let my_pos = unplace(&call(image + GET_ENTITY_COORDS, &[f.client[0], f.client[1], 1]));
+        let elapsed = now.saturating_sub(f.since);
+        match f.phase {
+            Phase::Seat => {
+                if driver_in_seat(image, f) {
+                    f.change(Phase::Approach, now);
+                    menu::status("Your helicopter is coming in to land.");
+                } else if elapsed > 5000 {
+                    return Some("The pilot could not board.");
+                }
+            }
+            Phase::Approach => {
+                let d = distance(my_pos, f.pickup);
+                prompt(d, format!("Helicopter landing · {} · {d:.0} m", bearing(my_pos, f.pickup)));
+                return descend(image, f, now, dt);
+            }
+            Phase::Waiting | Phase::Boarding => return board(image, f, now, my_pos, aboard_now),
+            Phase::Exit => {
+                if !aboard_now || elapsed > 12_000 {
+                    return Some(if f.returning { "Back at the pickup point." } else { "Flight complete." });
+                }
+                if elapsed > 3500 {
+                    prompt(0.0, "Landed. Press Y to get out.");
+                }
+            }
+            Phase::Climb | Phase::Cruise | Phase::SearchLanding | Phase::LineUp | Phase::Descent => {
+                if !aboard_now {
+                    return Some("You left the helicopter.");
+                }
+                if !f.returning && !driver_in_seat(image, f) {
+                    f.abort(now);
+                }
+                if f.phase == Phase::Descent {
+                    return descend(image, f, now, dt);
+                }
+                travel(image, f, now, dt);
+            }
+            _ => return Some("Helicopter unavailable."),
+        }
+    }
+    None
+}
+
+/// # Safety
+/// Only on the current maker thread inside the script hook, with a live
+/// player and the Native module from that thread.
+pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, command: Option<Command>) {
+    if !active() && command.is_none() {
+        return;
+    }
+    let mut flight = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    if flight.as_ref().is_some_and(|f| f.generation != crate::modsave::generation()) {
+        // Never use stale script handles or native task pointers across loads.
+        if flight.as_ref().is_some_and(|f| f.streaming) && image + CLEAR_STREAM != 0 {
+            // SAFETY: releases our global stream request, no entity arguments.
+            unsafe { call(image + CLEAR_STREAM, &[]) };
+        }
+        *flight = None;
+        ACTIVE.store(false, Ordering::Release);
+        shopprompt::offer(Source::Ride, None);
+    }
+    // SAFETY: this caller owns the maker's execution and current title handles.
+    unsafe {
+        match command {
+            Some(Command::Start(to)) if flight.is_none() => {
+                if !crate::modsave::ready() || !available(image) {
+                    menu::status("Helicopter service unavailable.");
+                    return;
+                }
+                let from = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
+                if !valid_route(from, to) {
+                    menu::status("Set a waypoint at least 100 m away.");
+                    return;
+                }
+                if call(image + GET_INTERIOR_FROM_ENTITY, &me)[0] as u32 != 0 || call(image + IN_ANY, &[me[0], me[1], 0, 0, 0])[0] & 0xff != 0 {
+                    menu::status("Go outside on foot to call the helicopter.");
+                    return;
+                }
+                let mut f = Flight::new(me, from, to, now);
+                call(image + REQUEST_MODEL, &[mm3(AIRCRAFT)]);
+                call(image + REQUEST_MODEL, &[mm3(PILOT)]);
+                f.models = true;
+                *flight = Some(f);
+                ACTIVE.store(true, Ordering::Release);
+                menu::status("Looking for a clear helicopter pickup point.");
+            }
+            Some(Command::Cancel) => {
+                if let Some(f) = flight.as_mut() {
+                    f.abort(now);
+                }
+            }
+            _ => {}
+        }
+        let Some(f) = flight.as_mut() else { return };
+        if now.saturating_sub(f.last) < 8 {
+            return;
+        }
+        if crate::shopclock::standing()
+            || !crate::modsave::ready()
+            || call(image + CUTSCENE, &[])[0] & 255 != 0
+            || call(image + SWITCHING, &[])[0] & 255 != 0
+        {
+            if f.streaming {
+                call(image + CLEAR_STREAM, &[]);
+                f.streaming = false;
+            }
+            f.since += now.saturating_sub(f.last);
+            f.last = now;
+            return;
+        }
+        let thread = call(image + super::THREAD_ID, &[])[0] as u32;
+        let ended = if f.task.is_some() && f.owner != thread {
+            // As in shopguards::poll, a new thread cannot unpin the previous
+            // owner's task. Never dereference it after that owner ends.
+            Some("Helicopter pickup interrupted.")
+        } else if f.client != me || call(image + DEAD, &[me[0], me[1], 1])[0] & 0xff != 0 {
+            if f.task.is_some() {
+                f.cancelled = true;
+                finish_task(image, native, f, now)
+            } else {
+                Some("Helicopter service ended.")
+            }
+        } else {
+            step(image, native, f, now)
+        };
+        if f.streaming && (ended.is_some() || !matches!(f.phase, Phase::SearchLanding | Phase::LineUp | Phase::Descent)) {
+            call(image + CLEAR_STREAM, &[]);
+            f.streaming = false;
+        }
+        if let Some(reason) = ended {
+            tracing::info!("air: {:?}: {reason}", f.phase);
+            release(image, f);
+            *flight = None;
+            ACTIVE.store(false, Ordering::Release);
+            shopprompt::offer(Source::Ride, None);
+            menu::status(reason);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flight() -> Flight {
+        Flight::new([1, 2], [0.0, 0.0, 2.0], [2500.0, -2200.0, 0.0], 0)
+    }
+
+    #[test]
+    fn board_from_the_pickup_without_walking_under_the_rotor() {
+        let pad = [13.0, 0.0, 3.3];
+        assert!(can_board([0.0, 0.0, 4.3], pad));
+        assert!(!can_board([-3.0, 0.0, 4.3], pad));
+        assert!(!can_board([0.0, 0.0, 8.0], pad));
+    }
+
+    #[test]
+    fn no_vertical_jump_at_departure_or_arrival() {
+        let mut f = flight();
+        let altitude = f.altitude;
+        for (to, rate) in [(altitude, 18.0), (2.0, 8.0)] {
+            f.speed = 0.0;
+            for _ in 0..6000 {
+                let last = f.pos[2];
+                let done = vertical(&mut f, to, rate, 0.016);
+                assert!((f.pos[2] - last).abs() <= rate * 0.016 + 0.001);
+                if done {
+                    break;
+                }
+            }
+            assert!((f.pos[2] - to).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn cruise_brakes_at_target_and_can_return_to_pickup() {
+        let mut f = flight();
+        f.pos[2] = f.altitude;
+        for target in [f.target, f.pickup] {
+            f.speed = 0.0;
+            let mut left = distance(f.pos, target);
+            for _ in 0..8000 {
+                let done = horizontal(&mut f, target, 58.0, 0.016);
+                let new = distance(f.pos, target);
+                assert!(new <= left + 0.001);
+                assert!(left - new <= 1.0);
+                left = new;
+                if done {
+                    break;
+                }
+            }
+            assert!(left < 0.1);
+            assert_eq!(f.pos[2], f.altitude);
+        }
+    }
+
+    #[test]
+    fn landing_requires_access_on_the_same_level() {
+        let site = [120.0, -85.0, 8.0];
+        assert!(walkable(site, [125.0, -85.0, 8.5]));
+        assert!(near_road(site, [150.0, -85.0, 6.5]));
+        assert!(!walkable(site, [120.0, -85.0, 0.0]));
+        assert!(!near_road(site, [120.0, -85.0, 15.0]));
+        assert!(!near_road(site, [175.0, -85.0, 8.0]));
+        let f = Flight::new([1, 2], site, [300.0, 100.0, -999.0], 0);
+        assert_eq!(f.course()[2], 0.0);
+    }
+
+    #[test]
+    fn open_fields_require_two_dry_level_rings_near_sea_level() {
+        assert!(open_field(3.3, |_, _| Some(3.45)));
+        assert!(!open_field(10.0, |_, _| Some(10.0)));
+        assert!(!open_field(3.3, |x, _| (x < 22.0).then_some(3.3)));
+        assert!(!open_field(3.3, |_, y| Some(if y == 11.0 { 1.0 } else { 3.3 })));
+        assert!(!open_field(3.3, |_, _| Some(f32::NAN)));
+    }
+
+    #[test]
+    fn search_keeps_the_pickup_clear_of_the_player() {
+        let f = flight();
+        for i in 0..48 {
+            let d = distance(f.pickup, candidate(f.pickup, true, i));
+            assert!((12.99..=43.01).contains(&d));
+        }
+        assert_eq!(candidate(f.target, false, 0), f.target);
+        for i in 1..71 {
+            assert!(distance(f.target, candidate(f.target, false, i)) < 87.0);
+        }
+        assert_eq!(bearing(f.pickup, [50.0, 0.0, 0.0]), "E");
+        assert!(valid_route(f.pickup, f.target));
+        assert!(!valid_route(f.pickup, f.pickup));
+        assert!(!valid_route(f.pickup, [f32::NAN, 0.0, 0.0]));
+    }
+}
