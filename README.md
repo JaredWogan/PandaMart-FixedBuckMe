@@ -1,24 +1,32 @@
-# PandaMart v3
+# PandaMart v3.1
 Money buys everything.
 
 PandaMart is a phone app for story mode, offline. It sells vehicles, garages, homes, businesses, a drug empire, yachts, a cruise ship, guards and bribes.
 
 [View the showcase](https://leering.github.io/PandaMart/)
 
-## [Download PandaMart v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
+## [Download PandaMart v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip)
 
 Use stock [VODKA](https://github.com/skuza-oss/vodka) with Native mods enabled. This DLL was tested with VODKA v0.7.0 and game build 1794606036 in offline story mode.
 
 1. Close the game and back up your saves and configuration.
-2. If you're upgrading, move `phonemod-v2.1.dll`, `phonemod-v2.dll` and other PandaMart plugins (`phonemod.dll` or `phonemod.asi`) out of your mods folders. Keep `phonemod-saves` and any custom `pandamart.ini`.
-3. Unpack the ZIP. Copy `PandaMartDLL/mods` beside `vodka.exe` and let the folders merge. Choose **Skip** if asked to replace your custom `pandamart.ini`. Keep only `phonemod-v3.dll` enabled for PandaMart.
+2. If you're upgrading, move `phonemod-v3.dll`, `phonemod-v2.1.dll`, `phonemod-v2.dll` and other PandaMart plugins (`phonemod.dll` or `phonemod.asi`) out of your mods folders. Keep `phonemod-saves` and any custom `pandamart.ini`.
+3. Unpack the ZIP. Copy `PandaMartDLL/mods` beside `vodka.exe` and let the folders merge. Choose **Skip** if asked to replace your custom `pandamart.ini`. Keep only `phonemod-v3.1.dll` enabled for PandaMart. Include the `catalog` folder with all 204 photos.
 4. Load story mode and open the phone. Select the **PandaMart** icon with the D-pad and press **A**. You can also press **Y** on the home screen.
 
 [Installation and troubleshooting](PandaMartDLL/README.txt) covers older saves and the standalone ViceHook conflict. The old ready-to-run edition already includes PandaMart. Installing the DLL there can load the mod twice.
 
 You need your own game and VODKA installation. The package includes no game, VODKA or NVIDIA binaries. The DLL leaves driver settings alone.
 
-## What changed in v3
+## What changed in v3.1
+
+- **BuckMe** now holds up to **$1,000,000,000** for PandaMart transactions. Your wallet and other accounts keep their usual limits. Keep `phonemod-saves` with your game saves. PandaMart uses it to restore balances above $400,000 when the game reloads. The game's own banking screens may still apply their original limits.
+- **RASPUTIN's vacation home** is available under Homes for **$475,000** by default. The Belville pool house supports weights, a wardrobe, decor and a housekeeper. Make it your main home to use the stash.
+- **Map markers** show all 10 homes, 7 businesses and 5 Empire operations. Buyer locations appear while you carry a delivery.
+
+[Download the previous v3 ZIP](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
+
+## Included from v3
 
 **Phone grid.** PandaMart keeps its native icon and follows its position when another app takes a slot. When the DLL detects VISE at startup, it leaves the five shared phone functions available to VISE. We tested opening the native icon twice with the D-pad and A on stock VODKA in shared mode. Running both mods together still needs confirmation.
 
@@ -45,7 +53,7 @@ If you already paid for a missing vehicle, check **My Vehicles → Garage** befo
 
 ## Source and licences
 
-[Download the matching source](PandaMartDLL/source.zip) for build `c7e3a69`, including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the packaged files.
+[Download the matching source](PandaMartDLL/source.zip) for build `85472fd`, including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the packaged files.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.
