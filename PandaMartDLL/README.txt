@@ -1,8 +1,22 @@
-PandaMart v3.1 | BuckMe, homes and map markers
+PandaMart v3.2 | Vehicle registration and map markers
 VODKA 0.7.0 and game build 1794606036
 Offline story mode only
 
-New in v3.1
+New in v3.2
+
+PandaMart registers your purchases in the garage. If a vehicle you
+bought earlier still shows as stolen, request it in My Vehicles and
+stay beside it for a few seconds. You do not need to buy it again.
+
+PandaMart checks that the vehicle and its serial match your purchase
+before clearing the advanced tracker that can block customization.
+Street vehicles and other types of tracker stay unchanged. The shop
+still decides which models it can customize.
+
+Open the full map to see properties for sale. Nearby places you own
+also appear on the radar. A parking bay you choose stays marked.
+
+Included from v3.1
 
 PandaMart can deposit up to a $1,000,000,000 balance in your existing
 BuckMe account. The limit applies to BuckMe alone. Your wallet and other
@@ -40,8 +54,8 @@ Install the DLL
 
 Close the game and back up your configuration and save files.
 Move older PandaMart plugins out of your mods folders, including
-phonemod-v3.dll, phonemod-v2.1.dll, phonemod-v2.dll, phonemod.dll,
-phonemod.asi and any preview build.
+phonemod-v3.1.dll, phonemod-v3.dll, phonemod-v2.1.dll, phonemod-v2.dll,
+phonemod.dll, phonemod.asi and any preview build.
 Keep your phonemod-saves folder.
 If you changed prices, choose Skip when asked to replace pandamart.ini.
 
@@ -49,7 +63,7 @@ Use stock VODKA with Native mods enabled. Copy the mods folder from
 this package beside vodka.exe. Allow the two mods folders to merge.
 These three items belong together.
 
-    mods\phonemod-v3.1.dll
+    mods\phonemod-v3.2.dll
     mods\pandamart.ini
     mods\catalog\
 
