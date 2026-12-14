@@ -1,13 +1,16 @@
-PandaMart v3.2 | Vehicle registration and map markers
+PandaMart v4 | Property access and phone controls
 VODKA 0.7.0 and game build 1794606036
 Offline story mode only
+
+Enable only one PandaMart DLL. Running two versions at once can hide
+map icons. If the icons are missing, check the Mods tab first.
 
 New players
 
 1. Close the game and back up your saves. Enable Native mods in stock
    VODKA.
-2. Copy the mods folder from PandaMartDLL into the folder containing
-   vodka.exe. Merge the folders if asked.
+2. Unzip PandaMart-v4.zip. Copy its mods folder into the folder
+   containing vodka.exe. Merge the folders if asked.
 3. Start story mode and open your phone. Select PandaMart and press A
    or press Y on the phone home screen.
 
@@ -17,19 +20,41 @@ Updating PandaMart
    pandamart.ini. Keep the saves in place.
 2. Move old PandaMart plugins (phonemod*.dll or phonemod.asi) out of
    your mods folders. Leave other mods alone.
-3. Copy the new mods folder beside vodka.exe and merge. Replace old
-   catalog photos. Choose Skip for pandamart.ini to keep your settings.
+3. Updating from v3.2 with the complete catalog and settings? Copy
+   phonemod-v4.dll into the mods folder beside vodka.exe.
+   For an older or incomplete install, unzip PandaMart-v4.zip and merge
+   its mods folder instead. Replace old catalog photos. Choose Skip for
+   pandamart.ini to keep your settings.
 4. Enable just one PandaMart plugin. Check for these three items
    beside vodka.exe, then start story mode.
 
-    mods\phonemod-v3.2.dll
+    mods\phonemod-v4.dll
     mods\pandamart.ini
     mods\catalog\
 
 Keep all 204 photos in catalog. If you have the old ready-to-run
 edition, use a separate stock VODKA installation for the DLL.
 
-New in v3.2
+New in v4
+
+A held direction moves one tab or category. Hold up or down to scroll
+the listing pages. PandaMart filters stick drift and duplicate input
+while its phone menu is open.
+
+Owners can walk between the hall and garage at RASPUTIN's vacation
+home. If you bought the wardrobe, hold Y or F beside it to browse
+clothing your character owns. Press A to wear an item or B to cancel.
+
+If you load on the Pegassi Penthouse terrace, hold Y or F by the
+doors to return inside. Use Leave to reach the street.
+
+Local guards recognize owners at Watson Bay House and more purchased
+locations. Their usual behavior returns when either of you leaves.
+Police and mission characters keep their normal behavior.
+
+PandaMart retries missing markers if the game clears them.
+
+Included from v3.2
 
 PandaMart registers your purchases in the garage. If a vehicle you
 bought earlier still shows as stolen, request it in My Vehicles and
@@ -97,6 +122,13 @@ Check for "native app via script events" in phonemod.log and
 "game ui phone: ready" in vise.log. If either app fails, save both
 logs from the same launch before restarting. Include your VODKA
 and VISE versions.
+
+Where to find phonemod.log
+
+In the VODKA launcher, open Settings, then Game & Paths. Open the
+folder listed under Data Directory. Copy phonemod.log before the
+next launch. A direct launch without LARP_DATA_DIR puts the log
+beside the DLL. PHONEMOD_LOG overrides both paths.
 
 If the DLL loads but the phone app is missing
 
@@ -194,6 +226,8 @@ can read the built-in state. A normal game save writes the DLL record.
 An existing DLL record takes priority. The two versions do not sync later
 changes. Keep both the state and lot files for each slot.
 
-The included source.zip contains the source for this build. See NOTICE.txt
-and the license files for credits. Game files and stock VODKA dependencies
-are not included.
+The full ZIP includes source.zip for this build. You can also browse it at
+https://github.com/Leering/PandaMart/tree/v4
+
+See NOTICE.txt and the license files for credits. You supply the game
+and stock VODKA.

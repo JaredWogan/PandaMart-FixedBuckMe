@@ -1,33 +1,45 @@
-# PandaMart v3.2
+# PandaMart v4
 
-[**Download PandaMart v3.2**](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip) · [View the showcase](https://leering.github.io/PandaMart/)
+[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v4/PandaMart-v4.zip) · [**DLL update from v3.2**](https://github.com/Leering/PandaMart/releases/download/v4/phonemod-v4.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v4) · [View the showcase](https://leering.github.io/PandaMart/)
 
 PandaMart adds a shopping app to your phone in offline story mode.
 
 ## New players
 
 1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
-2. Unzip the download and open `PandaMartDLL`. Copy its **`mods` folder** into the folder containing `vodka.exe`. Merge the folders if asked.
+2. Unzip **`PandaMart-v4.zip`** and copy its **`mods` folder** into the folder containing `vodka.exe`. Merge the folders if asked.
 3. Start story mode, open your phone and select **PandaMart**. On a controller, press **A** on the icon or **Y** on the phone home screen.
 
 ## Updating PandaMart
 
+**Enable only one PandaMart DLL.** If map icons are missing, check the Mods tab for an older version still running.
+
 1. Close the game. Back up your game saves, `phonemod-saves` and `pandamart.ini`. **Keep your saves in place.**
 2. Move old PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
-3. Unzip the new download. Copy `PandaMartDLL/mods` beside `vodka.exe` and merge. Replace old catalog photos. Choose **Skip** for `pandamart.ini` to keep your custom settings.
-4. Check that `phonemod-v3.2.dll` is the only PandaMart plugin enabled, then start story mode.
+3. If v3.2 already has all 204 photos and your settings, copy [`phonemod-v4.dll`](https://github.com/Leering/PandaMart/releases/download/v4/phonemod-v4.dll) into `mods` beside `vodka.exe`. For older versions or missing files, unzip the [full install ZIP](https://github.com/Leering/PandaMart/releases/download/v4/PandaMart-v4.zip), merge its `mods` folder and replace old catalog photos. Choose **Skip** for `pandamart.ini` to keep your settings.
+4. Check that `phonemod-v4.dll` is the only PandaMart plugin enabled, then start story mode.
 
 **Using the old ready-to-run edition?** It already includes PandaMart. Use a separate stock VODKA installation for the DLL.
 
-[Installation help and troubleshooting](PandaMartDLL/README.txt) covers older saves, VISE and ViceHook. Tested with VODKA v0.7.0 and game build 1794606036. The download includes the DLL, configuration and 204 photos. You supply the game and VODKA. The DLL leaves driver settings alone.
+[Installation help and troubleshooting](PandaMartDLL/README.txt) covers older saves, VISE and ViceHook. Tested with VODKA v0.7.0 and game build 1794606036. The full ZIP includes the DLL, configuration and 204 photos. You supply the game and VODKA. The DLL leaves driver settings alone.
 
-## What changed in v3.2
+## What changed in v4
+
+- **Homes and Garages** move one tab or category per press. PandaMart filters stick drift and duplicate keyboard and controller input.
+- **RASPUTIN's vacation home** has working garage doors and an interaction prompt at the wardrobe upgrade. Hold **Y** or **F** at the wardrobe to browse clothing you own.
+- **Pegassi Penthouse** owners can hold **Y** or **F** by the terrace doors to get back inside, including after loading a save outside.
+- **Local guards** at Watson Bay House and other owned locations recognize the owner. They return to their usual behavior when they or the owner leave. Police and mission characters keep their roles.
+- **Map markers** can recover after the game clears them. Properties for sale still appear only on the full map.
+
+For bug reports, open **Settings → Game & Paths → Data Directory** in the VODKA launcher. Copy `phonemod.log` from that folder before restarting.
+
+[Download v3.2](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip) · [Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) · [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
+
+## Included from v3.2
 
 - **Vehicle registration** now covers new purchases and repairs matching older purchases. If an older car still shows as stolen, request it in **My Vehicles** and stay beside it for a few seconds. No repurchase is needed.
 - **Customization** works around the advanced tracker that could block a registered car at the shop. PandaMart checks your purchase and serial before clearing that tracker. Other trackers and street vehicles stay unchanged. Each shop still decides which models it accepts.
 - **Map markers** for unowned properties appear only on the full map. Owned properties appear on the minimap when you are nearby.
-
-[Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) Â· [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
 
 ## Included from v3.1
 
@@ -58,11 +70,11 @@ If you previously added `PHONEMOD_WINDOW` to `phonemod.ini`, remove that line to
 - PandaMart checks for a free garage space before charging. It now ignores parking reserved for background vehicles.
 - If a delivered Coquette D10 matches the known missing-wheel and front bumper issue, stay nearby for a few seconds. The factory repair can change its paint and plate.
 
-If you already paid for a missing vehicle, check **My Vehicles â†’ Garage** before spending again. Buying a garage does not move an earlier purchase into it.
+If you already paid for a missing vehicle, check **My Vehicles → Garage** before spending again. Buying a garage does not move an earlier purchase into it.
 
 ## Source and licences
 
-[Download the matching source](PandaMartDLL/source.zip) for build `19f1a7a`, including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the packaged files.
+[Browse the source branch](https://github.com/Leering/PandaMart/tree/source) or [download the exact source for v4](https://github.com/Leering/PandaMart/archive/refs/tags/v4.zip), including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the contents of the full install ZIP.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.
