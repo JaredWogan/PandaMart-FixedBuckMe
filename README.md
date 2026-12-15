@@ -1,13 +1,13 @@
-# PandaMart v4
+# PandaMart v4.1
 
-[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v4/PandaMart-v4.zip) · [**DLL update from v3.2**](https://github.com/Leering/PandaMart/releases/download/v4/phonemod-v4.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v4) · [View the showcase](https://leering.github.io/PandaMart/)
+[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip) · [**DLL update**](https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v4.1) · [View the showcase](https://leering.github.io/PandaMart/)
 
 PandaMart adds a shopping app to your phone in offline story mode.
 
 ## New players
 
 1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
-2. Unzip **`PandaMart-v4.zip`** and copy its **`mods` folder** into the folder containing `vodka.exe`. Merge the folders if asked.
+2. Unzip **`PandaMart-v4.1.zip`** and copy its **`mods` folder** into the folder containing `vodka.exe`. Merge the folders if asked.
 3. Start story mode, open your phone and select **PandaMart**. On a controller, press **A** on the icon or **Y** on the phone home screen.
 
 ## Updating PandaMart
@@ -16,14 +16,21 @@ PandaMart adds a shopping app to your phone in offline story mode.
 
 1. Close the game. Back up your game saves, `phonemod-saves` and `pandamart.ini`. **Keep your saves in place.**
 2. Move old PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
-3. If v3.2 already has all 204 photos and your settings, copy [`phonemod-v4.dll`](https://github.com/Leering/PandaMart/releases/download/v4/phonemod-v4.dll) into `mods` beside `vodka.exe`. For older versions or missing files, unzip the [full install ZIP](https://github.com/Leering/PandaMart/releases/download/v4/PandaMart-v4.zip), merge its `mods` folder and replace old catalog photos. Choose **Skip** for `pandamart.ini` to keep your settings.
-4. Check that `phonemod-v4.dll` is the only PandaMart plugin enabled, then start story mode.
+3. If your v4 or v3.2 install already has all 204 photos and your settings, copy [`phonemod-v4.1.dll`](https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll) into `mods` beside `vodka.exe`. For older versions or missing files, unzip the [full install ZIP](https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip), merge its `mods` folder and replace old catalog photos. Choose **Skip** for `pandamart.ini` to keep your settings.
+4. Check that `phonemod-v4.1.dll` is the only PandaMart plugin enabled, then start story mode.
 
 **Using the old ready-to-run edition?** It already includes PandaMart. Use a separate stock VODKA installation for the DLL.
 
 [Installation help and troubleshooting](PandaMartDLL/README.txt) covers older saves, VISE and ViceHook. Tested with VODKA v0.7.0 and game build 1794606036. The full ZIP includes the DLL, configuration and 204 photos. You supply the game and VODKA. The DLL leaves driver settings alone.
 
-## What changed in v4
+## What changed in v4.1
+
+- **Kettlebells** now start the game's workout at home. Press **F** or **Y**, then follow the on-screen prompts to put the weight down. If an older version left you stuck, restart the game before retrying.
+- **Boat delivery** checks for a clear stretch of water nearby if ScooterBros leaves a boat on land, including repeat requests for the Yakuruna. Request near the shore and follow the marker. Your character stays where they are.
+- **Payments** check the cash you can spend before you unlock BuckMe.
+- **Property guards** check ownership near driveways and gates, including Watson Bay. Police and mission characters keep their usual behavior.
+
+## Included from v4
 
 - **Homes and Garages** move one tab or category per press. PandaMart filters stick drift and duplicate keyboard and controller input.
 - **RASPUTIN's vacation home** has working garage doors and an interaction prompt at the wardrobe upgrade. Hold **Y** or **F** at the wardrobe to browse clothing you own.
@@ -33,7 +40,7 @@ PandaMart adds a shopping app to your phone in offline story mode.
 
 For bug reports, open **Settings → Game & Paths → Data Directory** in the VODKA launcher. Copy `phonemod.log` from that folder before restarting.
 
-[Download v3.2](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip) · [Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) · [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
+[Download v4](https://github.com/Leering/PandaMart/releases/tag/v4) · [Download v3.2](https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip) · [Download v3.1](https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip) · [Download v3](https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip)
 
 ## Included from v3.2
 
@@ -74,7 +81,7 @@ If you already paid for a missing vehicle, check **My Vehicles → Garage** befo
 
 ## Source and licences
 
-[Browse the source branch](https://github.com/Leering/PandaMart/tree/source) or [download the exact source for v4](https://github.com/Leering/PandaMart/archive/refs/tags/v4.zip), including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the contents of the full install ZIP.
+[Browse the source branch](https://github.com/Leering/PandaMart/tree/source) or [download the exact source for v4.1](https://github.com/Leering/PandaMart/archive/refs/tags/v4.1.zip), including build scripts and shaders. [SHA-256 checksums](PandaMartDLL/SHA256SUMS.txt) cover the contents of the full install ZIP.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.

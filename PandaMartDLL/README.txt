@@ -1,4 +1,4 @@
-PandaMart v4 | Property access and phone controls
+PandaMart v4.1 | Boat deliveries and workouts
 VODKA 0.7.0 and game build 1794606036
 Offline story mode only
 
@@ -9,7 +9,7 @@ New players
 
 1. Close the game and back up your saves. Enable Native mods in stock
    VODKA.
-2. Unzip PandaMart-v4.zip. Copy its mods folder into the folder
+2. Unzip PandaMart-v4.1.zip. Copy its mods folder into the folder
    containing vodka.exe. Merge the folders if asked.
 3. Start story mode and open your phone. Select PandaMart and press A
    or press Y on the phone home screen.
@@ -20,22 +20,39 @@ Updating PandaMart
    pandamart.ini. Keep the saves in place.
 2. Move old PandaMart plugins (phonemod*.dll or phonemod.asi) out of
    your mods folders. Leave other mods alone.
-3. Updating from v3.2 with the complete catalog and settings? Copy
-   phonemod-v4.dll into the mods folder beside vodka.exe.
-   For an older or incomplete install, unzip PandaMart-v4.zip and merge
+3. Have v4 or v3.2 with the full catalog and your settings? Copy
+   phonemod-v4.1.dll into the mods folder beside vodka.exe.
+   For an older or incomplete install, unzip PandaMart-v4.1.zip and merge
    its mods folder instead. Replace old catalog photos. Choose Skip for
    pandamart.ini to keep your settings.
 4. Enable just one PandaMart plugin. Check for these three items
    beside vodka.exe, then start story mode.
 
-    mods\phonemod-v4.dll
+    mods\phonemod-v4.1.dll
     mods\pandamart.ini
     mods\catalog\
 
 Keep all 204 photos in catalog. If you have the old ready-to-run
 edition, use a separate stock VODKA installation for the DLL.
 
-New in v4
+New in v4.1
+
+At a purchased kettlebell, press F or Y to start the game's workout.
+Follow the prompts to lift and put the weight down. If you got stuck
+on an older version, restart the game before trying again.
+
+To request a boat, stand near clear water and use My Vehicles. If
+ScooterBros leaves your boat on land, PandaMart looks for a
+safe spot in the water nearby. Follow the marker to the boat. You
+stay on shore. If there's no clear spot, try again near a marina.
+
+PandaMart checks wallet funds before BuckMe is unlocked. A displayed
+bank balance alone does not make those funds spendable.
+
+Local guards also check ownership near entrances and driveways.
+Police and mission characters keep their normal behavior.
+
+Included from v4
 
 A held direction moves one tab or category. Hold up or down to scroll
 the listing pages. PandaMart filters stick drift and duplicate input
@@ -227,7 +244,7 @@ An existing DLL record takes priority. The two versions do not sync later
 changes. Keep both the state and lot files for each slot.
 
 The full ZIP includes source.zip for this build. You can also browse it at
-https://github.com/Leering/PandaMart/tree/v4
+https://github.com/Leering/PandaMart/tree/v4.1
 
 See NOTICE.txt and the license files for credits. You supply the game
 and stock VODKA.
