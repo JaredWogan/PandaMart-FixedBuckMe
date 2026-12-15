@@ -9,6 +9,8 @@ licensed under the MIT licence (LICENSE-PandaMart-MIT.txt).
       shophome_beds.txt, shoprooms.txt
   apps/larp/src/business.rs, garages.rs, memscan.rs, modaddr.rs,
       modsave.rs, nativeargs.rs, nativetrace.rs, phonegrid.rs
+  apps/larp/src/ship*.rs
+  apps/larp/src/visephone.rs
   apps/larp/src/vehicles.tsv
   apps/larp/pandamart.ini
   apps/phonemod/, apps/phonemod-setup/
@@ -47,10 +49,10 @@ VODKA and keeps that licence. The licence texts of the third-party code compiled
 into VODKA are in licenses\ (D3D12 Memory Allocator, libdeflate, opus,
 VI-Ultrawide).
 
-This package supplies mods/phonemod-v4.1.dll for stock VODKA.
+This package supplies mods/phonemod-v5.dll for stock VODKA.
 The combined work is covered by the GPL-3.0-or-later.
 The complete source, build scripts and shaders are in source.zip.
-Source commit 1972d592296845bd048035ecd60b3a35ce5716ca.
+Source commit ffaf3f7babef6524331d09737f1ca6fe48ff0bb5.
 
 Credits
 
