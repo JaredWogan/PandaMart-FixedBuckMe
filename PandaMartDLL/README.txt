@@ -1,4 +1,4 @@
-PandaMart v5
+PandaMart v5.1
 Offline story mode only
 For stock VODKA 0.7.0 and game build 1794606036
 
@@ -9,9 +9,9 @@ New players
 
 1. Close the game and back up your saves. Enable Native mods in stock
    VODKA. You need your own copy of the game and VODKA.
-2. Extract PandaMart-v5.zip. Copy its mods folder into the folder
+2. Extract PandaMart-v5.1.zip. Copy its mods folder into the folder
    containing vodka.exe. Merge the folders if asked.
-3. Enable phonemod-v5.dll in Mods. Start story mode. Open your phone,
+3. Enable phonemod-v5.1.dll in Mods. Start story mode. Open your phone,
    highlight PandaMart and press A. Without VISE, you can also press Y
    on the phone home screen.
 
@@ -24,22 +24,37 @@ Updating PandaMart
    mods\pandamart.ini. Keep both sets of saves in place.
 2. Move old PandaMart plugins (phonemod*.dll or phonemod.asi) out of
    your mods folders. Leave other mods alone.
-3. Updating from v4.1 or earlier? Extract PandaMart-v5.zip for the new
+3. Updating from v5 or earlier? Extract PandaMart-v5.1.zip for the new
    property photos. Merge its mods folder beside vodka.exe. Replace old
    photos and choose Skip for pandamart.ini to keep your settings.
    You can copy new settings from the ZIP later.
-   If you already have the v5 catalog and settings, you can copy just
-   phonemod-v5.dll into the mods folder.
-4. Enable only phonemod-v5.dll for PandaMart. Check these paths in the
+   If you already have the v5.1 catalog and settings, you can copy just
+   phonemod-v5.1.dll into the mods folder.
+4. Enable only phonemod-v5.1.dll for PandaMart. Check these paths in the
    folder containing vodka.exe before starting story mode.
 
-    mods\phonemod-v5.dll
+    mods\phonemod-v5.1.dll
     mods\pandamart.ini
     mods\catalog\
 
-Keep the v5 catalog folder beside the DLL so property photos load.
+Keep the v5.1 catalog folder beside the DLL so property photos load.
 
-New in v5
+New in v5.1
+
+Westline Warehouse ($2,400,000) and Northwood Sawmill ($3,000,000)
+are available in Empire. Each has six upgrades. Go to the yard marker
+and hold Y to load goods. The piles show stock. Both pickups are outside.
+
+Time asleep counts toward your legal businesses' daily BuckMe deposits.
+A short sleep carries progress forward. You get paid when a full
+in-game day has elapsed. If BuckMe shows an account-limit message
+after a sale at a high balance, check the balance before trying again.
+
+Theatre stairs have steadier crew positions. Party Boat limits sailing
+speed to 7.5 m/s to keep dancers in place. Some performers pause as
+you cross the steps and resume when the moving floor clears.
+
+Included from v5
 
 Aircraft
 
@@ -344,12 +359,12 @@ changes. Keep both the state and lot files for each slot.
 Source, licences and checksums
 
 The full ZIP includes source.zip for this build. You can also browse it at
-https://github.com/Leering/PandaMart/tree/v5
+https://github.com/Leering/PandaMart/tree/v5.1
 
 Earlier source for v4.1
 https://github.com/Leering/PandaMart/tree/v4.1
 
 See NOTICE.txt and the license files for credits. SHA256SUMS.txt lists
 checksums of the files in the package. Check the downloaded ZIP or DLL
-against its SHA-256 digest on the v5 release page.
-https://github.com/Leering/PandaMart/releases/tag/v5
+against its SHA-256 digest on the v5.1 release page.
+https://github.com/Leering/PandaMart/releases/tag/v5.1
