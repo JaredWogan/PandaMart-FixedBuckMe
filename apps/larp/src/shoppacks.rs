@@ -42,9 +42,9 @@ enum Class {
 
 fn class_of(home: u32) -> Class {
     match home {
-        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE => Class::Budget,
+        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE | crate::shopentry::CUBA_UPSTAIRS => Class::Budget,
         0x2bfc_1c7d | 0x242f_09fb | 0x398a_64a7 | crate::shopentry::BELVILLE | crate::shopentry::EAST_GRACE => Class::Mid,
-        0x5c9c_70e7 | 0xcb30_8c9e => Class::Upper,
+        0x5c9c_70e7 | 0xcb30_8c9e | crate::shopentry::STAR_POINT => Class::Upper,
         _ => Class::Luxury,
     }
 }
@@ -480,7 +480,8 @@ mod tests {
         // housekeeper by the home's class, cooks where the designer placed them.
         assert_eq!(pack_in(0x16aa_abe0, "staff").unwrap().name, "Room service");
         assert_eq!(price(0x16aa_abe0, pack_in(0x16aa_abe0, "staff").unwrap()), 5_000);
-        for (home, fee) in [(crate::shopentry::MOTOR_LODGE, 5_000), (crate::shopentry::EAST_GRACE, 20_000), (crate::shopentry::SKY_LOFT, 40_000)] {
+        for (home, fee) in [(crate::shopentry::MOTOR_LODGE, 5_000), (crate::shopentry::EAST_GRACE, 20_000), (crate::shopentry::SKY_LOFT, 40_000),
+            (crate::shopentry::STAR_POINT, 30_000), (crate::shopentry::CUBA_UPSTAIRS, 20_000)] {
             assert_eq!(price(home, pack_in(home, "staff").unwrap()), fee);
         }
         assert_eq!(price(0x2bfc_1c7d, pack_in(0x2bfc_1c7d, "staff").unwrap()), 20_000);

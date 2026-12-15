@@ -313,6 +313,10 @@ pub(crate) fn install() {
             (7, "A house on Grace Ave in Belville. Hold Y at the front door to enter. No garage spaces included.".to_owned(), "buildings")
         } else if e.key == crate::shopentry::MOTOR_LODGE {
             (7, "A motel room in Port Gellhorn. Hold Y at the door to enter. Room service is available under Customize.".to_owned(), "buildings")
+        } else if e.key == crate::shopentry::STAR_POINT {
+            (7, "A waterfront home on the west coast. Hold Y at the front doors to go inside.".to_owned(), "buildings")
+        } else if e.key == crate::shopentry::CUBA_UPSTAIRS {
+            (7, "Take the courtyard stairs to the south apartment. Hold Y at the upstairs door to enter.".to_owned(), "buildings")
         } else if e.key == crate::shopentry::SKY_LOFT {
             (7, "An upper-floor lounge converted into a home. Hold Y at the street pickup west of the tower to go up.".to_owned(), "buildings")
         } else if homes.iter().any(|h| h.0 == e.key) {

@@ -66,9 +66,9 @@ pub(crate) const SECTIONS: &[(&str, &str)] = &[
     (
         "fixtures",
         "Things for your homes and garages (Customize). A home's fixture price goes by the home's class:\n\
-         budget = Leonida Keys Trailer, Port Gellhorn Motel Room, Motel Suite, Gellhorn Motor Lodge\n\
+         budget = Leonida Keys Trailer, Port Gellhorn Motel Room, Motel Suite, Gellhorn Motor Lodge, Little Cuba Upstairs\n\
          mid = Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House\n\
-         upper = Vice Seven Condo, Key Lento Beach House;\n\
+         upper = Vice Seven Condo, Key Lento Beach House, Star Point House;\n\
          luxury = Pegassi Penthouse, Vice Seven Sky Loft.\n\
          0 makes it free.",
     ),
@@ -95,6 +95,8 @@ tunables! {
     HOME_BELVILLE_POOL_HOUSE: "homes" "belville_pool_house" 475_000 [0, MONEY] 0 "dollars" "RASPUTIN's vacation home.";
     HOME_EAST_GRACE: "homes" "east_grace" 395_000 [0, MONEY] 0 "dollars" "East Grace House.";
     HOME_MOTOR_LODGE: "homes" "motor_lodge" 35_000 [0, MONEY] 0 "dollars" "Gellhorn Motor Lodge.";
+    HOME_STAR_POINT: "homes" "star_point_house" 1_650_000 [0, MONEY] 0 "dollars" "Star Point House.";
+    HOME_CUBA_UPSTAIRS: "homes" "little_cuba_upstairs" 65_000 [0, MONEY] 0 "dollars" "Little Cuba Upstairs.";
     HOME_SKY_LOFT: "homes" "sky_loft" 1_800_000 [0, MONEY] 0 "dollars" "Vice Seven Sky Loft.";
     HOME_KEY_LENTO_BEACH_HOUSE: "homes" "key_lento_beach_house" 650_000 [0, MONEY] 0 "dollars" "Key Lento Beach House.";
     HOME_VICE_SEVEN_CONDO: "homes" "vice_seven_condo" 850_000 [0, MONEY] 0 "dollars" "Vice Seven Condo.";
@@ -182,8 +184,8 @@ tunables! {
     GARAGE_TOOLS: "fixtures" "garage_tool_cabinet" 1_200 [0, MONEY] 0 "dollars" "Tool cabinet, in a garage.";
     GARAGE_BENCH: "fixtures" "garage_bench_vice" 900 [0, MONEY] 0 "dollars" "Bench vice and grinder, in a garage.";
 
-    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home or East Grace House.";
-    HOUSEKEEPER_UPPER: "staff" "housekeeper_upper" 30_000 [0, MONEY] 0 "dollars" "Housekeeper in Vice Seven Condo or Key Lento Beach House.";
+    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House or Little Cuba Upstairs.";
+    HOUSEKEEPER_UPPER: "staff" "housekeeper_upper" 30_000 [0, MONEY] 0 "dollars" "Housekeeper in Vice Seven Condo, Key Lento Beach House or Star Point House.";
     HOUSEKEEPER_LUXURY: "staff" "housekeeper_luxury" 40_000 [0, MONEY] 0 "dollars" "Housekeeper in Pegassi Penthouse or Vice Seven Sky Loft.";
     BUTLER: "staff" "butler" 50_000 [0, MONEY] 0 "dollars" "Butler in Pegassi Penthouse.";
     COOK: "staff" "cook" 30_000 [0, MONEY] 0 "dollars" "Cook in Vice Seven Condo.";

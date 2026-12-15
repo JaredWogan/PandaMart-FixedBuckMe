@@ -56,7 +56,7 @@ const BUTLER: &str = "staff:butler";
 /// staff in the trailer, a cook (the formal kitchen staff, run 733) in the condo
 /// only (the penthouse's and the beach house's were dropped: a cook bought there
 /// has no post, so nobody is made and the flag is left as it is).
-const POSTS: [Post; 18] = [
+const POSTS: [Post; 20] = [
     // Key Lento House, revision 3 (R31): back inside at run 681's spot, facing east-north-east over the rug (at 30
     // the fridge's Eat took the Y in front of her, 736; on the porch she was outside the interior, 747).
     Post { who: "housekeeper", home: 0x2bfc_1c7d, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-2346.90, -5570.00, 3.43, 295.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
@@ -90,6 +90,8 @@ const POSTS: [Post; 18] = [
     Post { who: "housekeeper", home: crate::shopentry::EAST_GRACE, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1416.25, 2998.42, 13.84, 170.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
     Post { who: "housekeeper", home: crate::shopentry::MOTOR_LODGE, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-5354.33, 3466.37, 65.80, 130.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
     Post { who: "housekeeper", home: crate::shopentry::SKY_LOFT, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1026.28, -1008.69, 35.51, 200.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
+    Post { who: "housekeeper", home: crate::shopentry::STAR_POINT, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-7441.73, 669.36, 2.67, 60.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")), scen: "stand_sweep_withpushbroom" },
+    Post { who: "housekeeper", home: crate::shopentry::CUBA_UPSTAIRS, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1143.42, 205.54, 5.41, 190.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")), scen: "stand_sweep_withpushbroom" },
 ];
 
 /// A post near the player is staffed within this distance (flat) and height.
@@ -585,7 +587,7 @@ mod tests {
         // design\staff.txt: a housekeeper in every home but the trailer, cooks
         // in the condo only (revision 3).
         let homes: Vec<u32> = POSTS.iter().filter(|p| p.when == When::InHome && p.groups == ["staff"]).map(|p| p.home).collect();
-        assert_eq!(homes.len(), 12);
+        assert_eq!(homes.len(), 14);
         assert!(has_place(crate::shopentry::BELVILLE, "staff"));
         assert!(!has_place(0x3bbf_01dd, "staff") && has_place(0x2bfc_1c7d, "staff") && !has_place(0x2bfc_1c7d, "fridge"));
         let cooks: Vec<u32> = POSTS.iter().filter(|p| p.groups == ["staff:cook"]).map(|p| p.home).collect();

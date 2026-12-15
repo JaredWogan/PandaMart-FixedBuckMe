@@ -5500,14 +5500,16 @@ mod tests {
             assert!(cols.windows(2).any(|x| x == ["group", group]));
             bells.push((home, heavy));
         }
-        for key in [0x5c9c_70e7, 0x16aa_abe0, 0x85e7_36e9, 0x242f_09fb, crate::shopentry::BELVILLE, crate::shopentry::EAST_GRACE, crate::shopentry::MOTOR_LODGE, crate::shopentry::SKY_LOFT, 0x4352_5553] {
+        for key in [0x5c9c_70e7, 0x16aa_abe0, 0x85e7_36e9, 0x242f_09fb, crate::shopentry::BELVILLE, crate::shopentry::EAST_GRACE, crate::shopentry::MOTOR_LODGE, crate::shopentry::SKY_LOFT, crate::shopentry::STAR_POINT, 0x4352_5553] {
             assert!(bells.contains(&(key, false)) && bells.contains(&(key, true)));
         }
         for key in [0x3bbf_01dd, 0x2bfc_1c7d, 0x398a_64a7, 0xcb30_8c9e] {
             assert!(bells.contains(&(key, false)));
         }
         assert!(bells.contains(&(0xcb30_8c9e, true)));
-        assert_eq!(bells.len(), 23);
+        assert!(bells.contains(&(crate::shopentry::CUBA_UPSTAIRS, false)));
+        assert!(!bells.contains(&(crate::shopentry::CUBA_UPSTAIRS, true)));
+        assert_eq!(bells.len(), 26);
         let heavy = 1 << group_bit("workout:kettlebell2").unwrap();
         let lodge = crate::shopentry::MOTOR_LODGE;
         assert_eq!(fixture_merge(lodge, heavy, heavy) & heavy, heavy);
@@ -5609,12 +5611,13 @@ mod tests {
     #[test]
     fn built_in_table() {
         let rooms = parse(BUILT_IN);
-        assert_eq!(rooms.len(), 17);
-        assert_eq!(rooms.iter().filter(|r| r.home.is_some()).count(), 16);
+        assert_eq!(rooms.len(), 19);
+        assert_eq!(rooms.iter().filter(|r| r.home.is_some()).count(), 18);
         for key in crate::shopentry::DEED_KEYS {
             assert_eq!(rooms.iter().filter(|r| r.home == Some(key)).count(), 1);
             let groups = fixture_groups_of(key);
-            for group in ["workout:kettlebell", "workout:kettlebell2", "staff", "decor"] {
+            assert_eq!(groups.contains(&"workout:kettlebell2"), key != crate::shopentry::CUBA_UPSTAIRS);
+            for group in ["workout:kettlebell", "staff", "decor"] {
                 assert!(groups.contains(&group), "{key:08x} {group}");
             }
             assert_eq!(groups.contains(&"wardrobe"), key != crate::shopentry::MOTOR_LODGE);

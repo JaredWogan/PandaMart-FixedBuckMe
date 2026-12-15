@@ -80,6 +80,11 @@ const SPOTS: &[(u32, Kind, [f32; 3], &str)] = &[
     (crate::shopentry::MOTOR_LODGE, Kind::Fridge, [-5361.86, 3463.69, 65.80], ""),
     (crate::shopentry::MOTOR_LODGE, Kind::Shower, [-5357.74, 3460.22, 65.80], ""),
     (crate::shopentry::SKY_LOFT, Kind::Fridge, [-1023.33, -1009.16, 35.51], "fridge"),
+    // Star Point House, ground-floor kitchen counter by the coffee maker.
+    (crate::shopentry::STAR_POINT, Kind::Fridge, [-7452.89, 665.39, 2.67], ""),
+    // Little Cuba's native double mattress is in shophome_beds.txt.
+    (crate::shopentry::CUBA_UPSTAIRS, Kind::Fridge, [-1143.35, 203.28, 5.41], ""),
+    (crate::shopentry::CUBA_UPSTAIRS, Kind::Shower, [-1142.79, 211.59, 5.41], ""),
     // Port Gellhorn Motel Suite: its bed and fridge.
     (0x85e7_36e9, Kind::Fridge, [-5369.23, 3476.99, 65.80], ""),
     // Key Lento Beach House: the king bed and the kitchen fridge.

@@ -68,7 +68,7 @@ const OBJECTIVE_STYLE: u32 = crate::shop::joaat(b"blip_style_objective");
 const RESERVE: usize = 32;
 // All homes, partnerships, operations, buyers, the airfield and a marked
 // bay can be present together. Keep the title's own reserve unchanged.
-const LIMIT: usize = 42;
+const LIMIT: usize = 44;
 const BATCH: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -594,9 +594,9 @@ mod tests {
 
     #[test]
     fn new_deeds_have_distinct_map_pins_and_only_appear_nearby_once_owned() {
-        use crate::shopentry::{EAST_GRACE, MOTOR_LODGE, SKY_LOFT};
+        use crate::shopentry::{EAST_GRACE, MOTOR_LODGE, SKY_LOFT, STAR_POINT, CUBA_UPSTAIRS};
         let homes = home_markers(&[]);
-        for key in [MOTOR_LODGE, EAST_GRACE, SKY_LOFT] {
+        for key in [MOTOR_LODGE, EAST_GRACE, SKY_LOFT, STAR_POINT, CUBA_UPSTAIRS] {
             assert_eq!(homes.iter().filter(|m| m.pin.key == key).count(), 1);
             let listing = homes.iter().find(|m| m.pin.key == key).unwrap();
             assert_eq!(listing.visibility(), Some(crate::shop::joaat(b"blip_modifier_pause_map_only")));
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn full_map_listings_use_the_stock_property_style_in_the_native_call() {
         let mut sites = home_markers(&[]);
-        assert_eq!(sites.len(), 13);
+        assert_eq!(sites.len(), 15);
         let home_count = sites.len();
         let businesses = crate::business::BUSINESSES.len();
         sites.push(airfield_marker(false));

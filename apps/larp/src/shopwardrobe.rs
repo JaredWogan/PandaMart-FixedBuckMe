@@ -597,7 +597,8 @@ mod tests {
 
     #[test]
     fn new_wardrobes_only_offer_the_prompt_at_the_front() {
-        for home in [crate::shopentry::EAST_GRACE, crate::shopentry::SKY_LOFT] {
+        for home in [crate::shopentry::EAST_GRACE, crate::shopentry::SKY_LOFT,
+            crate::shopentry::STAR_POINT, crate::shopentry::CUBA_UPSTAIRS] {
             let (at, heading) = crate::shoprooms::wardrobe_at(home).unwrap();
             let (s, c) = heading.to_radians().sin_cos();
             assert!(wardrobe(Some(home), [at[0] + s, at[1] - c, at[2] + 1.0]).is_some());

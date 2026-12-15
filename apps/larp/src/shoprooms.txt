@@ -1224,3 +1224,32 @@ prop prop_am_weight_bell_01d           -1028.48 -1016.97 35.61 0 group workout:k
 prop prop_am_gym_treadmill_01a          -1028.35 -1014.54 35.61 340 group workout:treadmill
 prop prop_am_weight_bench_01a           -1027.10 -1011.11 35.61 340 group workout:bench
 prop prop_am_barbell_benchpress_castiron_01a -1026.87 -1010.59 36.47 340 nosnap group workout:bench
+
+# Star Point House, 0x38701. Keep the upstairs bed and ground-floor kitchen.
+# Keep the upper hall's bench, with the wardrobe to its west.
+room Star_Point_House -7444.34 670.55 6.68 21 home 504d4805
+prop prop_am_wardrobe_01a              -7446.44 669.89 6.67 162 nosnap group wardrobe
+prop veg_pot_snakeplant_int_02         -7440.35 668.74 2.77 342 group decor
+# Exercise equipment on the roof, leaving the approach to the glass door clear.
+prop prop_am_weight_bell_01b           -7437.76 664.23 10.77 342 group workout:kettlebell
+prop prop_am_weight_bell_01d           -7437.17 664.05 10.77 2 group workout:kettlebell2
+prop prop_am_gym_treadmill_01a         -7435.64 672.80 10.77 342 group workout:treadmill
+prop prop_am_weight_bench_01a          -7439.60 665.19 10.77 342 group workout:bench
+prop prop_am_barbell_benchpress_castiron_01a -7439.40 665.73 11.63 342 nosnap group workout:bench
+
+# Little Cuba Upstairs, 0x99a01. Keep the original computer, console,
+# mattress and rug. Clear the rubbish in the front window corner for a
+# plant. Leave the study window unobstructed by using the bedroom wardrobe.
+room Little_Cuba_Upstairs -1140.80 206.68 6.01 7 home 504d4806
+hide prop_am_rub_litter_36a 3.8 group decor
+hide prop_am_rub_litter_19c 3.8 group decor
+hide prop_am_binbag_06a 3.8 group decor
+hide prop_am_food_bag_pd_01a 3.8 group decor
+hide prop_am_drink_soda_pd_01b 3.8 group decor
+hide prop_am_beer_pindayho_can_02a_open 3.8 group decor
+hide prop_am_beer_pindayho_bottle_02a_open 3.8 group decor
+hide prop_am_luggage_06a 3.4 group wardrobe
+hide prop_am_fan_03a 3.4 group wardrobe
+prop veg_pot_snakeplant_int_02         -1138.14 204.66 5.51 10 group decor
+prop prop_am_wardrobe_01a              -1139.55 208.47 5.41 190 nosnap group wardrobe
+prop prop_am_weight_bell_01b           -1141.29 206.31 5.51 100 group workout:kettlebell

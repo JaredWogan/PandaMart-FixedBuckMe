@@ -1708,7 +1708,7 @@ fn buy_tick() {
 /// $400,000, the other account $85,000, the wallet $20,000): the beach house,
 /// the condo and the penthouse are beyond it there.
 /// The prices are shopconfig's (pandamart.ini).
-pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 13] = [
+pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 15] = [
     (0x3bbf_01dd, crate::shopconfig::K::HOME_LEONIDA_KEYS_TRAILER),
     (0x16aa_abe0, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_ROOM),
     (0x85e7_36e9, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_SUITE),
@@ -1719,6 +1719,8 @@ pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 13] = [
     (crate::shopentry::EAST_GRACE, crate::shopconfig::K::HOME_EAST_GRACE),
     (crate::shopentry::MOTOR_LODGE, crate::shopconfig::K::HOME_MOTOR_LODGE),
     (crate::shopentry::SKY_LOFT, crate::shopconfig::K::HOME_SKY_LOFT),
+    (crate::shopentry::STAR_POINT, crate::shopconfig::K::HOME_STAR_POINT),
+    (crate::shopentry::CUBA_UPSTAIRS, crate::shopconfig::K::HOME_CUBA_UPSTAIRS),
     (0xcb30_8c9e, crate::shopconfig::K::HOME_KEY_LENTO_BEACH_HOUSE),
     (0x5c9c_70e7, crate::shopconfig::K::HOME_VICE_SEVEN_CONDO),
     (0x01c6_75fb, crate::shopconfig::K::HOME_PEGASSI_PENTHOUSE),

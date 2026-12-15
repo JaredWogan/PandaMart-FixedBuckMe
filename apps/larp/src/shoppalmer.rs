@@ -162,6 +162,7 @@ impl Area {
             Site::Way(WATSON) if self.at == point(shopentry::WATSON_GATE) => (4., 3.),
             Site::Way(WATSON) => (32., 14.),
             Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => (6., 3.), // neighbouring motel doors
+            Site::Way(shopentry::CUBA_UPSTAIRS) => (5., 1.75), // keep the unit below independent
             Site::Way(_) if self.radius > 9. => (20., 12.),
             Site::Way(_) | Site::UnmappedPair => (14., 10.),
             Site::Business(_) => (24., 12.),
@@ -207,7 +208,7 @@ fn areas() -> &'static [Area] {
             let at = point(w.door());
             let radius = match w.key {
                 WATSON => 18.0,
-                0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE => 5.0,
+                0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE | shopentry::CUBA_UPSTAIRS => 5.0,
                 _ if w.made.is_none() => 9.0,
                 _ => 12.0,
             };
@@ -315,6 +316,7 @@ fn grounds(area: Area, at: [f32; 3]) -> bool {
         // A curbside lift pickup isn't a yard.
         Site::Way(shopentry::SKY_LOFT | 0x5c9c_70e7 | 0x01c6_75fb) => return false,
         Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => 2.2,
+        Site::Way(shopentry::CUBA_UPSTAIRS) => return (at[2] - a.at[2]).abs() < 1.75 && dist(at, a.at) <= 2.2,
         Site::Way(WATSON) => a.radius,
         Site::Way(shopentry::EAST_GRACE | shopentry::BELVILLE) => 5.0,
         Site::Way(_) | Site::Business(_) | Site::UnmappedPair => 4.0,
@@ -658,6 +660,17 @@ mod tests {
 
     fn site(pos: [f32; 3]) -> Option<Site> {
         locate(pos).map(|a| a.site)
+    }
+
+    #[test]
+    fn little_cuba_leaves_the_downstairs_flat_and_courtyard_alone() {
+        let balcony = [-1137.22, 207.24, 6.42];
+        let front = locate(balcony);
+        let room = Some(("Little Cuba Upstairs", 0x99a01, [-1140.80, 206.68, 6.01], 7.));
+        assert_eq!(on_property(front, room, balcony, 0), Some("Little Cuba Upstairs"));
+        assert_eq!(on_property(front, room, [-1137.22, 207.24, 3.42], 0), None);
+        assert_eq!(on_property(front, room, [-1140.62, 207.50, 3.42], 0x5201), None);
+        assert_eq!(on_property(front, room, [-1140.62, 207.50, 6.42], 0x99a01), Some("Little Cuba Upstairs"));
     }
 
     #[test]
