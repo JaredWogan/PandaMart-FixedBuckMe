@@ -12,7 +12,9 @@
 //! (default: the folder `catalog` beside larp.exe).
 
 use crate::modaddr::Addr;
+use crate::shoprooms::hangar;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_hle::settings::shop::{self as menu, Detail};
@@ -22,7 +24,7 @@ const CASH: u32 = 0x7c40_7083;
 
 /// The groups in the order the app lists them, with their symbols
 /// (Segoe UI Symbol).
-const GROUPS: [(&str, char); 14] = [
+const GROUPS: [(&str, char); 15] = [
     ("Cars", '\u{1F697}'),
     ("Motorcycles & bicycles", '\u{1F3CD}'),
     ("Trucks, vans & service", '\u{1F69A}'),
@@ -38,7 +40,128 @@ const GROUPS: [(&str, char); 14] = [
     // (After "Other": the groups' numbers above stay as they were.)
     ("Bribes", '\u{1F46E}'),
     ("Private transport", ' '),
+    ("My Vehicles", ' '),
 ];
+
+// The phone's three model queries can be masked while My Vehicles is
+// open. Use the same catalogue for display, checkout and physical parking.
+const HELIS: &[&str] = &["buzzard", "cargobob", "maverick", "polmav", "seasparrow", "supervolito", "swift", "valkyrie", "volatus"];
+const PLANES: &[&str] = &["dodo", "duster", "jet", "lazer", "mammatus", "nimbus", "shamal"];
+pub(crate) const AIRCRAFT_UNAVAILABLE: &str = "Aircraft cannot use a road garage or valet. Use the hangar at Northern Airfield.";
+
+/// Full entity model hash. The native phone list uses only its low 32 bits.
+pub(crate) fn aircraft_model(model: u64) -> bool {
+    static MODELS: LazyLock<Vec<u64>> = LazyLock::new(|| {
+        HELIS.iter().chain(PLANES).map(|name| crate::shoprooms::mm3(name)).collect()
+    });
+    MODELS.contains(&model)
+}
+
+/// Inventory and purchase keys are vehicle specs, not model hashes.
+pub(crate) fn aircraft_spec(key: u32) -> bool {
+    crate::shopvalet::vehicle_model(key).is_some_and(aircraft_model)
+}
+
+fn aircraft_live(spec: u32, airfield: bool, stored: bool) -> (menu::Live, Option<menu::Live>) {
+    let locked = |price: &str| menu::Live {
+        disabled: true, price: Some(price.into()), ..Default::default()
+    };
+    if !hangar::supported(spec) {
+        return (locked("Unavailable"), None);
+    }
+    if !airfield {
+        let listing = menu::Live {
+            disabled: true, tag: Some("Hangar required".into()), button: Some("Hangar required".into()),
+            links: vec![(hangar::AIRFIELD, "View hangar".into())], ..Default::default()
+        };
+        return (listing, None);
+    }
+    if !stored {
+        return (menu::Live::default(), None);
+    }
+    let mut listing = locked("Owned");
+    listing.lines.push("Stand on foot at the Northern Airfield map icon to request this aircraft.".into());
+    let request = menu::Live {
+        button: Some("Request aircraft".into()), price: Some("No charge".into()), ..Default::default()
+    };
+    (listing, Some(request))
+}
+
+fn airfield_live(owned: bool, fleet: &[u32], catalog: &[menu::Entry]) -> menu::Live {
+    if !owned { return menu::Live::default(); }
+    let mut links: Vec<_> = catalog.iter()
+        .filter(|e| fleet.contains(&e.key) && hangar::supported(e.key))
+        .map(|e| (e.key, menu::shown(e))).collect();
+    links.sort_by_key(|(_, name)| name.to_lowercase());
+    let line = if links.is_empty() {
+        "Your hangar is empty. Buy a plane or helicopter under Vehicles.".into()
+    } else {
+        format!("Aircraft in hangar: {}.", links.len())
+    };
+    menu::Live {
+        disabled: true, price: Some("Owned".into()), lines: vec![line], links, ..Default::default()
+    }
+}
+
+#[test]
+fn aircraft_storage_matches_all_catalogue_rows() {
+    // Spec IDs from the stock vehicle audit, independent of the UI labels.
+    let aircraft = [
+        0x10b2_0896, 0xf3f5_2084, 0x21a2_e919, 0x344e_3dbf,
+        0x69e4_eb10, 0x97f0_1789, 0xcb7d_618d, 0x2a9f_101a,
+        0x9403_e517, 0xd3e3_d569, 0x4201_5956, 0x99b9_b00b,
+        0xbf2e_27ca, 0x1573_4375, 0xc413_2b34, 0xfcdd_5efb,
+    ];
+    let mut count = 0;
+    for row in include_str!("vehicles.tsv").lines() {
+        let (key, name) = row.split_once('\t').unwrap();
+        let spec = u32::from_str_radix(key.trim_start_matches("0x"), 16).unwrap();
+        let blocked = aircraft.contains(&spec);
+        assert_eq!(matches!(class_of(name), 4 | 5), blocked, "{name}");
+        assert_eq!(aircraft_spec(spec), blocked, "{name}");
+        assert_eq!(aircraft_model(crate::shoprooms::mm3(name)), blocked, "{name}");
+        count += usize::from(blocked);
+    }
+    assert_eq!(count, aircraft.len());
+    assert!(aircraft_model(0x6c00_88be_0b14_40a1));
+    assert!(!aircraft_model(0x97f0_1789));
+    assert!(!aircraft_spec(0x0b14_40a1));
+    assert!(!aircraft_spec(crate::shopvalet::action_key(0x97f0_1789).unwrap()));
+}
+
+#[test]
+fn aircraft_go_from_hangar_link_to_buy_then_request_only() {
+    let plane = 0xcb7d_618d;
+    let (locked, request) = aircraft_live(plane, false, false);
+    assert!(locked.disabled && request.is_none());
+    assert_eq!(locked.links, [(hangar::AIRFIELD, "View hangar".to_owned())]);
+    let (sale, request) = aircraft_live(plane, true, false);
+    assert!(!sale.disabled && sale.price.is_none() && request.is_none());
+    let (owned, request) = aircraft_live(plane, true, true);
+    assert!(owned.disabled && owned.links.is_empty());
+    assert_eq!(owned.price.as_deref(), Some("Owned"));
+    let request = request.unwrap();
+    assert!(!request.disabled);
+    assert_eq!(request.button.as_deref(), Some("Request aircraft"));
+    assert_eq!(request.price.as_deref(), Some("No charge"));
+}
+
+#[test]
+fn hangar_links_only_to_owned_aircraft_that_fit() {
+    let plane = 0xcb7d_618d;
+    let jet = 0x69e4_eb10;
+    let fleet = [plane, jet];
+    let catalog = [plane, jet, 0x1573_4375].map(|key| menu::Entry { key, name: "Aircraft".into() });
+    assert!(!airfield_live(false, &fleet, &catalog).disabled);
+    let empty = airfield_live(true, &[], &catalog);
+    assert!(empty.disabled && empty.links.is_empty() && empty.lines[0].contains("empty"));
+    let owned = airfield_live(true, &fleet, &catalog);
+    assert!(owned.disabled);
+    assert_eq!(owned.links.len(), 1);
+    assert_eq!(owned.links[0].0, plane);
+    let (oversized, request) = aircraft_live(jet, true, true);
+    assert!(oversized.disabled && request.is_none() && oversized.links.is_empty());
+}
 
 /// The class of a vehicle model (the catalogue's model names, vehicles.tsv).
 fn class_of(model: &str) -> usize {
@@ -51,8 +174,6 @@ fn class_of(model: &str) -> usize {
         "forklift", "hauler", "journey", "mule", "packer", "rhino", "riot", "ripley", "rubble", "rumpo", "speedo", "stockade", "tiptruck",
         "towtruck", "youga2",
     ];
-    const HELIS: &[&str] = &["buzzard", "cargobob", "maverick", "polmav", "seasparrow", "supervolito", "swift", "valkyrie", "volatus"];
-    const PLANES: &[&str] = &["dodo", "duster", "jet", "lazer", "mammatus", "nimbus", "shamal"];
     if BIKES.contains(&model) {
         1
     } else if SERVICE.contains(&model) {
@@ -82,11 +203,23 @@ pub(crate) fn install() {
     let dir = pictures();
     let homes: Vec<(u32, &str)> = crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_home(w)).map(|w| (w.key, w.name)).collect();
     let mut details = Vec::new();
+    // Before the first inventory refresh the phone otherwise supplies a
+    // default Buy button, including on actions with no vehicle selected.
+    let mut initial = Vec::new();
     for e in menu::catalog() {
-        // The empire: its summary and operations listed, each operation's
-        // supplies and upgrades as buttons on its page.
+        if let Some(d) = crate::shop::garage_ui::detail(e.key) {
+            initial.push((e.key, menu::Live { disabled: true, price: Some("Loading".into()), ..Default::default() }));
+            details.push((14, d));
+            continue;
+        }
         if let Some(car) = crate::shopvalet::vehicle_key(e.key) {
-            details.push((0, Detail { key: e.key, group: "Cars".into(), icon: ' ', about: String::new(), picture: None, parent: Some(car), name: Some("Call valet".into()), picture2: None }));
+            let (group, action) = if aircraft_spec(car) {
+                let group = menu::catalog().iter().find(|entry| entry.key == car).map_or(5, |entry| class_of(&entry.name));
+                (group, "Request aircraft")
+            } else {
+                (0, "Call valet")
+            };
+            details.push((group, Detail { key: e.key, group: GROUPS[group].0.into(), icon: ' ', about: String::new(), picture: None, parent: Some(car), name: Some(action.into()), picture2: None }));
             continue;
         }
         if let Some((about, model)) = crate::shoprooms::rides::detail(e.key) {
@@ -98,6 +231,7 @@ pub(crate) fn install() {
         }
         let mut parent = None;
         let (group, about, folder) = if crate::shopempire::is_ours(e.key) {
+            // List the summary and operations, with supplies and upgrades on each page.
             let (summary, op) = (e.key & 0xfff0 == 0xfff0, (e.key >> 4 & 0xfff) as usize);
             if !summary && e.key & 0xf != 0 {
                 parent = Some(e.key & !0xf);
@@ -142,6 +276,9 @@ pub(crate) fn install() {
         } else if let Some((_, about)) = crate::shoprooms::bribes::detail(e.key) {
             // Bribes: clear the wanted level, the police look away (shopbribes.rs).
             (12, about, "bribes")
+        } else if e.key == hangar::AIRFIELD {
+            initial.push((e.key, menu::Live { disabled: true, price: Some("Loading".into()), ..Default::default() }));
+            (6, "Store one of each eligible plane or helicopter. Request free pickup on foot at the Northern Airfield marker. Includes runway access at Vice City Airport.".into(), "buildings")
         } else if let Some((page, _, about)) = crate::shoprooms::lot::detail(e.key) {
             // The parking lot, with the garages (shoplot.rs).
             parent = page;
@@ -152,21 +289,33 @@ pub(crate) fn install() {
             parent = page;
             (10, about, "guards")
         } else if let Some(b) = crate::business::BUSINESSES.iter().find(|b| b.key == e.key) {
+            let daily = u64::from(b.per_day());
+            let earnings = if daily == 0 {
+                "Base earnings are disabled.".to_owned()
+            } else {
+                let days = u64::from(b.price()).div_ceil(daily);
+                let unit = if days == 1 { "day" } else { "days" };
+                format!("Base earnings of {} a day cover the price in {days} {unit}.", crate::shopmoney::money(daily as i64))
+            };
             (
                 8,
                 format!(
-                    "A {}. Earns {} per day and pays for itself in {} days. Takings wait for up to {}; hold Y {} to collect them.{}",
+                    "A {}. {earnings} The standard safe holds {} of earnings. Each full game day pays into BuckMe. Hold Y {} to collect early.{}",
                     b.kind,
-                    crate::shopmoney::money(i64::from(b.per_day())),
-                    (u64::from(b.price()) + u64::from(b.per_day().max(1)) - 1) / u64::from(b.per_day().max(1)),
                     crate::business::wait_days_text(crate::shopconfig::int(crate::shopconfig::K::TAKINGS_WAIT_DAYS)),
                     crate::business::collect_where(b),
-                    if b.privacy { " You can make it private from this page once you own it." } else { "" }
+                    if b.partnership() { " The venue stays open to the public." } else if b.privacy { " You can make it private from this page once you own it." } else { "" }
                 ),
                 "buildings",
             )
         } else if e.key == crate::shopentry::BELVILLE {
             (7, "A furnished home with a pool and a fenced yard. Hold Y at the front door to enter. Customize it or make it your main home. No garage spaces included.".to_owned(), "buildings")
+        } else if e.key == crate::shopentry::EAST_GRACE {
+            (7, "A house on Grace Ave in Belville. Hold Y at the front door to enter. No garage spaces included.".to_owned(), "buildings")
+        } else if e.key == crate::shopentry::MOTOR_LODGE {
+            (7, "A motel room in Port Gellhorn. Hold Y at the door to enter. Room service is available under Customize.".to_owned(), "buildings")
+        } else if e.key == crate::shopentry::SKY_LOFT {
+            (7, "An upper-floor lounge converted into a home. Hold Y at the street pickup west of the tower to go up.".to_owned(), "buildings")
         } else if homes.iter().any(|h| h.0 == e.key) {
             (7, "A home with its own map blip. Hold Y at its door to go in.".to_owned(), "buildings")
         } else if crate::shop::HOUSES.contains(&e.key) {
@@ -175,14 +324,20 @@ pub(crate) fn install() {
             (3, y.about.to_owned(), "vehicles")
         } else {
             let class = class_of(&e.name);
-            (
-                class,
+            let about = if matches!(class, 4 | 5) {
+                initial.push((e.key, menu::Live { disabled: true, price: Some("Loading".into()), ..Default::default() }));
+                if hangar::supported(e.key) {
+                    "Northern Airfield & Hangar holds one of each model.".to_owned()
+                } else {
+                    "This aircraft is too large for the hangar.".to_owned()
+                }
+            } else {
                 format!(
                     "{}. It parks in a free spot in one of your garages and shows in My Vehicles at once.",
-                    ["A car", "A motorcycle or bicycle", "A truck, van or service vehicle", "A boat", "A helicopter", "A plane"][class]
-                ),
-                "vehicles",
-            )
+                    ["A car", "A motorcycle or bicycle", "A truck, van or service vehicle", "A boat"][class]
+                )
+            };
+            (class, about, "vehicles")
         };
         // (The empire's summary has no picture: no empty photo box.)
         let summary_row = (crate::shopempire::is_ours(e.key) && e.key & 0xfff0 == 0xfff0) || crate::shoppacks::is_ours(e.key) || crate::shopstash::is_ours(e.key) || crate::business::is_privacy(e.key)
@@ -223,7 +378,9 @@ pub(crate) fn install() {
         // and two unnamed garages' keys are not known for their pictures.)
         let picture = picture.filter(|p| p.exists() || std::env::var_os("LARP_SHOP_PICTURES_STRICT").is_some());
         // The names without the panel's prefixes and prices.
-        let name = if crate::shopempire::is_ours(e.key) {
+        let name = if e.key == hangar::AIRFIELD {
+            Some(e.name.clone())
+        } else if crate::shopempire::is_ours(e.key) {
             let op = (e.key >> 4 & 0xfff) as usize;
             Some(if e.key & 0xfff0 == 0xfff0 { "Summary".to_owned() } else { crate::shopempire::OPS.get(op).map_or_else(String::new, |o| o.name.to_owned()) })
         } else if let Some((_, name, _)) = crate::shoppacks::detail(e.key).or_else(|| crate::shopstash::detail(e.key)).or_else(|| crate::business::privacy_detail(e.key)).or_else(|| crate::shoprooms::yacht::detail(e.key)).or_else(|| crate::shoprooms::cruise::pack_detail(e.key)).or_else(|| crate::shoprooms::cruise::dest_detail(e.key)) {
@@ -233,8 +390,8 @@ pub(crate) fn install() {
         };
         // The broker's line first (shopvoice.rs), the item's own text after it.
         let about = match crate::shopvoice::pitch(e.key, group, name.as_deref().unwrap_or(&e.name)) {
-            Some(line) => format!("{line} {about}"),
-            None => about,
+            Some(line) if !matches!(group, 4 | 5) && e.key != hangar::AIRFIELD => format!("{line} {about}"),
+            _ => about,
         };
         let inside = dir.join(folder).join(format!("{:08x}-inside.png", e.key));
         let picture2 = ((homes.iter().any(|h| h.0 == e.key) || crate::business::is_business(e.key)) && inside.exists()).then_some(inside);
@@ -248,6 +405,10 @@ pub(crate) fn install() {
     let missing: Vec<String> = details.iter().filter(|(_, d)| d.picture.as_ref().is_some_and(|p| !p.exists())).map(|(_, d)| format!("{:08x} {}", d.key, d.picture.as_ref().and_then(|p| p.file_name()).map_or(String::new(), |f| f.to_string_lossy().into_owned()))).collect();
     tracing::info!("shop phone: {} pages without their photo: {}", missing.len(), missing.join(", "));
     tracing::info!("shop phone: {} rows described, {found} with a picture in {}", details.len(), dir.display());
+    let (manager, hidden) = crate::shop::garage_ui::live();
+    initial.extend(manager);
+    menu::set_hidden_part("vehicle_manager", hidden);
+    menu::set_live(initial, menu::money_now());
     menu::describe(details.into_iter().map(|(_, d)| d).collect());
     drive();
 }
@@ -348,7 +509,8 @@ pub(crate) fn tick(image: usize, handler: usize) {
     let mut prices = Vec::new();
     let (mut lent, mut none) = (0, 0);
     for e in menu::catalog() {
-        if crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) {
+        if crate::shop::garage_ui::is_ours(e.key)
+            || crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) {
             continue;
         }
         if let Some(b) = crate::business::BUSINESSES.iter().find(|b| b.key == e.key) {
@@ -373,6 +535,10 @@ pub(crate) fn tick(image: usize, handler: usize) {
         // The homes: their own price (shop.rs HOME_PRICES).
         if let Some(p) = crate::shop::home_price(e.key) {
             prices.push((e.key, u64::from(p)));
+            continue;
+        }
+        if let Some(price) = crate::shopconfig::vehicle_price(e.key) {
+            prices.push((e.key, u64::from(price)));
             continue;
         }
         // The yachts: the title sells neither; their own price (shopyacht.rs).
@@ -703,13 +869,30 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     let homes: Vec<u32> = crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_home(w)).map(|w| w.key).collect();
     let mut owned = Vec::new();
     let mut valet_hidden = Vec::new();
+    let airfield = hangar::owned();
+    let fleet = hangar::aircraft();
     for e in menu::catalog() {
-        if crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) { continue; }
+        if crate::shop::garage_ui::is_ours(e.key) || crate::shopvalet::vehicle_key(e.key).is_some()
+            || crate::shoprooms::rides::is_ours(e.key) { continue; }
         if crate::shopempire::is_ours(e.key) || crate::business::is_business(e.key) || crate::shoppacks::is_ours(e.key) || crate::shoprooms::yacht::is_ours(e.key) {
             continue;
         }
+        // The deed and aircraft belong to the save, outside the game's road garages.
+        if e.key == hangar::AIRFIELD {
+            live.push((e.key, airfield_live(airfield, &fleet, menu::catalog())));
+            continue;
+        }
+        if aircraft_spec(e.key) {
+            let (listing, request) = aircraft_live(e.key, airfield, fleet.contains(&e.key));
+            if let Some(k) = crate::shopvalet::action_key(e.key) {
+                if let Some(button) = request { live.push((k, button)); }
+                else { valet_hidden.push(k); }
+            }
+            live.push((e.key, listing));
+            continue;
+        }
         // SAFETY: as above.
-        let n = if e.key == crate::shopentry::BELVILLE {
+        let n = if crate::shopentry::is_deed(e.key) {
             i64::from(crate::shopentry::owned(e.key))
         } else {
             unsafe { crate::shop::call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(e.key), 0])[0] as i64 }
@@ -719,12 +902,12 @@ fn live_tick(image: usize, handler: usize, now: u64) {
             continue;
         }
         owned.push(e.key);
-        let l = if crate::shop::HOUSES.contains(&e.key) || e.key == crate::shopentry::BELVILLE {
+        let l = if crate::shop::HOUSES.contains(&e.key) || crate::shopentry::is_deed(e.key) {
             let what = if homes.contains(&e.key) { "home" } else { "garage" };
             let mut lines = vec![format!("This {what} is yours.")];
             // SAFETY: as above.
             if let Some((spots, parked)) = garage_cached(now, e.key, || {
-                if e.key == crate::shopentry::BELVILLE { None }
+                if crate::shopentry::is_deed(e.key) { None }
                 else { unsafe { garage_info(image, inventory, e.key, homes.contains(&e.key)) } }
             }) {
                 // (Two facts, two rows: run 1092 read "Garage spots  1, vehicles parked: 0".)
@@ -757,7 +940,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
                 key,
                 menu::Live {
                     tag: Some("Owned".into()),
-                    lines: vec![format!("Takings waiting: {}.", money(i64::from(takings))), format!("Hold Y {} to collect them.", crate::business::BUSINESSES.iter().find(|b| b.key == key).map_or("at its door", crate::business::collect_where))]
+                    lines: vec![format!("Takings waiting: {}.", money(i64::from(takings)))]
                         .into_iter()
                         .chain(crate::business::upgrades::earns_line(key))
                         .collect(),
@@ -860,6 +1043,9 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     let (cruise, hidden) = crate::shoprooms::cruise::live();
     live.extend(cruise);
     menu::set_hidden_part("cruise", hidden);
+    let (manager, hidden) = crate::shop::garage_ui::live();
+    live.extend(manager);
+    menu::set_hidden_part("vehicle_manager", hidden);
     // The stash's main-home buttons, likewise.
     let (mains, hidden) = crate::shopstash::live();
     live.extend(mains);

@@ -3,11 +3,11 @@
 //! places of the world (the title's own map blips there give each its place
 //! and its name text), bought on the phone shop's page after the homes, with
 //! takings that build up with the title's clock (`shopclock`, in-game
-//! seconds since 1970) up to two in-game days, collected on foot at the
-//! place with Y held ("Hold Y   Collect $12,400 from The Vault").
+//! seconds since 1970). Full days go to the player's BuckMe. The owner
+//! can still collect waiting takings in person with Y.
 //!
 //! Shared with the drug empire (merge of 2026-12-11): money moves only
-//! through `shopmoney` (the title's own add request; why there), the state
+//! through `shopmoney`, the state
 //! is kept per story save by `modsave` (lines `b <key> <owned> <last>`), the
 //! line at a spot goes through `shopprompt` (the nearest spot's line shows)
 //! and the map blips through `shopmap`. Owning a business opens the empire
@@ -48,7 +48,7 @@ pub(crate) mod upgrades;
 /// this table holds the legal ones.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tier {
-    /// A legal business: bought on the phone, takings collected at its door.
+    /// A legal business bought on the phone.
     Legal,
 }
 
@@ -75,6 +75,14 @@ pub(crate) struct Business {
 }
 
 impl Business {
+    pub(crate) fn partnership(&self) -> bool {
+        matches!(self.key, DYNAMIX | BAYSIDE_247 | ELECTRIC | EMPOWERED | LIQUOR | PEEWEES | SALON)
+    }
+
+    fn listing(&self) -> String {
+        if self.partnership() { format!("The {} partnership", self.name) } else { self.name.to_owned() }
+    }
+
     pub(crate) fn price(&self) -> u32 {
         crate::shopconfig::money(self.price)
     }
@@ -89,7 +97,14 @@ pub(crate) fn wait_days_text(days: i64) -> String {
     format!("{} {}", crate::shopconfig::word(days), if days == 1 { "day" } else { "days" })
 }
 
-const N: usize = 7;
+const N: usize = 14;
+const DYNAMIX: u32 = joaat(b"larp_business_dynamix_fitness");
+const BAYSIDE_247: u32 = joaat(b"larp_business_247_bayside");
+const ELECTRIC: u32 = joaat(b"larp_business_electric_boulevard");
+const EMPOWERED: u32 = joaat(b"larp_business_empowered_electronics");
+const LIQUOR: u32 = joaat(b"larp_business_liquor_store_nw_1st");
+const PEEWEES: u32 = joaat(b"larp_business_peewees_belville");
+const SALON: u32 = joaat(b"larp_business_salon_belle");
 
 /// The places are the title's own map blips (run 91's blip pool: place and
 /// label of each); the spot is that blip point (The Vault: its door) or,
@@ -111,12 +126,22 @@ pub(crate) static BUSINESSES: [Business; N] = [
     // the takings wait at its bar inside (run 545/551: the floor at z 6.7,
     // a standing ped's place 1 m up); the blip at the game's own one at its
     // entrance (run 91: "Delights Cabaret", label 0x263e0d6a).
-    Business { key: joaat(b"larp_business_delights_cabaret"), name: "Delights Cabaret", kind: "strip club", spot: [-6373.50, 3575.50, 7.72, 90.0], label: 0x263e_0d6a, price: crate::shopconfig::K::BIZ_CABARET_PRICE, per_day: crate::shopconfig::K::BIZ_CABARET_DAY, tier: Tier::Legal, blip: Some([-6361.54, 3588.88, 8.0]), privacy: true },
+    Business { key: joaat(b"larp_business_delights_cabaret"), name: "Delights Cabaret", kind: "strip club", spot: [-6373.50, 3575.50, 7.72, 90.0], label: 0x263e_0d6a, price: crate::shopconfig::K::BIZ_CABARET_PRICE, per_day: crate::shopconfig::K::BIZ_CABARET_DAY, tier: Tier::Legal, blip: Some([-6361.54, 3588.88, 8.0]), privacy: false },
+    // Public partnerships. Place our markers and collection prompts on
+    // the measured return sidewalks, clear of the native entrance pins,
+    // checkout queues and exercise controls. No private interior or door.
+    Business { key: DYNAMIX, name: "Dynamix Fitness", kind: "gym partnership", spot: [-372.50, 1510.60, 2.95, 260.0], label: 0xa5d2_a9d0, price: crate::shopconfig::K::BIZ_DYNAMIX_PRICE, per_day: crate::shopconfig::K::BIZ_DYNAMIX_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: BAYSIDE_247, name: "247 - Bayside", kind: "convenience store partnership", spot: [-436.56, 1631.85, 4.03, 240.0], label: 0x5912_4834, price: crate::shopconfig::K::BIZ_BAYSIDE_PRICE, per_day: crate::shopconfig::K::BIZ_BAYSIDE_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: ELECTRIC, name: "Electric Boulevard", kind: "retail partnership", spot: [-372.30, 1557.43, 3.00, 59.0], label: 0x6d81_d31d, price: crate::shopconfig::K::BIZ_ELECTRIC_PRICE, per_day: crate::shopconfig::K::BIZ_ELECTRIC_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: EMPOWERED, name: "Empowered Electronics", kind: "retail partnership", spot: [-1311.53, 2890.51, 11.45, 359.0], label: 0x2ac2_8a8b, price: crate::shopconfig::K::BIZ_EMPOWERED_PRICE, per_day: crate::shopconfig::K::BIZ_EMPOWERED_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: LIQUOR, name: "Liquor Store", kind: "liquor store partnership", spot: [-1293.06, -395.30, 3.29, 136.5], label: 0x6676_6cdb, price: crate::shopconfig::K::BIZ_LIQUOR_PRICE, per_day: crate::shopconfig::K::BIZ_LIQUOR_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: PEEWEES, name: "Peewees - Belville", kind: "diner partnership", spot: [-1390.30, 2868.32, 11.16, 335.0], label: 0x9147_5d35, price: crate::shopconfig::K::BIZ_PEEWEES_PRICE, per_day: crate::shopconfig::K::BIZ_PEEWEES_DAY, tier: Tier::Legal, blip: None, privacy: false },
+    Business { key: SALON, name: "Salon Belle", kind: "salon partnership", spot: [-1303.60, 819.02, 6.60, 157.6], label: 0xa7ec_d6d7, price: crate::shopconfig::K::BIZ_SALON_PRICE, per_day: crate::shopconfig::K::BIZ_SALON_DAY, tier: Tier::Legal, blip: None, privacy: false },
 ];
 
 /// Where a business's takings are collected, for its texts.
 pub(crate) fn collect_where(b: &Business) -> &'static str {
-    if b.blip.is_some() { "at the bar inside" } else { "at its door" }
+    if b.partnership() { "at the sidewalk marker" } else if b.blip.is_some() { "at the bar inside" } else { "at its door" }
 }
 
 /// Takings wait at most this many in-game days (shopconfig's).
@@ -164,13 +189,6 @@ pub(crate) fn privacy_detail(key: u32) -> Option<(u32, String, String)> {
         let b = &BUSINESSES[(key & 0xff) as usize];
         (b.key, "Privacy".to_owned(), format!("Open: {} runs as usual. Private: other customers are kept out while you are inside. The dancers and bar staff stay.", b.name))
     })
-}
-
-/// Whether the player owns the business with this key and has made it
-/// private (shoprooms.rs keeps other customers out then).
-pub(crate) fn is_private(key: u32) -> bool {
-    let Some(i) = BUSINESSES.iter().position(|b| b.key == key) else { return false };
-    STATE.try_lock().ok().and_then(|g| g.as_ref().map(|s| s.owned[i] && s.private[i])).unwrap_or(false)
 }
 
 /// Whether the player owns the business with this key (as last read).
@@ -245,9 +263,13 @@ struct State {
     /// In-game seconds when each one's takings were last collected (or it
     /// was bought).
     last: [i64; N],
+    /// Whole dollars left over from a partial payment. Do not estimate
+    /// these by winding the clock back at the current upgrade rate.
+    unpaid: [u32; N],
+    retry_at: u64,
     job: Option<Job>,
-    /// The amount the line at a business shows, and which one.
-    shown: Option<(usize, u32)>,
+    /// Which business, the displayed dollars and when they were counted.
+    shown: Option<(usize, u32, i64)>,
     /// Test switches' times done.
     buys: Vec<(String, u64, bool, bool)>,
     /// `LARP_BUSINESS_PRIVACY`: name part, time, done.
@@ -326,6 +348,8 @@ pub(crate) fn install() {
         owned: [false; N],
         private: [false; N],
         last: [0; N],
+        unpaid: [0; N],
+        retry_at: 0,
         job: None,
         shown: None,
         buys,
@@ -346,11 +370,14 @@ pub(crate) fn owns_any() -> bool {
 }
 
 /// The state's lines for the save being written (modsave): one per owned
-/// business, `b <key> 1 <last collection, in-game seconds> <private 0/1>`.
+/// business, `b <key> 1 <paid through> <private 0/1> [unpaid dollars]`.
 pub(crate) fn save_lines() -> Vec<String> {
     let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = guard.as_ref() else { return Vec::new() };
-    (0..N).filter(|&i| s.owned[i]).map(|i| format!("b {:08x} 1 {} {} # {}", BUSINESSES[i].key, s.last[i], u8::from(s.private[i]), BUSINESSES[i].name)).collect()
+    (0..N).filter(|&i| s.owned[i]).map(|i| {
+        let rest = if s.unpaid[i] > 0 { format!(" {}", s.unpaid[i]) } else { String::new() };
+        format!("b {:08x} 1 {} {}{rest} # {}", BUSINESSES[i].key, s.last[i], u8::from(s.private[i]), BUSINESSES[i].name)
+    }).collect()
 }
 
 /// The state of the save loaded (modsave): what it owns, nothing else.
@@ -360,6 +387,8 @@ pub(crate) fn restore(lines: &[String]) {
     s.owned = [false; N];
     s.private = [false; N];
     s.last = [0; N];
+    s.unpaid = [0; N];
+    s.retry_at = 0;
     s.job = None;
     s.shown = None;
     s.said = None;
@@ -370,20 +399,92 @@ pub(crate) fn restore(lines: &[String]) {
             s.last[i] = last;
             // (A fourth field since the club: older saves have none.)
             s.private[i] = BUSINESSES[i].privacy && w.get(3).is_some_and(|p| *p == "1");
+            s.unpaid[i] = w.get(4).and_then(|v| v.parse().ok()).unwrap_or(0);
         }
     }
     let owned: Vec<&str> = (0..N).filter(|&i| s.owned[i]).map(|i| BUSINESSES[i].name).collect();
     tracing::info!("business: state restored: owned {owned:?}");
 }
 
-/// The takings of business `i` at in-game second `now`.
-fn takings(s: &State, i: usize, now: i64) -> u32 {
-    if !s.owned[i] || now <= s.last[i] {
-        return 0;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Takings {
+    waiting: u32, // includes today's partial day, collectable at the door
+    due: u32,
+    through: i64,
+}
+
+fn accrued(last: i64, unpaid: u32, now: i64, rate: u32, days: i64) -> Takings {
+    if last <= 0 || now < last {
+        return Takings::default();
     }
-    let per_day = i64::from(upgrades::per_day(i));
-    let earned = per_day * (now - s.last[i]) / DAY;
-    earned.clamp(0, per_day * upgrades::cap_days(i)) as u32
+    let rate = i64::from(rate);
+    let cap = (rate * days).clamp(i64::from(unpaid), i64::from(u32::MAX));
+    let elapsed = (now - last).min(days * DAY);
+    let waiting = (i64::from(unpaid) + rate * elapsed / DAY).min(cap) as u32;
+    // A full safe stopped earning. Don't count the overflow a second
+    // time on the next tick. Otherwise keep the part-day progress.
+    if i64::from(waiting) == cap {
+        // A partial payment can leave a safe that fills before the day
+        // ends. Keep the full amount available at the door until the
+        // next daily payment instead of reopening space for old earnings.
+        if elapsed < DAY && waiting > unpaid {
+            return Takings { waiting, due: 0, through: last };
+        }
+        return Takings { waiting, due: waiting, through: now };
+    }
+    let due = (i64::from(unpaid) + rate * (elapsed / DAY)).min(cap) as u32;
+    Takings { waiting, due, through: now - elapsed % DAY }
+}
+
+fn balance(s: &State, i: usize, now: i64) -> Takings {
+    if !s.owned[i] || BUSINESSES[i].tier != Tier::Legal {
+        return Takings::default();
+    }
+    accrued(s.last[i], s.unpaid[i], now, upgrades::per_day(i), upgrades::cap_days(i))
+}
+
+fn takings(s: &State, i: usize, now: i64) -> u32 {
+    balance(s, i, now).waiting
+}
+
+/// Allocate only the amount the bank confirmed, in catalogue order.
+fn settle(batch: &[Takings], mut credit: u32, last: &mut [i64], unpaid: &mut [u32]) {
+    for (i, t) in batch.iter().enumerate() {
+        let paid = t.due.min(credit);
+        if paid != 0 {
+            last[i] = t.through;
+            unpaid[i] = t.due - paid;
+            credit -= paid;
+        }
+    }
+    debug_assert_eq!(credit, 0);
+}
+
+/// # Safety
+/// Called on the script thread by modsave with its save guard held and
+/// the active inventory sampled between money requests.
+pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::shop::Item], now: u64) -> Option<Vec<crate::shop::Item>> {
+    if OFF.load(Ordering::Relaxed) || !CHECKED.load(Ordering::Relaxed)
+        || !crate::modsave::ready() || menu::world_ms().is_none() || crate::shopclock::standing() {
+        return None;
+    }
+    let mut guard = STATE.try_lock().ok()?;
+    let s = guard.as_mut()?;
+    if s.job.is_some() || now < s.retry_at || !s.owned.contains(&true) { return None; }
+    // SAFETY: the caller is on the script thread.
+    let clock = unsafe { crate::shopclock::epoch(image) };
+    let batch: [Takings; N] = std::array::from_fn(|i| balance(s, i, clock));
+    let due = batch.iter().map(|t| u64::from(t.due)).sum::<u64>();
+    if due == 0 { return None; }
+    // Retry later if BuckMe is missing, full or unverified. No claim
+    // against these takings has been recorded at this point.
+    s.retry_at = now + 5_000;
+    // SAFETY: same idle inventory, still in the save guard.
+    let (paid, after) = unsafe { crate::shopmoney::deposit_business(image, inventory, all, due) }?;
+    settle(&batch, paid, &mut s.last, &mut s.unpaid);
+    s.shown = None;
+    tracing::info!("business: daily deposit {paid} of {due} to BuckMe at {clock}");
+    Some(after)
 }
 
 /// The menu asked for business `key`: bought at once with the free price,
@@ -421,7 +522,7 @@ pub(crate) unsafe fn buy(image: usize, handler: usize, key: u32) -> String {
             crate::shopmap::refresh();
             s.last[i] = now;
             tracing::info!("business: bought {} free at clock {now}", b.name);
-            return format!("{} is now yours, at no charge. It earns {} a day, up to {}. Hold Y {} to collect.", b.name, money(i64::from(b.per_day())), wait_days_text(cap_days()), collect_where(b));
+            return format!("{} is now yours, at no charge. It pays {} a day into BuckMe. Hold Y {} to collect early.", b.listing(), money(i64::from(b.per_day())), collect_where(b));
         }
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
         match crate::shopmoney::start(image, inventory, Ask::Charge(b.price()), "a business") {
@@ -448,7 +549,7 @@ unsafe fn spot_line(image: usize, s: &mut State, me: [u64; 2], pos: [f32; 3], pr
         // At one not owned: where to buy it.
         let i = (0..N).find(|&i| !s.owned[i] && near(pos, spot_of(s, i)))?;
         let b = &BUSINESSES[i];
-        return Some((flat(pos, spot_of(s, i)), format!("{} is for sale for {}. Buy it in PandaMart on your phone.", b.name, money(i64::from(b.price())))));
+        return Some((flat(pos, spot_of(s, i)), format!("{} is for sale for {}. Buy it in PandaMart on your phone.", b.listing(), money(i64::from(b.price())))));
     };
     let d = flat(pos, spot_of(s, i));
     let b = &BUSINESSES[i];
@@ -463,14 +564,14 @@ unsafe fn spot_line(image: usize, s: &mut State, me: [u64; 2], pos: [f32; 3], pr
     // SAFETY: by contract.
     let now = unsafe { crate::shopclock::epoch(image) };
     if pressed {
-        if let Some((j, amount)) = s.shown.filter(|&(j, a)| j == i && a > 0) {
+        if let Some((j, amount, at)) = s.shown.filter(|&(j, a, t)| j == i && a > 0 && t <= now && a == takings(s, i, t)) {
             // SAFETY: by contract.
             let inventory = unsafe { call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]]) }[0] as u32;
             // SAFETY: by contract.
             match unsafe { crate::shopmoney::start(image, inventory, Ask::Income(amount), "a business's takings") } {
                 Ok(ticket) => {
                     tracing::info!("business: Y held at {}: collecting {} (clock {now}, last {})", b.name, money(i64::from(amount)), s.last[j]);
-                    s.job = Some(Job { what: What::Collect { i: j, amount, at: now }, ticket });
+                    s.job = Some(Job { what: What::Collect { i: j, amount, at }, ticket });
                     return Some((d, format!("Collecting {} from {}.", money(i64::from(amount)), b.name)));
                 }
                 Err(why) => {
@@ -481,7 +582,7 @@ unsafe fn spot_line(image: usize, s: &mut State, me: [u64; 2], pos: [f32; 3], pr
         }
     }
     let amount = takings(s, i, now);
-    s.shown = Some((i, amount));
+    s.shown = Some((i, amount, now));
     Some((
         d,
         if amount > 0 { format!("Hold Y   Collect {} from {}", money(i64::from(amount)), b.name) } else { format!("{} has no takings yet. It earns {} a day.", b.name, money(i64::from(upgrades::per_day(i)))) },
@@ -498,8 +599,10 @@ fn flat(pos: [f32; 3], spot: [f32; 4]) -> f32 {
     ((pos[0] - spot[0]).powi(2) + (pos[1] - spot[1]).powi(2)).sqrt()
 }
 
+const COLLECTION_RADIUS: f32 = 2.5;
+
 fn near(pos: [f32; 3], spot: [f32; 4]) -> bool {
-    flat(pos, spot) < 2.5 && (pos[2] - spot[2]).abs() < 3.0
+    flat(pos, spot) < COLLECTION_RADIUS && (pos[2] - spot[2]).abs() < 3.0
 }
 
 /// Keep the club's map marker outside even though collection happens inside.
@@ -565,11 +668,10 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
         }
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
         let clock = crate::shopclock::epoch(image);
-        // A clock behind a business's last collection (a save older than
-        // its state): the takings count from now.
+        // Initialise missing dates only. Turning back the game clock
+        // must not make an already paid day eligible again.
         for i in 0..N {
-            if s.owned[i] && clock > 0 && clock < s.last[i] {
-                tracing::info!("business: the clock ({clock}) is behind {}'s last collection ({}); counted from now", BUSINESSES[i].name, s.last[i]);
+            if s.owned[i] && clock > 0 && s.last[i] <= 0 {
                 s.last[i] = clock;
             }
         }
@@ -738,14 +840,14 @@ fn finish(s: &mut State, what: What, o: &crate::shopmoney::Outcome, clock: i64) 
                 crate::shopmap::refresh();
                 s.last[i] = clock;
                 tracing::info!("business: bought {} for {}: cash {before} -> {after} (request state {:?})", b.name, money(i64::from(price)), o.state);
-                menu::status(format!("{} is now yours, for {}. It earns {} a day, up to {}. Hold Y {} to collect.", b.name, money(i64::from(price)), money(i64::from(b.per_day())), wait_days_text(cap_days()), collect_where(b)));
+                menu::status(format!("{} is now yours, for {}. It pays {} a day into BuckMe. Hold Y {} to collect early.", b.listing(), money(i64::from(price)), money(i64::from(b.per_day())), collect_where(b)));
             } else if o.charged_some() {
                 // Charged, but not exactly: owned all the same (the money is gone).
                 s.owned[i] = true;
                 crate::shopmap::refresh();
                 s.last[i] = clock;
                 tracing::warn!("business: bought {}: cash went {before} -> {after} ({}), not by the price {}", b.name, money(o.delta()), money(i64::from(price)));
-                menu::status(format!("{} is now yours, for {}.", b.name, money(-o.delta())));
+                menu::status(format!("{} is now yours, for {}.", b.listing(), money(-o.delta())));
             } else {
                 tracing::warn!("business: {} not bought: request state {:?} code {code:#x}, cash {before} -> {after}", b.name, o.state);
                 menu::status(format!("{} not bought: {}. Nothing was taken.", b.name, o.why()));
@@ -754,8 +856,10 @@ fn finish(s: &mut State, what: What, o: &crate::shopmoney::Outcome, clock: i64) 
         What::Collect { i, amount, at } => {
             let b = &BUSINESSES[i];
             let got = o.paid_in();
+            s.shown = None;
             if got == i64::from(amount) {
                 s.last[i] = at;
+                s.unpaid[i] = 0;
                 tracing::info!("business: collected {} from {}: cash {before} -> {after} (request state {:?})", money(got), b.name, o.state);
                 let line = format!("Collected {} from {}", money(got), b.name);
                 menu::status(line.clone());
@@ -763,8 +867,9 @@ fn finish(s: &mut State, what: What, o: &crate::shopmoney::Outcome, clock: i64) 
             } else if got > 0 {
                 // Less came in than asked (a full wallet or account): what
                 // did not stays to be collected.
-                let short = i64::from(amount) - got;
-                s.last[i] = at - short * DAY / i64::from(upgrades::per_day(i).max(1));
+                let short = (i64::from(amount) - got).max(0);
+                s.last[i] = at;
+                s.unpaid[i] = short as u32;
                 tracing::warn!("business: collected at {}: cash went {before} -> {after} ({}), not by {}; {} stays to collect", b.name, money(got), money(i64::from(amount)), money(short));
                 s.said = Some((format!("Collected {} from {}. Your bank is full: collect the other {} later.", money(got), b.name, money(short)), Instant::now() + Duration::from_secs(5)));
             } else {
@@ -846,4 +951,97 @@ pub(crate) unsafe fn phone_view(image: usize) -> Option<Vec<(u32, bool, u32)>> {
     // SAFETY: by contract.
     let now = unsafe { crate::shopclock::epoch(image) };
     Some((0..N).map(|i| (BUSINESSES[i].key, s.owned[i], takings(s, i, now))).collect())
+}
+
+#[cfg(test)]
+mod daily_tests {
+    use super::*;
+
+    #[test]
+    fn partnerships_keep_collection_outside_the_public_entrances() {
+        let public = [
+            (7, 0x9bfebfda, [-366.53, 1509.74, 3.44], 300_000, 7_800),
+            (8, 0xd48c5976, [-431.42, 1628.94, 3.93], 80_000, 2_400),
+            (9, 0xda7a582f, [-377.42, 1560.55, 3.28], 200_000, 5_600),
+            (10, 0xed77b2ec, [-1311.45, 2896.51, 11.52], 180_000, 5_200),
+            (11, 0x637cec4f, [-1298.05, -400.55, 3.61], 100_000, 2_800),
+            (12, 0xd72e7e9f, [-1388.30, 2872.56, 11.40], 150_000, 4_200),
+            (13, 0x63873468, [-1305.61, 814.14, 6.62], 50_000, 1_600),
+        ];
+        for (i, key, door, price, rate) in public {
+            let b = &BUSINESSES[i];
+            assert_eq!(b.key, key);
+            assert_eq!(b.tier, Tier::Legal);
+            assert!(b.partnership() && !b.privacy && b.blip.is_none());
+            assert_eq!((b.price(), b.per_day()), (price, rate));
+            // Leave at least two metres between the collection prompt's
+            // edge and the public doorway, including the diner sidewalk.
+            assert!(flat(door, b.spot) > COLLECTION_RADIUS + 2.0);
+            assert!(!BUSINESSES.iter().any(|other| near(door, other.spot)));
+            assert_eq!(accrued(DAY, 0, DAY * 2, b.per_day(), 2).due, rate);
+        }
+    }
+
+    #[test]
+    fn only_whole_days_go_to_the_bank_and_early_collection_resets_the_clock() {
+        let start = 1_500_000_000;
+        let half = start + DAY / 2;
+        assert_eq!(accrued(start, 0, half, 1_350, 4), Takings { waiting: 675, due: 0, through: start });
+        assert_eq!(accrued(half, 0, start + DAY, 1_350, 4).due, 0);
+        let t = accrued(start, 0, half + DAY, 1_350, 4);
+        assert_eq!(t, Takings { waiting: 2_025, due: 1_350, through: start + DAY });
+        assert_eq!(accrued(t.through, 0, half + DAY, 1_350, 4).waiting, 675);
+        assert_eq!(accrued(t.through, 0, start + 2 * DAY, 1_350, 4).due, 1_350);
+    }
+
+    #[test]
+    fn a_full_safe_stops_and_a_reload_or_clock_rewind_cannot_pay_again() {
+        let now = 1_567_506_960;
+        let coffee = accrued(1_567_120_369, 0, now, 1_350, 4);
+        let wash = accrued(1_567_497_808, 0, now, 2_700, 2);
+        assert_eq!(coffee.due, 5_400);
+        assert_eq!(wash.due, 0);
+        assert_eq!(accrued(0, 0, now, 1_350, 4).due, 0);
+        let mut dates = [1_567_120_369, 1_567_497_808];
+        let mut rest = [0; 2];
+        settle(&[coffee, wash], 5_400, &mut dates, &mut rest);
+        assert_eq!(dates, [now, 1_567_497_808]);
+        for clock in [now, now - DAY, now, now + DAY - 1] {
+            assert_eq!(accrued(dates[0], rest[0], clock, 1_350, 4).due, 0);
+        }
+        let tomorrow = accrued(dates[0], rest[0], now + DAY, 1_350, 4).due
+            + accrued(dates[1], rest[1], now + DAY, 2_700, 2).due;
+        assert_eq!(tomorrow, 4_050);
+    }
+
+    #[test]
+    fn a_partial_payment_cannot_reopen_earning_time_after_the_safe_filled() {
+        let last = 4 * DAY;
+        let half = accrued(last, 90, last + DAY / 2, 100, 1);
+        assert_eq!((half.waiting, half.due), (100, 0));
+        let full = accrued(last, 90, last + DAY, 100, 1);
+        assert_eq!(full.due, 100);
+        let mut dates = [last];
+        let mut rest = [90];
+        settle(&[full], 90, &mut dates, &mut rest);
+        let retry = accrued(dates[0], rest[0], last + DAY, 100, 1);
+        assert_eq!((retry.waiting, retry.due), (10, 10));
+    }
+
+    #[test]
+    fn bank_room_is_shared_once_and_leftovers_stay_in_whole_dollars() {
+        let now = 5 * DAY;
+        let batch = [accrued(DAY, 0, now, 1_350, 4), accrued(4 * DAY, 0, now, 2_700, 2)];
+        let mut dates = [DAY, 4 * DAY];
+        let mut rest = [0; 2];
+        settle(&batch, 0, &mut dates, &mut rest);
+        assert_eq!(dates, [DAY, 4 * DAY]);
+        settle(&batch, 5_403, &mut dates, &mut rest);
+        assert_eq!(rest, [0, 2_697]);
+        assert_eq!(dates, [now, now]);
+        let retry = accrued(dates[1], rest[1], now, 3_001, 2);
+        assert_eq!(retry.due, 2_697);
+        settle(&[retry], 2_697, &mut dates[1..], &mut rest[1..]);
+        assert_eq!(accrued(dates[1], rest[1], now, 3_001, 2).waiting, 0);
+    }
 }

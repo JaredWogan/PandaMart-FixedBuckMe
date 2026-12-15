@@ -448,14 +448,14 @@ fn sites() -> Vec<Site> {
     let mut v = Vec::new();
     let catalog = larp_hle::settings::shop::catalog();
     let shown = |key: u32| catalog.iter().find(|e| e.key == key).map(larp_hle::settings::shop::shown);
-    for &key in crate::shop::HOUSES.iter().chain([&crate::shopentry::BELVILLE]) {
+    for &key in crate::shop::HOUSES.iter().chain(crate::shopentry::DEED_KEYS.iter()) {
         let name = shown(key).unwrap_or_else(|| format!("{key:08x}"));
         if let Some(w) = crate::shopentry::WAYS.iter().find(|w| w.key == key) {
             let door = w.door();
             if door[2] < -100.0 {
                 continue;
             }
-            let inside = w.made.map(|(_, i)| i);
+            let inside = w.made.map(|_| w.inside());
             v.push(Site { key, file: format!("{key:08x}"), name, at: [door[0], door[1], door[2]], out: Some(door[3]), inside });
         } else if let Some((_, n, at)) = LOOSE_GARAGES.iter().find(|(k, _, _)| *k == key) {
             v.push(Site { key, file: format!("{key:08x}"), name: (*n).to_owned(), at: *at, out: None, inside: None });

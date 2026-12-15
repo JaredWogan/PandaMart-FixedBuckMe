@@ -48,6 +48,10 @@ pub(crate) fn live(key: u32) -> menu::Live {
 static REQUEST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
 
 pub(crate) fn ask(key: u32) {
+    if crate::shopphone::aircraft_spec(key) {
+        menu::status(crate::shopphone::AIRCRAFT_UNAVAILABLE);
+        return;
+    }
     if !crate::modsave::ready() || !menu::phone_app().0 || menu::screen() != menu::Screen::Home {
         menu::status("Open PandaMart on your phone to call the valet.");
         return;

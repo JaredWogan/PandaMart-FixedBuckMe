@@ -222,25 +222,30 @@ extern "C" fn text_made(context: *mut Context) {
         handler(context);
     }
     // SAFETY: the context a native handler is given: its cells.
-    unsafe { on_text((*context).argc, (*context).args) }
+    unsafe { on_text((*context).argc, (*context).args); }
 }
 
+/// True when the caller should read back VISE's tile after the handler.
 /// # Safety
 /// The text call's live arguments on the phone script's thread.
-pub(crate) unsafe fn on_text(argc: i32, args: *mut u64) {
+pub(crate) unsafe fn on_text(argc: i32, args: *mut u64) -> bool {
     if !FILL.load(Ordering::Acquire) || args.is_null() {
-        return;
+        return false;
     }
     // The label at the end of a fill depends on the notification count.
     let card = (0..argc.clamp(0, 3) as usize).any(|i| {
         matches!(unsafe { *args.add(i) } as u32, CARD_TEXT | 0xCC80_8DDD | 0xB779_D600)
     });
     if !card || !FILL.swap(false, Ordering::AcqRel) {
-        return;
+        return false;
     }
     let home = HOME.load(Ordering::Acquire);
     if home == 0 {
-        return;
+        return false;
+    }
+    if larp_hle::settings::shop::vise_app().is_some() {
+        // VISE owns this fill. Never allocate a second PandaMart tile.
+        return true;
     }
     // SAFETY: on the phone script's thread, inside its own fill.
     match unsafe { append(home) } {
@@ -252,6 +257,23 @@ pub(crate) unsafe fn on_text(argc: i32, args: *mut u64) {
             tracing::warn!("phone grid: the shop not added: {e}");
             larp_hle::settings::shop::set_grid_slot(None);
         }
+    }
+    false
+}
+
+/// A VISE page can have a different mod or a page button in the same
+/// position. Only overlay the icon on PandaMart's current, verified id.
+pub(crate) fn sync_vise_slot() {
+    use larp_hle::settings::shop as menu;
+    let Some(id) = menu::vise_app() else { return };
+    let home = HOME.load(Ordering::Acquire);
+    if home == 0 || FILL.load(Ordering::Acquire) {
+        return;
+    }
+    let slot = grid_for(home, id).and_then(|g| g.ours).filter(|&i| i < 16).map(|i| i as u8);
+    if menu::grid_slot() != slot {
+        tracing::info!("phone grid: VISE app {id:#x} slot {slot:?}");
+        menu::set_grid_slot(slot);
     }
 }
 
@@ -271,6 +293,10 @@ struct Grid {
 }
 
 fn grid(home: u64) -> Option<Grid> {
+    grid_for(home, APP_ID)
+}
+
+fn grid_for(home: u64, target: u32) -> Option<Grid> {
     let list = r64(home + GRID_FIELD).filter(|&l| l != 0)?;
     let storage = r64(list + 8).filter(|&s| s != 0)?;
     let (length, count, changes, room) = (r32(storage + 8)?, r32(list + 0x10)?, r32(list + 0x14)?, r32(storage + 0xC)?);
@@ -290,7 +316,7 @@ fn grid(home: u64) -> Option<Grid> {
         if r32(ic + 0x18) != Some(ITEM_CLASS) {
             continue;
         }
-        if r32(item + 8) == Some(APP_ID) {
+        if r32(item + 8) == Some(target) {
             g.ours = Some(i);
         }
         let (Some(word), Some(icon)) = (r64(wrapper + 0x10), r64(item + 8 + 8)) else { continue };
@@ -300,6 +326,31 @@ fn grid(home: u64) -> Option<Grid> {
         }
     }
     have.then_some(g)
+}
+
+#[test]
+fn vise_tile_follows_its_id_not_another_app_or_the_page_button() {
+    let mut wrapper_class = [0u32; 28];
+    wrapper_class[6] = WRAPPER_CLASS;
+    let mut item_class = [0u32; 7];
+    item_class[6] = ITEM_CLASS;
+    let our_id = 0x4c41_5003;
+    let other_id = 0x4c41_5001u32;
+    let ours = [item_class.as_ptr() as u64, u64::from(our_id), 1];
+    let other = [item_class.as_ptr() as u64, u64::from(other_id), 2];
+    let a = [wrapper_class.as_ptr() as u64, ours.as_ptr() as u64, 0];
+    let b = [wrapper_class.as_ptr() as u64, other.as_ptr() as u64, 0];
+    let page = |first: &[u64; 3], second: &[u64; 3]| {
+        let storage = [0u64, 2 | (16 << 32), 0, 0, 0, first.as_ptr() as u64, second.as_ptr() as u64];
+        let list = [0, storage.as_ptr() as u64, 2];
+        let home = [0, 0, 0, 0, 0, list.as_ptr() as u64];
+        let home = home.as_ptr() as u64;
+        assert!(grid(home).unwrap().ours.is_none());
+        grid_for(home, our_id).unwrap().ours
+    };
+    assert_eq!(page(&a, &b), Some(0));
+    assert_eq!(page(&b, &a), Some(1));
+    assert_eq!(page(&b, &b), None);
 }
 
 /// Calls a notify (one address) under the scripts' UI lock.

@@ -952,8 +952,10 @@ pub(crate) fn install(image: usize) {
         let houses = HOUSES.iter().enumerate().map(|(n, key)| Entry { key: *key, name: format!("house_{:02}_{key:08x}", n + 1) });
         let (homes, garages): (Vec<Entry>, Vec<Entry>) = houses.partition(|e| home(e.key));
         list.extend(garages);
+        list.push(Entry { key: hangar::AIRFIELD, name: "Northern Airfield & Hangar".into() });
         list.extend(homes);
-        list.push(Entry { key: crate::shopentry::BELVILLE, name: "RASPUTIN's vacation home".into() });
+        list.extend(crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_deed(w.key))
+            .map(|w| Entry { key: w.key, name: w.name.into() }));
         // The mod's businesses after the homes (business.rs), then the drug
         // empire's rows (shopempire.rs; listed once a business is owned).
         list.extend(crate::business::BUSINESSES.iter().map(|b| Entry { key: b.key, name: crate::business::row_name(b) }));
@@ -980,6 +982,7 @@ pub(crate) fn install(image: usize) {
         let valet: Vec<_> = list.iter().filter_map(|e| crate::shopvalet::action_key(e.key)
             .map(|key| Entry { key, name: format!("Call valet: {}", e.name) })).collect();
         list.extend(valet);
+        list.extend(garage_ui::rows());
         // Business and operation upgrades (shopupgrades.rs).
         list.extend(crate::business::upgrades::rows());
         tracing::info!("shop: on (LARP_SHOP), {} rows on the menu's Vehicles page: vehicles, garages, homes, businesses, the empire", list.len());
@@ -1184,6 +1187,24 @@ pub(crate) unsafe fn data_of(image: usize, inventory: u32, guid: [u32; 4]) -> Op
 
 #[path = "shopregistration.rs"]
 pub(crate) mod registration;
+#[path = "shopremoval.rs"]
+mod removal;
+#[path = "shopgarageui.rs"]
+pub(crate) mod garage_ui;
+
+use crate::shoprooms::hangar;
+
+fn uses_hangar(key: u32) -> bool {
+    key == hangar::AIRFIELD || crate::shopphone::aircraft_spec(key)
+}
+
+fn garage_eligible(key: u32) -> Result<(), String> {
+    if uses_hangar(key) {
+        tracing::info!("shop buy: aircraft {key:#010x} refused before payment");
+        return Err(crate::shopphone::AIRCRAFT_UNAVAILABLE.into());
+    }
+    Ok(())
+}
 
 /// The start of a purchase of item `key`: where it will go, what pays, and
 /// the add request sent. The reason when it cannot start.
@@ -1191,6 +1212,7 @@ pub(crate) mod registration;
 /// # Safety
 /// As `call`.
 unsafe fn buy_start(image: usize, key: u32) -> Result<Buy, String> {
+    garage_eligible(key)?;
     // SAFETY: by contract; all reads but the add request at the end.
     unsafe {
         let me = call(ORIGINAL.load(Ordering::Acquire), &[]);
@@ -1437,6 +1459,7 @@ unsafe fn buy_next(image: usize, b: &mut Buy) -> Result<bool, String> {
                 }
                 tracing::info!("shop buy: garage confirmed for {:08x}:{:08x} slot {:08x}", b.bought[2], b.bought[3], b.slot);
                 registration::parked(image, b.inventory, b.bought, b.key);
+                garage_ui::test_purchase(b.key, b.bought);
                 let paid = get_item(image, b.inventory, b.paid_from).map_or(b.cash_before, |c| b.cash_before - c.count);
                 if !b.free || paid <= 0 || paid > i64::from(u32::MAX) {
                     return Ok(true);
@@ -1477,6 +1500,12 @@ fn buy_tick() {
         BUY_NEXT_MS.store(now + 5, Ordering::Relaxed);
         return;
     }
+    // A pending removal exclusively owns this dispatch slot. Poll without
+    // holding BUY, HOUSE or PREPAY, as for the payment request above.
+    if unsafe { garage_ui::tick(image, ORIGINAL.load(Ordering::Acquire), now) } {
+        BUY_NEXT_MS.store(now + 50, Ordering::Relaxed);
+        return;
+    }
     let Ok(mut guard) = BUY.try_lock() else { return };
     BUY_NEXT_MS.store(now + if guard.is_some() { 5 } else { 100 }, Ordering::Relaxed);
     let name = |key: u32| menu::catalog().iter().find(|e| e.key == key).map_or_else(|| format!("{key:#x}"), menu::shown);
@@ -1490,6 +1519,28 @@ fn buy_tick() {
                 if idle { HOUSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop() } else { None }
             });
             if let Some(key) = wanted {
+                if garage_ui::is_ours(key) {
+                    drop(guard);
+                    garage_ui::act(image, ORIGINAL.load(Ordering::Acquire), key, now);
+                    return;
+                }
+                // Never ask the native road inventory to store a plane or
+                // its deed. A stale menu selection must recheck ownership
+                // before a charge and cannot fall through to a free add.
+                if uses_hangar(key) {
+                    drop(guard);
+                    if let Err(why) = hangar::check(key) {
+                        tracing::info!("hangar: refused {key:08x} {why}");
+                        menu::status(why);
+                    } else if !hangar::available(image) {
+                        menu::status("Aircraft delivery is unavailable. Nothing was charged.");
+                    } else if menu::free() || price_of(image, key) == Some(0) {
+                        finish_hangar(image, key, 0, crate::modsave::generation());
+                    } else if !prepay_start(image, key) {
+                        menu::status("The price is unavailable. Nothing was charged.");
+                    }
+                    return;
+                }
                 if crate::business::is_business(key) {
                     let text = crate::business::buy(image, ORIGINAL.load(Ordering::Acquire), key);
                     tracing::info!("shop business: {text}");
@@ -1549,7 +1600,7 @@ fn buy_tick() {
                 // money display shows), then the item is had by the game's
                 // own free way; refused after the payment, the price is given
                 // back. With the shop's price row on "free", no payment.
-                if key == crate::shopentry::BELVILLE {
+                if crate::shopentry::is_deed(key) {
                     // This home belongs to the save and has no native inventory
                     // token. Never pass the deed's key to the vehicle buyer.
                     if !crate::modsave::ready() {
@@ -1557,7 +1608,7 @@ fn buy_tick() {
                     } else if crate::shopentry::owned(key) {
                         menu::status(format!("You already own {}.", name(key)));
                     } else if menu::free() || home_price(key) == Some(0) {
-                        crate::shopentry::buy_belville(0);
+                        crate::shopentry::buy_deed(key, 0);
                     } else if !prepay_start(image, key) {
                         menu::status("The house is unavailable. Try again in a moment.");
                     }
@@ -1657,7 +1708,7 @@ fn buy_tick() {
 /// $400,000, the other account $85,000, the wallet $20,000): the beach house,
 /// the condo and the penthouse are beyond it there.
 /// The prices are shopconfig's (pandamart.ini).
-pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 10] = [
+pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 13] = [
     (0x3bbf_01dd, crate::shopconfig::K::HOME_LEONIDA_KEYS_TRAILER),
     (0x16aa_abe0, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_ROOM),
     (0x85e7_36e9, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_SUITE),
@@ -1665,18 +1716,18 @@ pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 10] = [
     (0x2bfc_1c7d, crate::shopconfig::K::HOME_KEY_LENTO_HOUSE),
     (0x398a_64a7, crate::shopconfig::K::HOME_WATSON_BAY_HOUSE), // (the game's own: $1,000)
     (crate::shopentry::BELVILLE, crate::shopconfig::K::HOME_BELVILLE_POOL_HOUSE),
+    (crate::shopentry::EAST_GRACE, crate::shopconfig::K::HOME_EAST_GRACE),
+    (crate::shopentry::MOTOR_LODGE, crate::shopconfig::K::HOME_MOTOR_LODGE),
+    (crate::shopentry::SKY_LOFT, crate::shopconfig::K::HOME_SKY_LOFT),
     (0xcb30_8c9e, crate::shopconfig::K::HOME_KEY_LENTO_BEACH_HOUSE),
     (0x5c9c_70e7, crate::shopconfig::K::HOME_VICE_SEVEN_CONDO),
     (0x01c6_75fb, crate::shopconfig::K::HOME_PEGASSI_PENTHOUSE),
 ];
 
-/// The garages the game has no price for (they read "No charge"), priced
-/// inside the game's own range for its garages ($4,400 McClane Garage to
-/// $50,000 Atlantic Court Garage) by kind and place: the courts dearest, as
-/// the game's Bonita Court and Atlantic Court; drives and boulevards as Vela
-/// Rota Drive; a street as 7th Avenue; storage and the nameless one as the
-/// game's Garage (24). The lead, 2026-12-13.
-pub(crate) const GARAGE_PRICES: [(u32, crate::shopconfig::K); 8] = [
+/// All 21 garages and the airfield. Defaults preserve the native cash
+/// cost when present and PandaMart's existing price otherwise.
+pub(crate) const GARAGE_PRICES: [(u32, crate::shopconfig::K); 22] = [
+    (hangar::AIRFIELD, crate::shopconfig::K::GARAGE_AIRFIELD),
     (0x03a8_c82a, crate::shopconfig::K::GARAGE_DEL_RIO_BOULEVARD),
     (0x3bb3_ec12, crate::shopconfig::K::GARAGE_11),
     (0x5f52_94a6, crate::shopconfig::K::GARAGE_SCUTTLEBUTT_DRIVE),
@@ -1685,6 +1736,19 @@ pub(crate) const GARAGE_PRICES: [(u32, crate::shopconfig::K); 8] = [
     (0x8239_8b06, crate::shopconfig::K::GARAGE_SHORE_COURT),
     (0xa5e2_22d4, crate::shopconfig::K::GARAGE_CALEDONIA_BOULEVARD),
     (0xbb1c_2bf6, crate::shopconfig::K::GARAGE_NE_15TH_STREET),
+    (0x1d28_5cdb, crate::shopconfig::K::GARAGE_04),
+    (0x1d29_20c4, crate::shopconfig::K::GARAGE_BONITA_COURT),
+    (0x2579_7657, crate::shopconfig::K::GARAGE_ATLANTIC_COURT),
+    (0x3a65_e599, crate::shopconfig::K::GARAGE_PARADISE),
+    (0x3ce7_6600, crate::shopconfig::K::GARAGE_MITCHEL_AUTO_CENTER),
+    (0x4035_403b, crate::shopconfig::K::GARAGE_VELA_ROTA_DRIVE),
+    (0x4b6d_c92f, crate::shopconfig::K::GARAGE_STORE_N_BOLT),
+    (0x54b8_0379, crate::shopconfig::K::GARAGE_MCCLANE),
+    (0x6b73_f22b, crate::shopconfig::K::GARAGE_PORT_GELLHORN_STATION),
+    (0x7223_969a, crate::shopconfig::K::GARAGE_WYATT_MOTORS),
+    (0x846a_e545, crate::shopconfig::K::GARAGE_24),
+    (0xba1c_a319, crate::shopconfig::K::GARAGE_DOMESTIC_TIMBERS),
+    (0xd113_02f8, crate::shopconfig::K::GARAGE_7TH_AVENUE),
 ];
 
 /// A home's or garage's price of the mod's own (HOME_PRICES, GARAGE_PRICES),
@@ -1721,6 +1785,9 @@ pub(crate) unsafe fn price_of(image: usize, key: u32) -> Option<u32> {
     // game's free way.
     if let Some(p) = home_price(key) {
         return Some(p);
+    }
+    if let Some(price) = crate::shopconfig::vehicle_price(key) {
+        return Some(price);
     }
     // The yachts: the title sells neither; their own price (shopyacht.rs).
     if let Some(y) = crate::shoprooms::yacht::yacht_of(key) {
@@ -1778,7 +1845,7 @@ unsafe fn prepay_start(image: usize, key: u32) -> bool {
             return false;
         }
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
-        let deed = key == crate::shopentry::BELVILLE;
+        let deed = crate::shopentry::is_deed(key) || uses_hangar(key);
         if !deed && (HOUSES.contains(&key) || HOMES.contains(&key))
             && call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(key), 0])[0] as i64 > 0
         {
@@ -1814,6 +1881,33 @@ unsafe fn prepay_start(image: usize, key: u32) -> bool {
     }
 }
 
+/// # Safety
+/// On the shop thread, as for give_back. Never credit an old ticket
+/// against another save or mark an aircraft as a road purchase.
+unsafe fn finish_hangar(image: usize, key: u32, price: u32, save: u64) {
+    let name = menu::catalog().iter().find(|e| e.key == key).map_or_else(|| format!("{key:#x}"), menu::shown);
+    match hangar::grant(key, save) {
+        Ok(()) => {
+            tracing::info!("hangar: paid {key:08x} price {price}");
+            if key == hangar::AIRFIELD {
+                menu::status("Northern Airfield is yours. You can now buy aircraft.");
+            } else {
+                menu::status(format!("{name} is yours. Request it at Northern Airfield."));
+            }
+        }
+        Err(why) => {
+            tracing::warn!("hangar: grant failed {key:08x} price {price} {why}");
+            if price > 0 && crate::modsave::ready() && save == crate::modsave::generation() {
+                *PAID.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, price));
+                let back = unsafe { give_back(image, 0, key) };
+                menu::status(format!("{why}{back}"));
+            } else {
+                menu::status(why);
+            }
+        }
+    }
+}
+
 /// The price being taken: when it is, the purchase goes on (the item had the
 /// free way); refused, nothing was taken. True while it is under way.
 ///
@@ -1832,9 +1926,13 @@ unsafe fn prepay_tick(image: usize) -> bool {
         menu::status(format!("{name} not bought: {why}. Nothing was taken."));
         return false;
     }
-    if key == crate::shopentry::BELVILLE {
+    if uses_hangar(key) {
+        unsafe { finish_hangar(image, key, price, save) };
+        return false;
+    }
+    if crate::shopentry::is_deed(key) {
         if save == crate::modsave::generation() && crate::modsave::ready() {
-            crate::shopentry::buy_belville(price);
+            crate::shopentry::buy_deed(key, price);
         } else {
             tracing::warn!("shop house: save changed during payment for {name}, discarding the old ticket");
         }
@@ -1877,6 +1975,7 @@ unsafe fn prepay_tick(image: usize) -> bool {
 /// # Safety
 /// As `call`.
 unsafe fn vehicle_check(image: usize, inventory: u32, key: u32) -> Result<(), String> {
+    garage_eligible(key)?;
     // SAFETY: by contract; reads.
     unsafe {
         if get_item(image, inventory, personal_storage()).is_none() {
@@ -1914,6 +2013,7 @@ unsafe fn vehicle_check(image: usize, inventory: u32, key: u32) -> Result<(), St
 /// As `call`.
 unsafe fn give_back(image: usize, inventory: u32, key: u32) -> String {
     let Some((_, price)) = PAID.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|p| p.0 == key) else { return String::new() };
+    if price == 0 { return String::new(); }
     // SAFETY: by contract.
     unsafe {
         let inventory = if inventory != 0 {
@@ -1942,7 +2042,7 @@ fn dearest_vehicle() -> u32 {
     let image = IMAGE.load(Ordering::Relaxed);
     let mut priced: Vec<(u32, u32, String)> = menu::catalog()
         .iter()
-        .filter(|e| e.key != crate::shopentry::BELVILLE && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
+        .filter(|e| !crate::shopentry::is_deed(e.key) && !uses_hangar(e.key) && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
         // SAFETY: on the hook's script thread; the database is loaded (the
         // player is in the world when a test buys).
         .filter_map(|e| unsafe { price_of(image, e.key) }.map(|p| (e.key, p, menu::shown(e))))
@@ -2805,7 +2905,7 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
         let mut added = 0;
         for e in menu::catalog() {
             // The mod's businesses and empire rows are no items of the title.
-            if e.key != crate::shopentry::BELVILLE && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
+            if !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
                 let mut new = if HOUSES.contains(&e.key) { house } else { car };
                 new[..4].copy_from_slice(&e.key.to_le_bytes());
                 all.push(new);
@@ -3096,6 +3196,47 @@ fn unlock_probe(now: u64) {
 #[cfg(test)]
 mod purchase_tests {
     use super::*;
+
+    #[test]
+    fn each_garage_has_its_own_price_and_preserves_its_default() {
+        use crate::shopconfig::{TABLE, parse};
+        // Every one of the original 30 properties belongs to one price list.
+        for key in HOUSES {
+            let entries = HOME_PRICES.iter().chain(GARAGE_PRICES.iter()).filter(|p| p.0 == key);
+            assert_eq!(entries.count(), 1, "property {key:08x}");
+        }
+        for (key, setting) in GARAGE_PRICES {
+            assert!(key == hangar::AIRFIELD || HOUSES.contains(&key));
+            assert_eq!(GARAGE_PRICES.iter().filter(|p| p.1 == setting).count(), 1);
+            assert_eq!(TABLE[setting as usize].section, "garages");
+        }
+        // These 13 used the game's own cash prices before INI support.
+        let native = [
+            (0x1d28_5cdb, "garage_04", 30_000),
+            (0x1d29_20c4, "bonita_court_garage", 42_500),
+            (0x2579_7657, "atlantic_court_garage", 50_000),
+            (0x3a65_e599, "paradise_garage", 5_300),
+            (0x3ce7_6600, "mitchel_auto_center", 5_000),
+            (0x4035_403b, "vela_rota_drive_garage", 30_000),
+            (0x4b6d_c92f, "store_n_bolt", 21_000),
+            (0x54b8_0379, "mcclane_garage", 4_400),
+            (0x6b73_f22b, "port_gellhorn_station_garage", 5_000),
+            (0x7223_969a, "wyatt_motors", 27_000),
+            (0x846a_e545, "garage_24", 9_500),
+            (0xba1c_a319, "domestic_timbers_garage", 5_700),
+            (0xd113_02f8, "7th_avenue_garage", 15_000),
+        ];
+        for (key, name, price) in native {
+            assert_eq!(home_price(key), Some(price), "{name}");
+            let setting = GARAGE_PRICES.iter().find(|p| p.0 == key).unwrap().1;
+            let r = parse(&format!("[garages]\n{name} = 0\n"));
+            assert!(r.faults.is_empty(), "{:?}", r.faults);
+            assert_eq!(r.values[setting as usize], 0.0, "{name}");
+            let r = parse(&format!("{name} = 23456\n"));
+            assert!(r.faults.is_empty(), "{:?}", r.faults);
+            assert_eq!(r.values[setting as usize], 23_456.0, "{name}");
+        }
+    }
 
     #[test]
     fn garage_capacity_ignores_ambient_spaces_and_duplicate_slot_ids() {

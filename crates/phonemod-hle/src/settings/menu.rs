@@ -151,8 +151,18 @@ pub fn hint() {
     }
 }
 
+// A VISE registration owns the entire home grid, even while our tile is
+// off-page or its ID is suspended during a reload. The legacy observer
+// without a registration still uses the standalone Y shortcut.
+fn vise_grid(home: bool, registration: Option<u32>) -> bool {
+    home && registration.is_some()
+}
+
 fn show_hint() {
-    let line = if phoneapp::on_home() && !phoneapp::is_open() {
+    let home = phoneapp::on_home();
+    let line = if vise_grid(home, shop::vise_app()) {
+        None
+    } else if home && !phoneapp::is_open() {
         Some("Y   PandaMart".to_owned())
     } else if shop::phone() {
         Some("Y   The full list".to_owned())
@@ -223,7 +233,13 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
     if phoneapp::poll(shop::phone()).is_some() && !m.open {
         show_hint();
     }
+    let home = phoneapp::on_home();
+    let hosted = vise_grid(home, shop::vise_app());
     if !m.open && phoneapp::is_open() {
+        // The script tick can open a hosted app outside dispatch.
+        if hosted && !m.phone_reads.captured {
+            overlay::hide();
+        }
         if phoneapp::input(held) {
             m.open = true;
             show_shop(m);
@@ -233,7 +249,13 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
         }
         return Share::Nothing;
     }
-    if !m.open && !m.swallow && pressed != 0 && phoneapp::on_home() && phoneapp::usable() && !shop::catalog().is_empty() {
+    if !m.open && hosted {
+        // Finish consuming the Back that closed our app, then leave
+        // every button (including Y) to VISE and the other phone apps.
+        m.swallow &= anything;
+        return if m.swallow { Share::Nothing } else { Share::All };
+    }
+    if !m.open && !m.swallow && pressed != 0 && home && phoneapp::usable() && !shop::catalog().is_empty() {
         if pressed & SHOP_KEY != 0 || phoneapp::home_press(pressed) {
             if !phoneapp::is_open() && pressed & SHOP_KEY != 0 { phoneapp::open(); }
             overlay::start();
@@ -408,6 +430,15 @@ fn show_shop(m: &Menu) {
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn only_a_hosted_grid_suppresses_the_home_shortcut_and_hint() {
+        assert!(!vise_grid(true, None)); // standalone or legacy observer
+        for id in [0x4c41_5001, u32::MAX] {
+            assert!(vise_grid(true, Some(id)));
+            assert!(!vise_grid(false, Some(id))); // vehicle panel and world holds
+        }
+    }
 
     #[test]
     fn phone_stick_filters_drift_and_diagonal_chatter() {

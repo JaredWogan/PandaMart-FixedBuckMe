@@ -1,4 +1,4 @@
-//! Clothing owned by the active protagonist, through the paid Belville wardrobe.
+//! Clothing owned by the active protagonist, through paid home wardrobes.
 //! No extra save data. The deed and fixture already belong to the current save,
 //! and the game owns both the clothing and its equipped state.
 
@@ -16,8 +16,6 @@ const EQUIP: Addr = Addr(0x3e8_9dc0);
 const WEARABLE: u32 = 0xc228_6f01; // named clothing in item survey 180
 const JASON_BODY: u32 = 0x28b9_713f;
 const LUCIA_BODY: u32 = 0xf318_83a7;
-const BACK: [f32; 3] = [-1438.02, 2989.72, 14.24];
-const FRONT: [f32; 3] = [BACK[0] + 0.60, BACK[1], BACK[2]];
 
 type Guid = [u32; 4];
 
@@ -28,6 +26,7 @@ struct Garment {
 }
 
 struct Menu {
+    home: u32,
     ped: [u64; 2],
     generation: u64,
     inventory: u32,
@@ -58,14 +57,19 @@ pub(super) fn reset() {
     }
 }
 
-// The model's origin is its back edge. Heading 90 faces east, away from
-// the kitchen wall. Keep the prompt out of the kitchen and the driveway.
-fn in_reach(home: Option<u32>, pos: [f32; 3]) -> bool {
-    home == Some(BELVILLE)
-        && pos[0] > BACK[0] + 0.30
-        && pos[1] > 2988.35
-        && (14.0..=16.4).contains(&pos[2])
-        && (pos[0] - FRONT[0]).hypot(pos[1] - FRONT[1]) < 1.35
+// The model origin is the back edge. Only offer the prompt on the
+// clothes side of the wardrobe, within the current home's floor.
+fn wardrobe(home: Option<u32>, pos: [f32; 3]) -> Option<(u32, [f32; 3], [f32; 3])> {
+    let home = home.filter(|&k| crate::shopentry::is_deed(k))?;
+    let (back, heading) = crate::shoprooms::wardrobe_at(home)?;
+    let (s, c) = heading.to_radians().sin_cos();
+    let front = [back[0] + 0.60 * s, back[1] - 0.60 * c, back[2]];
+    let along = (pos[0] - back[0]) * s - (pos[1] - back[1]) * c;
+    (along > 0.30
+        && (home != BELVILLE || pos[1] > 2988.35)
+        && (back[2] - 0.24..=back[2] + 2.16).contains(&pos[2])
+        && (pos[0] - front[0]).hypot(pos[1] - front[1]) < 1.35)
+        .then_some((home, back, front))
 }
 
 fn body_for(character: u32) -> Option<u32> {
@@ -206,7 +210,8 @@ unsafe fn wear(image: usize, menu: &Menu) -> Result<(), &'static str> {
                 && i.count > 0
         }) || !wearable(image, item, closet)
             || clothing_kind(menu.body, item.id) != Some(chosen.kind)
-            || !crate::shopentry::owned(BELVILLE)
+            || !crate::shopentry::owned(menu.home)
+            || !crate::shoprooms::has_fixture(menu.home, "wardrobe")
         {
             return Err("Clothing unavailable.");
         }
@@ -279,11 +284,14 @@ pub(super) unsafe fn step(
     });
     // SAFETY: the live player and image come from the same tick.
     unsafe {
-        if !in_reach(home, pos)
-            || !crate::shopentry::owned(BELVILLE)
-            || !crate::shoprooms::has_fixture(BELVILLE, "wardrobe")
+        let Some((home, back, front)) = wardrobe(home, pos) else {
+            reset();
+            return false;
+        };
+        if !crate::shopentry::owned(home)
+            || !crate::shoprooms::has_fixture(home, "wardrobe")
             || call(image + IS_PED_ON_FOOT, &ped)[0] & 255 == 0
-            || crate::shoprooms::objects_near(image, BACK, 0.35, &MODEL).is_empty()
+            || crate::shoprooms::objects_near(image, back, 0.35, &MODEL).is_empty()
         {
             reset();
             return false;
@@ -306,8 +314,8 @@ pub(super) unsafe fn step(
             {
                 return false;
             }
-            *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(FRONT);
-            let distance = (pos[0] - FRONT[0]).hypot(pos[1] - FRONT[1]);
+            *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(front);
+            let distance = (pos[0] - front[0]).hypot(pos[1] - front[1]);
             shopprompt::offer(
                 Source::Home,
                 Some((distance, "Hold Y   Use wardrobe".into())),
@@ -325,6 +333,7 @@ pub(super) unsafe fn step(
             let key = controls::chooser_take();
             if (menu.requested.is_none()
                 && (key & controls::CHOOSE_B != 0 || now > menu.since + 30_000))
+                || menu.home != home
                 || menu.ped != ped
                 || menu.generation != generation
                 || menu.inventory != inv
@@ -486,6 +495,7 @@ pub(super) unsafe fn step(
                 .position(|g| equipped(image, inv, &g.item) == Some(false))
                 .unwrap_or(0);
             *state = Some(Menu {
+                home,
                 ped,
                 generation,
                 inventory: inv,
@@ -586,7 +596,20 @@ mod tests {
     }
 
     #[test]
+    fn new_wardrobes_only_offer_the_prompt_at_the_front() {
+        for home in [crate::shopentry::EAST_GRACE, crate::shopentry::SKY_LOFT] {
+            let (at, heading) = crate::shoprooms::wardrobe_at(home).unwrap();
+            let (s, c) = heading.to_radians().sin_cos();
+            assert!(wardrobe(Some(home), [at[0] + s, at[1] - c, at[2] + 1.0]).is_some());
+            assert!(wardrobe(Some(home), [at[0] - s, at[1] + c, at[2] + 1.0]).is_none());
+            assert!(wardrobe(Some(BELVILLE), [at[0] + s, at[1] - c, at[2] + 1.0]).is_none());
+        }
+    }
+
+    #[test]
     fn wardrobe_faces_the_garage_not_the_kitchen() {
+        const FRONT: [f32; 3] = [-1437.42, 2989.72, 14.24];
+        let in_reach = |home, pos| wardrobe(home, pos).is_some();
         assert!(in_reach(Some(BELVILLE), [-1436.95, 2989.72, 15.20]));
         for pos in [
             [-1438.67, 2989.72, 15.20],

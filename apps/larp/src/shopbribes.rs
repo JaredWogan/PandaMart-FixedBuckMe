@@ -180,6 +180,10 @@ struct Blocks {
 
 static BLOCKS: Mutex<Blocks> = Mutex::new(Blocks { model: 0, spots: Vec::new(), cars: Vec::new(), task: None, next: 0, officers: Vec::new(), otask: None, onext: 0, borrowed: Vec::new(), active: false });
 
+pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    super::staff::protected_by(&BLOCKS, |blocks| blocks.officers.contains(&ped))
+}
+
 fn f(v: f32) -> u64 {
     u64::from(v.to_bits())
 }
@@ -300,7 +304,11 @@ enum Job {
     Road { price: u32 },
 }
 
+#[path = "shopairport.rs"]
+mod airport;
+
 struct State {
+    airport: airport::Pass,
     started: Instant,
     /// The wanted level and the title's objective, as last read.
     stars: i32,
@@ -345,6 +353,7 @@ impl State {
             })
         };
         State {
+            airport: airport::Pass::default(),
             started: Instant::now(),
             stars: 0,
             objective: false,
@@ -512,6 +521,7 @@ pub(crate) fn tick(image: usize, original: usize) {
         s.objective = crate::shophud::title_objective_shows(image);
         // The map marker and its distance.
         let pos = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
+        s.airport.update(image, [me[0], me[1]], pos, stars, score, incident, s.objective);
         s.waypoint = if call(image + IS_WAYPOINT, &[])[0] & 0xff != 0 {
             let w = call(image + WAYPOINT_COORDS, &[]);
             let to = [w[0] as u32, (w[0] >> 32) as u32, w[1] as u32].map(f32::from_bits);

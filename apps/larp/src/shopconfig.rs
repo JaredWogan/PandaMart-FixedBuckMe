@@ -16,6 +16,7 @@
 //! file keeps ownership and progress only, so a change applies from the next
 //! start and never touches a save.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -57,18 +58,18 @@ macro_rules! tunables {
 
 /// The sections in the file's order, with the lines above their keys.
 pub(crate) const SECTIONS: &[(&str, &str)] = &[
-    ("vehicles", "Vehicles. The game's own vehicles keep the game's price; this is the price of the ones it never sells."),
+    ("vehicles", "Set each model to a price in whole dollars from 0 to 1000000000. Use 0 for free.\nReplace default with a number to override the game price or unsold_vehicle.\nFor Yakuruna and Dibnah, default uses the price in [yachts]."),
     ("homes", "Homes. The price of each home PandaMart sells."),
-    ("garages", "Garages the game gives no price. The game's other garages keep the game's own price."),
+    ("garages", "Prices for all garages, Northern Airfield and the Vice Dock parking lot."),
     ("yachts", "Yachts, their crew and their deck furniture. Crew and deck prices are the same on both yachts."),
-    ("cruise_ship", "The cruise ship and the three packs on its page."),
+    ("cruise_ship", "The cruise ship and its upgrades."),
     (
         "fixtures",
         "Things for your homes and garages (Customize). A home's fixture price goes by the home's class:\n\
-         budget = Leonida Keys Trailer, Port Gellhorn Motel Room and Motel Suite;\n\
-         mid = Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home;\n\
+         budget = Leonida Keys Trailer, Port Gellhorn Motel Room, Motel Suite, Gellhorn Motor Lodge\n\
+         mid = Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House\n\
          upper = Vice Seven Condo, Key Lento Beach House;\n\
-         luxury = Pegassi Penthouse.\n\
+         luxury = Pegassi Penthouse, Vice Seven Sky Loft.\n\
          0 makes it free.",
     ),
     ("staff", "House staff. The fee is taken once; there is no wage. 0 makes it free."),
@@ -92,6 +93,9 @@ tunables! {
     HOME_KEY_LENTO_HOUSE: "homes" "key_lento_house" 350_000 [0, MONEY] 0 "dollars" "Key Lento House.";
     HOME_WATSON_BAY_HOUSE: "homes" "watson_bay_house" 400_000 [0, MONEY] 0 "dollars" "Watson Bay House.";
     HOME_BELVILLE_POOL_HOUSE: "homes" "belville_pool_house" 475_000 [0, MONEY] 0 "dollars" "RASPUTIN's vacation home.";
+    HOME_EAST_GRACE: "homes" "east_grace" 395_000 [0, MONEY] 0 "dollars" "East Grace House.";
+    HOME_MOTOR_LODGE: "homes" "motor_lodge" 35_000 [0, MONEY] 0 "dollars" "Gellhorn Motor Lodge.";
+    HOME_SKY_LOFT: "homes" "sky_loft" 1_800_000 [0, MONEY] 0 "dollars" "Vice Seven Sky Loft.";
     HOME_KEY_LENTO_BEACH_HOUSE: "homes" "key_lento_beach_house" 650_000 [0, MONEY] 0 "dollars" "Key Lento Beach House.";
     HOME_VICE_SEVEN_CONDO: "homes" "vice_seven_condo" 850_000 [0, MONEY] 0 "dollars" "Vice Seven Condo.";
     HOME_PEGASSI_PENTHOUSE: "homes" "pegassi_penthouse" 2_500_000 [0, MONEY] 0 "dollars" "Pegassi Penthouse.";
@@ -101,9 +105,23 @@ tunables! {
     GARAGE_SCUTTLEBUTT_DRIVE: "garages" "scuttlebutt_drive_garage" 30_000 [0, MONEY] 0 "dollars" "Scuttlebutt Drive Garage.";
     GARAGE_SOUTHSIDE_STORAGE: "garages" "southside_storage" 8_000 [0, MONEY] 0 "dollars" "Southside Storage.";
     GARAGE_THOMPSON_COURT: "garages" "thompson_court_garage" 42_500 [0, MONEY] 0 "dollars" "Thompson Court Garage.";
+    GARAGE_AIRFIELD: "garages" "northern_airfield" 1_500_000 [0, MONEY] 0 "dollars" "Northern Airfield and its aircraft hangar.";
     GARAGE_SHORE_COURT: "garages" "shore_court_garage" 45_000 [0, MONEY] 0 "dollars" "Shore Court Garage.";
     GARAGE_CALEDONIA_BOULEVARD: "garages" "caledonia_boulevard_garage" 25_000 [0, MONEY] 0 "dollars" "Caledonia Boulevard Garage.";
     GARAGE_NE_15TH_STREET: "garages" "ne_15th_street_garage" 15_000 [0, MONEY] 0 "dollars" "NE 15th Street Garage.";
+    GARAGE_04: "garages" "garage_04" 30_000 [0, MONEY] 0 "dollars" "Garage (04).";
+    GARAGE_BONITA_COURT: "garages" "bonita_court_garage" 42_500 [0, MONEY] 0 "dollars" "Bonita Court Garage.";
+    GARAGE_ATLANTIC_COURT: "garages" "atlantic_court_garage" 50_000 [0, MONEY] 0 "dollars" "Atlantic Court Garage.";
+    GARAGE_PARADISE: "garages" "paradise_garage" 5_300 [0, MONEY] 0 "dollars" "Paradise Garage.";
+    GARAGE_MITCHEL_AUTO_CENTER: "garages" "mitchel_auto_center" 5_000 [0, MONEY] 0 "dollars" "Mitchel Auto Center.";
+    GARAGE_VELA_ROTA_DRIVE: "garages" "vela_rota_drive_garage" 30_000 [0, MONEY] 0 "dollars" "Vela Rota Drive Garage.";
+    GARAGE_STORE_N_BOLT: "garages" "store_n_bolt" 21_000 [0, MONEY] 0 "dollars" "Store n' Bolt.";
+    GARAGE_MCCLANE: "garages" "mcclane_garage" 4_400 [0, MONEY] 0 "dollars" "McClane Garage.";
+    GARAGE_PORT_GELLHORN_STATION: "garages" "port_gellhorn_station_garage" 5_000 [0, MONEY] 0 "dollars" "Port Gellhorn Station Garage.";
+    GARAGE_WYATT_MOTORS: "garages" "wyatt_motors" 27_000 [0, MONEY] 0 "dollars" "Wyatt Motors.";
+    GARAGE_24: "garages" "garage_24" 9_500 [0, MONEY] 0 "dollars" "Garage (24).";
+    GARAGE_DOMESTIC_TIMBERS: "garages" "domestic_timbers_garage" 5_700 [0, MONEY] 0 "dollars" "Domestic Timbers Garage.";
+    GARAGE_7TH_AVENUE: "garages" "7th_avenue_garage" 15_000 [0, MONEY] 0 "dollars" "7th Avenue Garage.";
     PARKING_LOT: "garages" "parking_lot" 1_500_000 [0, MONEY] 0 "dollars" "Vice Dock parking lot, 50 bays for street vehicles.";
     PARKING_LOT_EXPANSION: "garages" "parking_lot_expansion" 1_000_000 [0, MONEY] 0 "dollars" "Add 50 bays to the Vice Dock parking lot.";
 
@@ -120,6 +138,9 @@ tunables! {
     CRUISE_TERRACE: "cruise_ship" "cruise_owners_terrace" 1_500_000 [0, MONEY] 0 "dollars" "Owner's terrace.";
     CRUISE_GYM: "cruise_ship" "cruise_sun_deck_gym" 100_000 [0, MONEY] 0 "dollars" "Sun deck gym.";
     CRUISE_CREW: "cruise_ship" "cruise_crew" 750_000 [0, MONEY] 0 "dollars" "Crew.";
+    CRUISE_SECURITY: "cruise_ship" "cruise_security" 2_000_000 [0, MONEY] 0 "dollars" "Private security.";
+    CRUISE_PARTY: "cruise_ship" "cruise_party" 500_000 [0, MONEY] 0 "dollars" "Party boat.";
+    CRUISE_STASH: "cruise_ship" "cruise_stash" 250_000 [0, MONEY] 0 "dollars" "Cash stashes.";
 
     FRIDGE_BUDGET: "fixtures" "fridge_budget" 1_200 [0, MONEY] 0 "dollars" "Fridge, budget home.";
     FRIDGE_MID: "fixtures" "fridge_mid" 1_800 [0, MONEY] 0 "dollars" "Fridge, mid home.";
@@ -161,12 +182,12 @@ tunables! {
     GARAGE_TOOLS: "fixtures" "garage_tool_cabinet" 1_200 [0, MONEY] 0 "dollars" "Tool cabinet, in a garage.";
     GARAGE_BENCH: "fixtures" "garage_bench_vice" 900 [0, MONEY] 0 "dollars" "Bench vice and grinder, in a garage.";
 
-    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House or RASPUTIN's vacation home.";
+    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home or East Grace House.";
     HOUSEKEEPER_UPPER: "staff" "housekeeper_upper" 30_000 [0, MONEY] 0 "dollars" "Housekeeper in Vice Seven Condo or Key Lento Beach House.";
-    HOUSEKEEPER_LUXURY: "staff" "housekeeper_luxury" 40_000 [0, MONEY] 0 "dollars" "Housekeeper in Pegassi Penthouse.";
+    HOUSEKEEPER_LUXURY: "staff" "housekeeper_luxury" 40_000 [0, MONEY] 0 "dollars" "Housekeeper in Pegassi Penthouse or Vice Seven Sky Loft.";
     BUTLER: "staff" "butler" 50_000 [0, MONEY] 0 "dollars" "Butler in Pegassi Penthouse.";
     COOK: "staff" "cook" 30_000 [0, MONEY] 0 "dollars" "Cook in Vice Seven Condo.";
-    ROOM_SERVICE: "staff" "room_service" 5_000 [0, MONEY] 0 "dollars" "Room service in the two Port Gellhorn motel rooms.";
+    ROOM_SERVICE: "staff" "room_service" 5_000 [0, MONEY] 0 "dollars" "Room service in Port Gellhorn Motel Room, Motel Suite or Gellhorn Motor Lodge.";
 
     SLEEP_HOURS: "home_life" "sleep_hours" 8 [1, 23] 0 "in-game hours" "How far ahead the wake time starts when you sleep in a bed (Left and Right change it there).";
     MEAL_MINUTES: "home_life" "meal_minutes" 15 [0, 240] 0 "in-game minutes" "Time that passes when you eat at a fridge, have a meal from staff or a drink at a bar.";
@@ -188,6 +209,20 @@ tunables! {
     BIZ_VAULT_DAY: "businesses" "the_vault_per_day" 16_500 [0, DAILY] 0 "dollars a day" "The Vault's takings.";
     BIZ_CABARET_PRICE: "businesses" "delights_cabaret_price" 900_000 [0, MONEY] 0 "dollars" "Delights Cabaret.";
     BIZ_CABARET_DAY: "businesses" "delights_cabaret_per_day" 19_800 [0, DAILY] 0 "dollars a day" "Delights Cabaret's takings.";
+    BIZ_DYNAMIX_PRICE: "businesses" "dynamix_fitness_price" 300_000 [0, MONEY] 0 "dollars" "Dynamix Fitness partnership.";
+    BIZ_DYNAMIX_DAY: "businesses" "dynamix_fitness_per_day" 7_800 [0, DAILY] 0 "dollars a day" "Dynamix Fitness partnership takings.";
+    BIZ_BAYSIDE_PRICE: "businesses" "bayside_247_price" 80_000 [0, MONEY] 0 "dollars" "247 - Bayside partnership.";
+    BIZ_BAYSIDE_DAY: "businesses" "bayside_247_per_day" 2_400 [0, DAILY] 0 "dollars a day" "247 - Bayside partnership takings.";
+    BIZ_ELECTRIC_PRICE: "businesses" "electric_boulevard_price" 200_000 [0, MONEY] 0 "dollars" "Electric Boulevard partnership.";
+    BIZ_ELECTRIC_DAY: "businesses" "electric_boulevard_per_day" 5_600 [0, DAILY] 0 "dollars a day" "Electric Boulevard partnership takings.";
+    BIZ_EMPOWERED_PRICE: "businesses" "empowered_electronics_price" 180_000 [0, MONEY] 0 "dollars" "Empowered Electronics partnership.";
+    BIZ_EMPOWERED_DAY: "businesses" "empowered_electronics_per_day" 5_200 [0, DAILY] 0 "dollars a day" "Empowered Electronics partnership takings.";
+    BIZ_LIQUOR_PRICE: "businesses" "liquor_store_nw_1st_price" 100_000 [0, MONEY] 0 "dollars" "Liquor Store partnership.";
+    BIZ_LIQUOR_DAY: "businesses" "liquor_store_nw_1st_per_day" 2_800 [0, DAILY] 0 "dollars a day" "Liquor Store partnership takings.";
+    BIZ_PEEWEES_PRICE: "businesses" "peewees_belville_price" 150_000 [0, MONEY] 0 "dollars" "Peewees - Belville partnership.";
+    BIZ_PEEWEES_DAY: "businesses" "peewees_belville_per_day" 4_200 [0, DAILY] 0 "dollars a day" "Peewees - Belville partnership takings.";
+    BIZ_SALON_PRICE: "businesses" "salon_belle_price" 50_000 [0, MONEY] 0 "dollars" "Salon Belle partnership.";
+    BIZ_SALON_DAY: "businesses" "salon_belle_per_day" 1_600 [0, DAILY] 0 "dollars a day" "Salon Belle partnership takings.";
     TAKINGS_WAIT_DAYS: "businesses" "takings_wait_days" 2 [1, 30] 0 "in-game days" "The most days of takings a business keeps for you to collect.";
 
     UP_BUMP_1: "business_upgrades" "bump_and_grind_coffee_upgrade_1" 3_400 [0, MONEY] 0 "dollars" "Bump & Grind Coffee: Longer opening hours.";
@@ -211,6 +246,27 @@ tunables! {
     UP_CABARET_1: "business_upgrades" "delights_cabaret_upgrade_1" 74_000 [0, MONEY] 0 "dollars" "Delights Cabaret: Second stage.";
     UP_CABARET_2: "business_upgrades" "delights_cabaret_upgrade_2" 89_000 [0, MONEY] 0 "dollars" "Delights Cabaret: Champagne room.";
     UP_CABARET_SAFE: "business_upgrades" "delights_cabaret_night_safe" 39_500 [0, MONEY] 0 "dollars" "Delights Cabaret: Night safe.";
+    UP_DYNAMIX_1: "business_upgrades" "dynamix_fitness_upgrade_1" 29_250 [0, MONEY] 0 "dollars" "Dynamix Fitness: Group classes.";
+    UP_DYNAMIX_2: "business_upgrades" "dynamix_fitness_upgrade_2" 35_100 [0, MONEY] 0 "dollars" "Dynamix Fitness: Personal training.";
+    UP_DYNAMIX_SAFE: "business_upgrades" "dynamix_fitness_night_safe" 15_600 [0, MONEY] 0 "dollars" "Dynamix Fitness: Night safe.";
+    UP_BAYSIDE_1: "business_upgrades" "bayside_247_upgrade_1" 9_000 [0, MONEY] 0 "dollars" "247 - Bayside: Coffee refills.";
+    UP_BAYSIDE_2: "business_upgrades" "bayside_247_upgrade_2" 10_800 [0, MONEY] 0 "dollars" "247 - Bayside: Lunch specials.";
+    UP_BAYSIDE_SAFE: "business_upgrades" "bayside_247_night_safe" 4_800 [0, MONEY] 0 "dollars" "247 - Bayside: Night safe.";
+    UP_ELECTRIC_1: "business_upgrades" "electric_boulevard_upgrade_1" 21_000 [0, MONEY] 0 "dollars" "Electric Boulevard: Accessory bundles.";
+    UP_ELECTRIC_2: "business_upgrades" "electric_boulevard_upgrade_2" 25_200 [0, MONEY] 0 "dollars" "Electric Boulevard: Repair contracts.";
+    UP_ELECTRIC_SAFE: "business_upgrades" "electric_boulevard_night_safe" 11_200 [0, MONEY] 0 "dollars" "Electric Boulevard: Night safe.";
+    UP_EMPOWERED_1: "business_upgrades" "empowered_electronics_upgrade_1" 19_500 [0, MONEY] 0 "dollars" "Empowered Electronics: Trade-ins.";
+    UP_EMPOWERED_2: "business_upgrades" "empowered_electronics_upgrade_2" 23_400 [0, MONEY] 0 "dollars" "Empowered Electronics: Home installation.";
+    UP_EMPOWERED_SAFE: "business_upgrades" "empowered_electronics_night_safe" 10_400 [0, MONEY] 0 "dollars" "Empowered Electronics: Night safe.";
+    UP_LIQUOR_1: "business_upgrades" "liquor_store_nw_1st_upgrade_1" 10_500 [0, MONEY] 0 "dollars" "Liquor Store: Cold storage.";
+    UP_LIQUOR_2: "business_upgrades" "liquor_store_nw_1st_upgrade_2" 12_600 [0, MONEY] 0 "dollars" "Liquor Store: Special orders.";
+    UP_LIQUOR_SAFE: "business_upgrades" "liquor_store_nw_1st_night_safe" 5_600 [0, MONEY] 0 "dollars" "Liquor Store: Night safe.";
+    UP_PEEWEES_1: "business_upgrades" "peewees_belville_upgrade_1" 15_750 [0, MONEY] 0 "dollars" "Peewees - Belville: Breakfast specials.";
+    UP_PEEWEES_2: "business_upgrades" "peewees_belville_upgrade_2" 18_900 [0, MONEY] 0 "dollars" "Peewees - Belville: Catering orders.";
+    UP_PEEWEES_SAFE: "business_upgrades" "peewees_belville_night_safe" 8_400 [0, MONEY] 0 "dollars" "Peewees - Belville: Night safe.";
+    UP_SALON_1: "business_upgrades" "salon_belle_upgrade_1" 6_000 [0, MONEY] 0 "dollars" "Salon Belle: Hair care products.";
+    UP_SALON_2: "business_upgrades" "salon_belle_upgrade_2" 7_200 [0, MONEY] 0 "dollars" "Salon Belle: Bridal packages.";
+    UP_SALON_SAFE: "business_upgrades" "salon_belle_night_safe" 3_200 [0, MONEY] 0 "dollars" "Salon Belle: Night safe.";
     TAKINGS_RISE_PERCENT: "business_upgrades" "takings_rise_percent" 25 [0, 400] 0 "percent" "Each of a business's first two upgrades raises its takings by this share of the base takings.";
     SAFE_WAIT_DAYS: "business_upgrades" "night_safe_wait_days" 4 [1, 30] 0 "in-game days" "The most days of takings a business with a night safe keeps (never fewer than takings_wait_days).";
 
@@ -308,6 +364,7 @@ pub(crate) fn defaults() -> Vec<f64> {
 #[derive(Debug)]
 pub(crate) struct Read {
     pub(crate) values: Vec<f64>,
+    vehicle_prices: BTreeMap<u32, u32>,
     pub(crate) faults: Vec<String>,
     /// How many keys the file set (each key once).
     pub(crate) set: usize,
@@ -335,10 +392,26 @@ fn number(text: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+// Use the same specs as the ordering and payment code. Missing keys
+// inherit the title's current price or the existing fallback.
+fn models() -> &'static BTreeMap<&'static str, u32> {
+    static MODELS: OnceLock<BTreeMap<&str, u32>> = OnceLock::new();
+    MODELS.get_or_init(|| include_str!("vehicles.tsv").lines().filter_map(|line| {
+        let (id, model) = line.split_once('\t')?;
+        Some((model.trim(), u32::from_str_radix(id.trim_start_matches("0x"), 16).ok()?))
+    }).collect())
+}
+
+pub(crate) fn vehicle_price(key: u32) -> Option<u32> {
+    VALUES.get_or_init(load).vehicle_prices.get(&key).copied()
+}
+
 /// Reads the file's text. Never fails: what it cannot use is a fault and the
 /// built-in number stays.
 pub(crate) fn parse(text: &str) -> Read {
     let mut values = defaults();
+    let mut vehicle_prices = BTreeMap::new();
+    let mut vehicle_lines = BTreeMap::new();
     let mut faults = Vec::new();
     let mut seen: Vec<Option<usize>> = vec![None; TABLE.len()];
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -360,6 +433,25 @@ pub(crate) fn parse(text: &str) -> Read {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
+        if let Some(&spec) = models().get(key.as_str()) {
+            let raw = value.trim();
+            if raw.eq_ignore_ascii_case("default") {
+                vehicle_prices.remove(&spec);
+            } else if let Some(amount) = number(raw).filter(|n| n.fract() == 0.0) {
+                let price = amount.clamp(0.0, MONEY as f64) as u32;
+                if amount != f64::from(price) {
+                    faults.push(format!("line {n}: '{key}' outside the price range, using {price}"));
+                }
+                vehicle_prices.insert(spec, price);
+            } else {
+                faults.push(format!("line {n}: expected whole dollars or default for '{key}', skipped"));
+                continue;
+            }
+            if let Some(m) = vehicle_lines.insert(spec, n) {
+                faults.push(format!("line {n}: '{key}' was set on line {m} too, using line {n}"));
+            }
+            continue;
+        }
         let Some(i) = TABLE.iter().position(|t| t.key == key) else {
             faults.push(format!("line {n}: '{}' is not a key PandaMart knows; skipped", quoted(key.as_str())));
             continue;
@@ -389,8 +481,8 @@ pub(crate) fn parse(text: &str) -> Read {
         seen[i] = Some(n);
         values[i] = v;
     }
-    let set = seen.iter().filter(|s| s.is_some()).count();
-    Read { values, faults, set }
+    let set: usize = seen.iter().filter(|s| s.is_some()).count();
+    Read { values, faults, set: set + vehicle_lines.len(), vehicle_prices }
 }
 
 /// The default file: every number with its text, unit, default and range,
@@ -414,6 +506,12 @@ pub(crate) fn default_file() -> String {
             s.push_str(&format!("\n# {} Unit: {}. Default {}. From {} to {}.\n", t.doc, t.unit, shown(t, t.default), shown(t, t.min), shown(t, t.max)));
             s.push_str(&format!("{} = {}\n", t.key, shown(t, t.default)));
         }
+        if *section == "vehicles" {
+            s.push('\n');
+            for model in models().keys() {
+                s.push_str(&format!("{model} = default\n"));
+            }
+        }
     }
     s
 }
@@ -431,25 +529,25 @@ const FAULTS_LOGGED: usize = 40;
 
 /// The file read (or the built-in numbers), logged.
 #[cfg(not(test))]
-fn load() -> Vec<f64> {
+fn load() -> Read {
     let Some(path) = path() else {
         tracing::info!("config: no folder for {FILE_NAME}; PandaMart uses its own numbers");
-        return defaults();
+        return parse("");
     };
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!("config: no {} ({}); PandaMart uses its own numbers", FILE_NAME, path.display());
-            return defaults();
+            return parse("");
         }
         Err(e) => {
             tracing::warn!("config: {} cannot be read ({e}); PandaMart uses its own numbers", path.display());
-            return defaults();
+            return parse("");
         }
     };
     if bytes.len() > 1 << 20 {
         tracing::warn!("config: {} is {} bytes, more than 1 MB; not read; PandaMart uses its own numbers", path.display(), bytes.len());
-        return defaults();
+        return parse("");
     }
     let read = parse(&String::from_utf8_lossy(&bytes));
     for f in read.faults.iter().take(FAULTS_LOGGED) {
@@ -458,7 +556,12 @@ fn load() -> Vec<f64> {
     if read.faults.len() > FAULTS_LOGGED {
         tracing::warn!("config: {} more lines with faults not logged", read.faults.len() - FAULTS_LOGGED);
     }
-    let changed: Vec<String> = TABLE.iter().zip(&read.values).filter(|(t, v)| **v != t.default).map(|(t, v)| format!("{} = {} (built in {})", t.key, shown(t, *v), shown(t, t.default))).collect();
+    let mut changed: Vec<String> = TABLE.iter().zip(&read.values).filter(|(t, v)| **v != t.default).map(|(t, v)| format!("{} = {} (built in {})", t.key, shown(t, *v), shown(t, t.default))).collect();
+    for (model, spec) in models() {
+        if let Some(price) = read.vehicle_prices.get(spec) {
+            changed.push(format!("{model} = {price}"));
+        }
+    }
     tracing::info!(
         "config: {} read: {} keys set, {} lines with faults, {} numbers differ from the built-in ones: {}",
         path.display(),
@@ -467,15 +570,15 @@ fn load() -> Vec<f64> {
         changed.len(),
         changed.join("; ")
     );
-    read.values
+    read
 }
 
 #[cfg(test)]
-fn load() -> Vec<f64> {
-    defaults()
+fn load() -> Read {
+    parse("")
 }
 
-static VALUES: OnceLock<Vec<f64>> = OnceLock::new();
+static VALUES: OnceLock<Read> = OnceLock::new();
 
 /// Reads the file now if it is not read yet (the shop's start calls this,
 /// so the log shows it in order).
@@ -486,7 +589,7 @@ pub(crate) fn init() {
 /// The value of `k`.
 pub(crate) fn get(k: K) -> f64 {
     debug_assert_eq!(TABLE[k as usize].id, k);
-    VALUES.get_or_init(load).get(k as usize).copied().unwrap_or(TABLE[k as usize].default)
+    VALUES.get_or_init(load).values.get(k as usize).copied().unwrap_or(TABLE[k as usize].default)
 }
 
 /// A whole number (money, counts, minutes).
@@ -557,7 +660,8 @@ mod tests {
         let text = default_file();
         let r = parse(&text);
         assert!(r.faults.is_empty(), "{:?}", r.faults);
-        assert_eq!(r.set, TABLE.len());
+        assert_eq!(r.set, TABLE.len() + models().len());
+        assert!(r.vehicle_prices.is_empty());
         assert_eq!(r.values, defaults());
         // CRLF, a BOM, and LF without a last newline read the same.
         let crlf = format!("\u{feff}{}", text.replace('\n', "\r\n"));
@@ -575,6 +679,29 @@ mod tests {
         // `larp pandamart-ini apps\larp\pandamart.ini` after a change here.
         let shipped = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../larp/pandamart.ini")).expect("apps/larp/pandamart.ini");
         assert!(shipped.replace("\r\n", "\n") == default_file(), "apps/larp/pandamart.ini is not the default file: write it again");
+    }
+
+    #[test]
+    fn every_spec_has_an_independent_price_and_legacy_files_still_work() {
+        let mut ini = String::from("[vehicles]\n");
+        let mut expected = BTreeMap::new();
+        for (index, row) in include_str!("vehicles.tsv").lines().enumerate() {
+            let (key, name) = row.split_once('\t').unwrap();
+            let key = u32::from_str_radix(key.trim_start_matches("0x"), 16).unwrap();
+            let price = 10_000 + index as u32;
+            assert!(expected.insert(key, price).is_none());
+            assert!(!TABLE.iter().any(|t| t.key == name));
+            ini.push_str(&format!("{name} = {price}\n"));
+        }
+        let read = parse(&ini);
+        assert!(read.faults.is_empty());
+        assert_eq!(read.vehicle_prices, expected);
+        let legacy = parse("[vehicles]\nunsold_vehicle = 19\n");
+        assert!(legacy.vehicle_prices.is_empty());
+        assert_eq!(legacy.values[K::UNSOLD_VEHICLE as usize], 19.);
+        let priced = parse("BMX=0\nmammatus=$7,654\ncoquette4=12.5\nyakuruna=1_000_000_001\nairbus=1\nairbus=default\n");
+        assert_eq!(priced.faults.len(), 3);
+        assert_eq!(priced.vehicle_prices, BTreeMap::from([(0x45b721d7,0), (0xcb7d618d,7654), (0xd7bea08e,MONEY as u32)]));
     }
 
     #[test]

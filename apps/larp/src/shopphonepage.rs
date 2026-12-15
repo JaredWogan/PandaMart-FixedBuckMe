@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use larp_hle::settings::shop::{self as menu, Screen};
 
+#[path = "visephone.rs"]
+mod visephone;
+
 const OPEN_SCREEN: Addr = Addr(0x44c_cee0);
 const CLOSE_VIEW: Addr = Addr(0x44c_e460);
 /// The phone's home screen (runs 224-225).
@@ -147,7 +150,7 @@ pub(crate) fn share_with_vise() -> bool {
                 fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
             }
             let name: Vec<u16> = "vise_core.dll".encode_utf16().chain(Some(0)).collect();
-            // SAFETY: query only. No dependency on VISE's internal API.
+            // SAFETY: query only. Registration uses the public API at tick.
             !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
         }
     }
@@ -175,14 +178,21 @@ pub(crate) fn install_shared(image: usize) {
     if [calls.open, calls.close, calls.clear, calls.text, calls.peek].contains(&0)
         || !phonegrid::prepare(image, true) || SHARED.set(calls).is_err()
     {
-        tracing::warn!("phone grid: VISE compatibility unavailable on this build, phone handlers left untouched");
+        tracing::warn!("phone grid: observer unavailable on this build, trying the VISE phone API alone");
+        visephone::enable(false);
         return;
     }
     // SAFETY: before gameplay, on the verified build. This observer uses
     // the same context and handler ABI as shoprooms' existing observer.
     match unsafe { shoprooms::observe_phone(image, phone_event as *const () as usize) } {
-        Ok(()) => phonegrid::enable_shared(),
-        Err(e) => tracing::warn!("phone grid: VISE compatibility unavailable ({e}). Check for a native tracer. Phone handlers left untouched"),
+        Ok(()) => {
+            phonegrid::enable_shared();
+            visephone::enable(true);
+        }
+        Err(e) => {
+            tracing::warn!("phone grid: observer unavailable ({e}), trying the VISE phone API alone");
+            visephone::enable(false);
+        }
     }
 }
 
@@ -203,21 +213,27 @@ extern "C" fn phone_event(ctx: *mut Context, handler: usize) {
         }
         let (args, argc) = ((*ctx).args, (*ctx).argc);
         let first = *args;
+        let mut read_slot = false;
         if handler == c.open && argc >= 2 {
             opened(first as u32, *args.add(1));
         } else if handler == c.close {
             closed(first);
         } else if handler == c.text {
-            // Land in the first free slot before VISE processes its own
-            // pending tiles. The original can overwrite the first argument.
-            crate::phonegrid::on_text(argc, args);
+            // Inspect the original arguments before VISE fills its page.
+            // A hosted PandaMart tile is read back only after that fill.
+            read_slot = crate::phonegrid::on_text(argc, args);
         }
         let phone = handler == c.peek && crate::shop::peek_channel(first as u32);
         original(ctx);
         if phone {
             crate::shop::on_phone_event((*ctx).argc, (*ctx).args, (*ctx).results);
+            // Pages may change without reopening the phone.
+            read_slot = !(*ctx).results.is_null() && *(*ctx).results & 255 != 0;
         } else if handler == c.clear {
             crate::phonegrid::on_clear(first);
+        }
+        if read_slot {
+            crate::phonegrid::sync_vise_slot();
         }
     }
 }
@@ -318,8 +334,12 @@ pub(crate) fn tick() {
             Some(_) => stack.last().map_or(Screen::Away, |s| Screen::App(s.1)),
         }
     };
+    let (screen, launch) = visephone::tick(now, screen);
     if menu::screen() != screen {
         tracing::info!("phone page: now {screen:?}");
         menu::set_screen(screen);
+    }
+    if let Some(id) = launch {
+        menu::launch_vise_app(id);
     }
 }

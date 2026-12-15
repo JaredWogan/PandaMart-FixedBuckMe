@@ -66,7 +66,9 @@ const OBJECTIVE_STYLE: u32 = crate::shop::joaat(b"blip_style_objective");
 // Map blips have a separate pool. Never create props or script entities
 // for a marker. Leave room for the game's own missions and spawn in batches.
 const RESERVE: usize = 32;
-const LIMIT: usize = 32;
+// All homes, partnerships, operations, buyers, the airfield and a marked
+// bay can be present together. Keep the title's own reserve unchanged.
+const LIMIT: usize = 40;
 const BATCH: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -158,6 +160,12 @@ fn home_markers(owned: &[Want]) -> Vec<Marker> {
         };
         Some(Marker::new(pin, name, if held.is_some() { Status::Owned } else { Status::ForSale }))
     }).collect()
+}
+
+fn airfield_marker(owned: bool) -> Marker {
+    use crate::shoprooms::hangar::{AIRFIELD, PICKUP};
+    let pin = Want { key: AIRFIELD, at: PICKUP, sprite: crate::business::SPRITE, label: 0 };
+    Marker::new(pin, "Northern Airfield & Hangar", if owned { Status::Owned } else { Status::ForSale })
 }
 
 fn catalog(mut all: Vec<Marker>) -> Vec<Marker> {
@@ -448,6 +456,7 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
             if s.homes_generation == Some(generation) {
                 wanted.extend(home_markers(&s.homes));
             }
+            wanted.push(airfield_marker(crate::shoprooms::hangar::owned()));
             wanted.extend(crate::business::wanted_blips());
             wanted.extend(crate::shopempire::wanted_blips());
             if let Some(pin) = crate::shoprooms::lot::marked_bay() {
@@ -557,6 +566,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn airfield_changes_ownership_without_moving_or_duplicating_its_pin() {
+        let sale = airfield_marker(false);
+        let owned = airfield_marker(true);
+        assert!(sale.same_pin(&owned));
+        assert_ne!(sale.visibility(), owned.visibility());
+        let pins = catalog(vec![sale, owned.clone()]);
+        assert_eq!(pins, vec![owned]);
+    }
+
+    #[test]
     fn homes_follow_the_door_table_including_the_vacation_home() {
         let homes = home_markers(&[]);
         let count = crate::shopentry::WAYS.iter().filter(|way| crate::shopentry::is_home(way)).count();
@@ -571,6 +590,22 @@ mod tests {
         assert!(updated[0].same_pin(&homes[0]));
         assert!(updated[0].name.ends_with("(Owned)"));
         assert!(homes[0].name.ends_with("(For sale)"));
+    }
+
+    #[test]
+    fn new_deeds_have_distinct_map_pins_and_only_appear_nearby_once_owned() {
+        use crate::shopentry::{EAST_GRACE, MOTOR_LODGE, SKY_LOFT};
+        let homes = home_markers(&[]);
+        for key in [MOTOR_LODGE, EAST_GRACE, SKY_LOFT] {
+            assert_eq!(homes.iter().filter(|m| m.pin.key == key).count(), 1);
+            let listing = homes.iter().find(|m| m.pin.key == key).unwrap();
+            assert_eq!(listing.visibility(), Some(crate::shop::joaat(b"blip_modifier_pause_map_only")));
+            let updated = home_markers(&[listing.pin]);
+            let owned = updated.iter().find(|m| m.pin.key == key).unwrap();
+            assert!(owned.same_pin(listing));
+            assert_eq!(owned.visibility(), Some(crate::shop::joaat(b"blip_modifier_short_range")));
+            assert_eq!(updated.iter().filter(|m| m.status == Status::Owned).count(), 1);
+        }
     }
 
     #[test]
@@ -596,19 +631,25 @@ mod tests {
         assert!(locked.iter().all(|m| m.status == Status::Locked));
         assert!(locked[0].same_pin(&empire[0]));
         markers.extend(empire);
-        let total = home_count + crate::business::BUSINESSES.len() + crate::shopempire::OPS.len() + buyers;
+        markers.push(airfield_marker(false));
+        let bay = Want { key: crate::shoprooms::lot::LOT, at: [1., 2., 3.], sprite: 0x79b2_3f08, label: 0 };
+        markers.push(Marker::new(bay, "Bay 4", Status::Destination));
+        let total = home_count + crate::business::BUSINESSES.len() + crate::shopempire::OPS.len() + buyers + 2;
         assert_eq!(catalog(markers).len(), total);
-        assert!(total < LIMIT);
+        assert!(total <= LIMIT);
     }
 
     #[test]
     fn full_map_listings_use_the_stock_property_style_in_the_native_call() {
         let mut sites = home_markers(&[]);
-        assert_eq!(sites.len(), 10);
-        sites.extend(crate::business::business_markers(&[false; 7]));
+        assert_eq!(sites.len(), 13);
+        let home_count = sites.len();
+        let businesses = crate::business::BUSINESSES.len();
+        sites.push(airfield_marker(false));
+        sites.extend(crate::business::business_markers(&vec![false; businesses]));
         sites.extend(crate::shopempire::empire_markers(false, false, |_| false));
         let sites = catalog(sites);
-        assert_eq!(sites.len(), 22);
+        assert_eq!(sites.len(), home_count + businesses + crate::shopempire::OPS.len() + 1);
         for m in sites {
             assert!(!m.name.is_empty());
             let [xy, z] = place(m.pin.at);

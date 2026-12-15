@@ -15,6 +15,7 @@
 //! neither copy. Never inspect the keyboard buffer or remap its keys.
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::settings::menu::{self, Share};
@@ -59,6 +60,34 @@ static READING_WRAPPED: AtomicBool = AtomicBool::new(false);
 /// Pad reads seen and reads changed, for the log.
 static READS: AtomicU64 = AtomicU64::new(0);
 static CHANGED: AtomicU64 = AtomicU64::new(0);
+
+// Current, next and previous readings all share GetGamepadState. A history
+// read must not put yesterday's direction back after the player let go.
+// GameInput's clock is shared across devices, even on reconnection.
+fn walk_sample(latest: &mut Option<u64>, sample: Option<(u64, [f32; 2])>) -> Option<[f32; 2]> {
+    let Some((stamp, axes)) = sample else {
+        // Stop immediately on a failed read. Keep the watermark so an
+        // older historical sample still cannot revive movement.
+        return Some([0.; 2]);
+    };
+    // Rereading the same held state refreshes the 250 ms walk timeout.
+    // Compare elapsed ticks modulo u64 so a wrapped clock advances too.
+    if latest.is_some_and(|last| stamp.wrapping_sub(last) >= 1u64 << 63) {
+        return None;
+    }
+    *latest = Some(stamp);
+    Some(axes)
+}
+
+fn note_walk(sample: Option<(u64, [f32; 2])>) {
+    // Serialize the comparison and publication together across polling
+    // threads. Never hold this lock while calling GameInput or the menu.
+    static LATEST: Mutex<Option<u64>> = Mutex::new(None);
+    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some([x, y]) = walk_sample(&mut latest, sample) {
+        crate::settings::shop::note_walk(x, y);
+    }
+}
 
 type Current = unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
 type Other = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
@@ -185,7 +214,7 @@ unsafe extern "system" fn gamepad_state(this: *mut c_void, state: *mut GamepadSt
     // SAFETY: the method we replaced.
     let ok = unsafe { std::mem::transmute::<usize, State>(ORIGINAL_STATE.load(Ordering::Acquire))(this, state) };
     if !ok || state.is_null() {
-        crate::settings::shop::note_walk(0.0, 0.0);
+        note_walk(None);
         return ok;
     }
     // SAFETY: the loader filled the state.
@@ -243,13 +272,48 @@ unsafe extern "system" fn gamepad_state(this: *mut c_void, state: *mut GamepadSt
     if share != Share::All {
         CHANGED.fetch_add(1, Ordering::Relaxed);
     }
-    crate::settings::shop::note_walk(s.left_x, s.left_y);
+    note_walk(Some((stamp, [s.left_x, s.left_y])));
     ok
 }
 
 /// Pad reads seen and how many the menu changed.
 pub fn counts() -> (u64, u64) {
     (READS.load(Ordering::Relaxed), CHANGED.load(Ordering::Relaxed))
+}
+
+#[test]
+fn older_stick_reads_cannot_undo_a_release_or_cancel_a_new_direction() {
+    let mut latest = None;
+    let held = [0.5, 1.];
+    let neutral = [0.; 2];
+    assert_eq!(walk_sample(&mut latest, Some((100, held))), Some(held));
+    assert_eq!(walk_sample(&mut latest, Some((110, neutral))), Some(neutral));
+    assert_eq!(walk_sample(&mut latest, Some((100, held))), None);
+    assert_eq!(walk_sample(&mut latest, Some((105, held))), None);
+    assert_eq!(walk_sample(&mut latest, Some((120, held))), Some(held));
+    assert_eq!(walk_sample(&mut latest, Some((110, neutral))), None);
+    assert_eq!(walk_sample(&mut latest, Some((120, held))), Some(held));
+}
+
+#[test]
+fn walk_accepts_first_zero_and_stops_on_failed_reads() {
+    let mut latest = None;
+    let held = [1., 0.];
+    assert_eq!(walk_sample(&mut latest, None), Some([0.; 2]));
+    assert_eq!(walk_sample(&mut latest, Some((0, held))), Some(held));
+    assert_eq!(walk_sample(&mut latest, Some((10, held))), Some(held));
+    assert_eq!(walk_sample(&mut latest, None), Some([0.; 2]));
+    assert_eq!(walk_sample(&mut latest, Some((5, held))), None);
+    assert_eq!(walk_sample(&mut latest, Some((11, held))), Some(held));
+}
+
+#[test]
+fn historical_stick_sample_before_clock_wrap_is_stale() {
+    let mut latest = None;
+    let held = [1., 0.];
+    assert_eq!(walk_sample(&mut latest, Some((u64::MAX, held))), Some(held));
+    assert_eq!(walk_sample(&mut latest, Some((0, [0.; 2]))), Some([0.; 2]));
+    assert_eq!(walk_sample(&mut latest, Some((u64::MAX, held))), None);
 }
 
 #[test]

@@ -16,7 +16,7 @@
 
 use crate::modaddr::Addr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::shopprompt::Source;
@@ -114,7 +114,7 @@ impl Way {
 /// The garages whose map point (CptnTrainer's map data, CC BY 4.0) has a
 /// name of the shop's 30, with the interior run 90's survey found there
 /// (the one with the most grid hits).
-pub(crate) static WAYS: [Way; 29] = [
+pub(crate) static WAYS: [Way; 32] = [
     Way { key: 0xd113_02f8, name: "7th Avenue Garage", mark: [-1406.87, -698.48, 3.71], interior: [-1407.81, -693.08, 2.17], made: None },
     Way { key: 0x2579_7657, name: "Atlantic Court Garage", mark: [1825.42, 1020.52, 4.0], interior: [1819.98, 1020.57, 2.85], made: None },
     Way { key: 0x3ce7_6600, name: "Mitchel Auto Center", mark: [-5449.5, 3593.83, 68.48], interior: [-5442.11, 3595.83, 67.0], made: None },
@@ -154,13 +154,14 @@ pub(crate) static WAYS: [Way; 29] = [
     // Vice Seven's is on the street-side walkway 25 m west, 30 m below (run
     // 102's probe at street height; the condo is a lounge on an upper floor,
     // reached as by a lift; a point 7 m north was still inside it, run 100). A door of [0; 4] would be found at run time
-    // (`find_door`).
+    // (`find_door`). At the motel the open ground found by that probe was
+    // behind the building. Use the three front portals, 1 m out on the walk.
     Way {
         key: 0x16aa_abe0,
         name: "Port Gellhorn Motel Room",
-        mark: [-5369.73, 3486.51, 65.80],
+        mark: [-5365.56, 3490.00, 65.80],
         interior: [-5369.73, 3486.51, 65.80],
-        made: Some(([-5374.71, 3483.87, 66.17, 120.0], [-5369.95, 3486.62, 66.3, 0.0])),
+        made: Some(([-5365.56, 3490.00, 66.30, 299.0], [-5369.95, 3486.62, 66.3, 0.0])),
     },
     Way {
         key: 0x242f_09fb,
@@ -177,7 +178,7 @@ pub(crate) static WAYS: [Way; 29] = [
         made: Some(([-2347.99, -5564.83, 3.06, 330.0], [-2348.99, -5566.56, 4.2, 0.0])),
     },
     Way {
-        key: 0x398a_64a7,
+        key: WATSON,
         name: "Watson Bay House",
         mark: [-4580.71, -2932.35, 5.23],
         interior: [-4580.71, -2932.35, 5.23],
@@ -200,9 +201,9 @@ pub(crate) static WAYS: [Way; 29] = [
     Way {
         key: 0x85e7_36e9,
         name: "Port Gellhorn Motel Suite",
-        mark: [-5364.48, 3477.03, 65.80],
+        mark: [-5360.31, 3480.52, 65.80],
         interior: [-5364.48, 3477.03, 65.80],
-        made: Some(([-5369.45, 3474.41, 66.18, 120.0], [-5364.69, 3477.16, 66.3, 0.0])),
+        made: Some(([-5360.31, 3480.52, 66.30, 299.0], [-5364.69, 3477.16, 66.3, 0.0])),
     },
     // Run 98: a furnished living room (sofas, ceiling fan) 30 m east of the
     // game's "Jason's Keys House" blip; it may be that story home's own room.
@@ -233,34 +234,86 @@ pub(crate) static WAYS: [Way; 29] = [
         interior: [-1443.49, 2993.86, 14.24],
         made: Some(([-1444.20, 2986.36, 15.19, 180.0], [-1444.20, 2990.02, 15.24, 0.0])),
     },
+    Way {
+        key: EAST_GRACE,
+        name: "East Grace House",
+        mark: [-1419.24, 2989.50, 13.84],
+        interior: [-1414.44, 2995.35, 13.84],
+        made: Some(([-1419.24, 2987.90, 14.35, 180.0], [-1419.24, 2991.40, 14.35, 0.0])),
+    },
+    Way {
+        key: MOTOR_LODGE,
+        name: "Gellhorn Motor Lodge",
+        mark: [-5352.94, 3467.22, 65.80],
+        interior: [-5357.11, 3463.73, 65.80],
+        made: Some(([-5352.94, 3467.22, 66.30, 299.0], [-5357.33, 3463.84, 66.30, 0.0])),
+    },
+    Way {
+        key: SKY_LOFT,
+        name: "Vice Seven Sky Loft",
+        // West sidewalk on the pedestrian route, clear of trucks. The walkway at
+        // -1052.25,-1021.98 has no reliable ground, even after streaming.
+        mark: [-1068.10, -1015.84, 2.20],
+        interior: [-1025.28, -1013.21, 35.51],
+        made: Some(([-1068.10, -1015.84, 2.70, 70.0], [-1025.33, -1012.98, 36.20, 0.0])),
+    },
 ];
 
-// The property at tw5_02_hse_2_gfa_bespoke has no purchasable item
-// in the title's database. Keep its deed with the player's mod save.
-pub(crate) const BELVILLE: u32 = 0x504d_4801;
-static DEED: AtomicBool = AtomicBool::new(false);
+const WATSON: u32 = 0x398a_64a7;
 
-pub(crate) fn save_deed() -> Option<String> {
-    DEED.load(Ordering::Acquire).then(|| format!("h {BELVILLE:08x}"))
+// These properties have no inventory item. Store one h line per deed so
+// older saves with a single Belville deed continue to load unchanged.
+pub(crate) const BELVILLE: u32 = 0x504d_4801;
+pub(crate) const EAST_GRACE: u32 = 0x504d_4802;
+pub(crate) const MOTOR_LODGE: u32 = 0x504d_4803;
+pub(crate) const SKY_LOFT: u32 = 0x504d_4804;
+pub(crate) const DEED_KEYS: [u32; 4] = [BELVILLE, EAST_GRACE, MOTOR_LODGE, SKY_LOFT];
+static DEEDS: AtomicU32 = AtomicU32::new(0);
+
+fn deed_bit(key: u32) -> Option<u32> {
+    DEED_KEYS.iter().position(|k| *k == key).map(|i| 1 << i)
 }
 
-fn has_deed(lines: &[String]) -> bool {
+pub(crate) fn is_deed(key: u32) -> bool {
+    deed_bit(key).is_some()
+}
+
+// Never move an owner or spawn their fixtures in a missing shell. Watson
+// is an inventory purchase but may now be entered from the distant gate.
+pub(crate) fn needs_ready_room(key: u32) -> bool {
+    key == WATSON || is_deed(key)
+}
+
+fn deed_lines(bits: u32) -> Vec<String> {
+    DEED_KEYS.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0)
+        .map(|(_, key)| format!("h {key:08x}")).collect()
+}
+
+pub(crate) fn save_deed() -> Vec<String> {
+    deed_lines(DEEDS.load(Ordering::Acquire))
+}
+
+fn read_deeds(lines: &[String]) -> u32 {
     crate::modsave::tagged(lines, "h")
-        .any(|fields| fields.len() == 1 && u32::from_str_radix(fields[0], 16) == Ok(BELVILLE))
+        .filter(|fields| fields.len() == 1)
+        .filter_map(|fields| u32::from_str_radix(fields[0], 16).ok().and_then(deed_bit))
+        .fold(0, |bits, bit| bits | bit)
 }
 
 pub(crate) fn restore_deed(lines: &[String]) {
     WALKED_IN.store(false, Ordering::Release);
-    DEED.store(has_deed(lines), Ordering::Release);
+    DEEDS.store(read_deeds(lines), Ordering::Release);
     NEW_DEED.store(true, Ordering::Release);
 }
 
-pub(crate) fn buy_belville(price: u32) {
-    if !DEED.swap(true, Ordering::AcqRel) {
-        crate::shoprooms::home_bought(BELVILLE);
+pub(crate) fn buy_deed(key: u32, price: u32) {
+    let Some(bit) = deed_bit(key) else { return };
+    let Some(w) = WAYS.iter().find(|w| w.key == key) else { return };
+    if DEEDS.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+        crate::shoprooms::home_bought(key);
         let paid = crate::shopmoney::money(i64::from(price));
-        tracing::info!("shop house: done: RASPUTIN's vacation home: bought for {paid}, mod deed {BELVILLE:08x}");
-        larp_hle::settings::shop::status(format!("RASPUTIN's vacation home is now yours, for {paid}."));
+        tracing::info!("shop house: done: {}: bought for {paid}, mod deed {key:08x}", w.name);
+        larp_hle::settings::shop::status(format!("{} is now yours, for {paid}.", w.name));
     }
 }
 
@@ -280,7 +333,7 @@ fn home_label(key: u32) -> u32 {
         // "Bayside Apartment"
         0x242f_09fb => 0x33d5_374f,
         // "Port Gellhorn Motel"
-        0x16aa_abe0 | 0x85e7_36e9 => 0x25da_b739,
+        0x16aa_abe0 | 0x85e7_36e9 | MOTOR_LODGE => 0x25da_b739,
         _ => 0,
     }
 }
@@ -431,6 +484,70 @@ fn flat(a: [f32; 3], b: [f32; 4]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
+// A save load or character change discards the previous visit. If the new
+// owner is already inside, restore the Leave action without moving anyone.
+// Resolve the shell at the current way's actual landing each time. The
+// condo and loft share legacy coordinates but use different interiors.
+fn resumed_visit(
+    pos: [f32; 3],
+    owned: &[bool],
+    ready: bool,
+    now: u64,
+    inspect: impl FnOnce([f32; 4]) -> (i32, i32, bool),
+) -> Option<Where> {
+    if !ready {
+        return None;
+    }
+    let (i, w) = WAYS.iter().enumerate().find(|(i, w)| {
+        let radius = match w.key {
+            SKY_LOFT => 22.0,
+            EAST_GRACE => 12.0,
+            MOTOR_LODGE => 8.0,
+            _ => return false,
+        };
+        owned.get(*i) == Some(&true) && (pos[2] - w.interior[2]).abs() < 3.0
+            && flat(pos, w.inside()) < radius && w.approach(pos).1.is_none()
+    })?;
+    let (interior, here, on_foot_and_loaded) = inspect(w.inside());
+    (on_foot_and_loaded && interior != 0 && here == interior)
+        .then(|| Where::Inside { i, interior, from: w.door(), since: now })
+}
+
+// GuardDrive: the lawn at the blip is a full storey below the veranda.
+// Its gate is on the other side of the house, outside the 40 m pre-load
+// radius. Keep one map marker and one deed. Leave returns to the actual
+// spot where Y was held, facing away from the entrance.
+pub(crate) const WATSON_GATE: [f32; 4] = [-4551.90, -2961.90, 3.20, 225.0];
+const WATSON_YARD: [f32; 4] = [-4591.60, -2925.75, 2.40, 60.0];
+
+impl Way {
+    /// Horizontal distance for streaming and, if in reach, the exit heading.
+    fn approach(&self, pos: [f32; 3]) -> (f32, Option<f32>) {
+        let door = self.door();
+        let d = flat(pos, door);
+        if self.key == WATSON {
+            let gate = flat(pos, WATSON_GATE);
+            if gate < d {
+                return (gate, (gate < 4.0 && (pos[2] - WATSON_GATE[2]).abs() < 2.0).then_some(WATSON_GATE[3]));
+            }
+            if pos[2] < 4.25 {
+                let yard = flat(pos, WATSON_YARD);
+                return (yard, (yard < 3.5 && (pos[2] - WATSON_YARD[2]).abs() < 2.0).then_some(WATSON_YARD[3]));
+            }
+        }
+        (d, (d < NEAR && (pos[2] - door[2]).abs() < 3.0).then_some(door[3]))
+    }
+}
+
+fn approaches(pos: [f32; 3], owned: &[bool], ready: bool) -> impl Iterator<Item = (usize, f32, Option<f32>)> + Clone + '_ {
+    WAYS.iter().enumerate()
+        .filter(move |(i, w)| owned.get(*i) == Some(&true) && (w.key != WATSON || ready))
+        .map(move |(i, w)| {
+            let (dist, heading) = w.approach(pos);
+            (i, dist, heading)
+        })
+}
+
 // A player can walk in from the driveway or pool without using our front
 // door. Verify the title's actual interior before enabling the house packs.
 static WALKED_IN: AtomicBool = AtomicBool::new(false);
@@ -445,7 +562,7 @@ fn within_belville(pos: [f32; 3]) -> bool {
 pub(crate) fn inside_home() -> Option<u32> {
     match STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| &s.at) {
         // (Still in while the door area loads: the room's things stay until he goes.)
-        Some(Where::Inside { i, .. } | Where::Leaving { i, .. }) if WAYS[*i].key == BELVILLE => owned(BELVILLE).then_some(BELVILLE),
+        Some(Where::Inside { i, .. } | Where::Leaving { i, .. }) if is_deed(WAYS[*i].key) => owned(WAYS[*i].key).then_some(WAYS[*i].key),
         Some(Where::Inside { i, .. } | Where::Leaving { i, .. }) => Some(WAYS[*i].key),
         Some(Where::Outside) if WALKED_IN.load(Ordering::Acquire) && owned(BELVILLE) => Some(BELVILLE),
         _ => None,
@@ -463,8 +580,8 @@ pub(crate) fn entering_home() -> Option<u32> {
 
 /// Whether the player owns the way with this property key (as last read).
 pub(crate) fn owned(key: u32) -> bool {
-    if key == BELVILLE {
-        return crate::modsave::ready() && DEED.load(Ordering::Acquire);
+    if let Some(bit) = deed_bit(key) {
+        return crate::modsave::ready() && DEEDS.load(Ordering::Acquire) & bit != 0;
     }
     let Some(i) = WAYS.iter().position(|w| w.key == key) else { return false };
     STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.owned.get(i).copied().unwrap_or(false))
@@ -552,7 +669,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
         // entry, an exit destination, or cached access across that load.
         if NEW_DEED.swap(false, Ordering::AcqRel) {
             s.owned_at = 0;
-            if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } | Where::Leaving { i, .. } if WAYS[i].key == BELVILLE) {
+            if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } | Where::Leaving { i, .. } if needs_ready_room(WAYS[i].key)) {
                 s.at = Where::Outside;
             }
         }
@@ -598,7 +715,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
             }
             s.session = (generation, me);
             s.owned_at = 0;
-            if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } | Where::Leaving { i, .. } if matches!(WAYS[i].key, PENTHOUSE | BELVILLE)) {
+            if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } | Where::Leaving { i, .. } if (WAYS[i].key == PENTHOUSE || needs_ready_room(WAYS[i].key))) {
                 s.at = Where::Outside;
             }
         }
@@ -606,8 +723,8 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
             s.owned_at = now + 4000;
             let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
             for (i, w) in WAYS.iter().enumerate() {
-                let owned = if w.key == BELVILLE {
-                    owned(BELVILLE)
+                let owned = if is_deed(w.key) {
+                    owned(w.key)
                 } else {
                     call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(w.key), 0])[0] as i64 > 0 || crate::business::owns(w.key)
                 };
@@ -646,8 +763,27 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
         } else {
             s.access = doors::Access::default();
         }
-        if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } if matches!(WAYS[i].key, PENTHOUSE | BELVILLE) && (!ready || !s.owned[i])) {
+        if matches!(s.at, Where::Inside { i, .. } | Where::Entering { i, .. } if (WAYS[i].key == PENTHOUSE || needs_ready_room(WAYS[i].key)) && (!ready || !s.owned[i])) {
             s.at = Where::Outside;
+        }
+        if matches!(s.at, Where::Outside)
+            && let Some(visit @ Where::Inside { i, interior, .. }) = resumed_visit(pos, &s.owned, ready, now, |inside| {
+                let p = place(inside);
+                let shell = call(image + GET_INTERIOR_AT_COORDS, &[p[0], p[1]])[0] as i32;
+                let here = call(image + GET_INTERIOR_FROM_ENTITY, &[me[0], me[1]])[0] as i32;
+                let valid = shell != 0 && here == shell
+                    && call(image + IS_INTERIOR_READY, &[shell as u32 as u64])[0] & 0xff != 0
+                    && call(image + IN_ANY_VEHICLE, &[me[0], me[1], 0, 0, 0])[0] & 0xff == 0;
+                (shell, here, valid)
+            })
+        {
+            let w = &WAYS[i];
+            crate::shoprooms::prepare(w.key);
+            s.at = visit;
+            tracing::info!("shop entry: resumed inside {} (interior {interior:#x})", w.name);
+            // A queued Door press belongs to the old visit, never this exit.
+            crate::shopprompt::offer(Source::Door, None);
+            return;
         }
         if let Some(i) = owner.filter(|&i| WAYS[i].key == PENTHOUSE && (matches!(s.at, Where::Outside) || matches!(s.at, Where::Inside { i: j, .. } if i == j))) {
             let w = &WAYS[i];
@@ -687,13 +823,16 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
         match s.at {
             Where::Outside => {
                 let in_vehicle = call(image + IN_ANY_VEHICLE, &[me[0], me[1], 0, 0, 0])[0] & 0xff != 0;
-                let at_door = (0..WAYS.len())
-                    .filter(|i| !in_vehicle && s.owned[*i] && flat(pos, WAYS[*i].door()) < NEAR && (pos[2] - WAYS[*i].door()[2]).abs() < 3.0)
-                    .min_by(|a, b| flat(pos, WAYS[*a].door()).total_cmp(&flat(pos, WAYS[*b].door())));
+                let nearby = approaches(pos, &s.owned, ready);
+                let at_door = nearby.clone()
+                    .filter_map(|(i, d, h)| h.filter(|_| !in_vehicle).map(|heading| (i, d, heading)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
                 // The interior is pinned once the player is within 40 m.
                 // The nearest one (run 100: two motel rooms 10 m apart; the
                 // first in the table was pinned for the other's door).
-                let near = (0..WAYS.len()).filter(|i| s.owned[*i] && flat(pos, WAYS[*i].door()) < 40.0).min_by(|a, b| flat(pos, WAYS[*a].door()).total_cmp(&flat(pos, WAYS[*b].door())));
+                let near = at_door.map(|a| a.0).or_else(|| {
+                    nearby.filter(|(_, d, _)| *d < 40.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
+                });
                 // The interior of the owned way within 40 m is pinned; the
                 // one pinned before is let go when that changes (a move from
                 // one way to another, run 94).
@@ -715,8 +854,8 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                     }
                 }
                 match at_door {
-                    Some(i) => {
-                        crate::shopprompt::offer(Source::Door, Some((flat(pos, WAYS[i].door()), format!("Hold Y   Enter {}", WAYS[i].name))));
+                    Some((i, distance, heading)) => {
+                        crate::shopprompt::offer(Source::Door, Some((distance, format!("Hold Y   Enter {}", WAYS[i].name))));
                         if pressed {
                             let mut interior = s.pinned.filter(|p| p.0 == i).map_or(0, |p| p.1);
                             if interior == 0 {
@@ -724,24 +863,45 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                                 interior = call(image + GET_INTERIOR_AT_COORDS, &[p[0], p[1]])[0] as i32;
                                 if interior != 0 {
                                     call(image + PIN_INTERIOR, &[interior as u32 as u64]);
+                                    s.pinned = Some((i, interior));
                                 }
                             }
                             tracing::info!("shop entry: Y at the door of {}: entering (interior {interior:#x})", WAYS[i].name);
                             // Its props (if the mod furnishes it) are made first.
                             crate::shoprooms::prepare(WAYS[i].key);
                             // Where he stands now is where he goes back to.
-                            let from = [pos[0], pos[1], pos[2] - 0.7, WAYS[i].door()[3]];
+                            let from = [pos[0], pos[1], pos[2] - 0.7, heading];
                             s.at = Where::Entering { i, since: now, interior, from };
                         }
                     }
                     None => crate::shopprompt::offer(Source::Door, None),
                 }
             }
-            Where::Entering { i, since, interior, from } => {
+            Where::Entering { i, since, mut interior, from } => {
                 crate::shopprompt::offer(Source::Door, Some((0.0, format!("Entering {}.", WAYS[i].name))));
+                if WAYS[i].key == WATSON {
+                    // The gate may stream before the house. An initial zero
+                    // is not a pinned shell, so resolve it again while waiting.
+                    let p = place(WAYS[i].inside());
+                    call(image + REQUEST_COLLISION_AT_COORD, &[p[0], p[1]]);
+                    if interior == 0 {
+                        interior = call(image + GET_INTERIOR_AT_COORDS, &[p[0], p[1]])[0] as i32;
+                        if interior != 0 {
+                            call(image + PIN_INTERIOR, &[interior as u32 as u64]);
+                            s.pinned = Some((i, interior));
+                            s.at = Where::Entering { i, since, interior, from };
+                        }
+                    }
+                }
                 let ready = interior != 0 && call(image + IS_INTERIOR_READY, &[interior as u32 as u64])[0] & 0xff != 0;
                 let furnished = crate::shoprooms::prepared(WAYS[i].key);
-                if ready && furnished || now >= since + READY_WAIT_MS {
+                if needs_ready_room(WAYS[i].key) && !ready && now >= since + READY_WAIT_MS {
+                    crate::shoprooms::cancel_prepare(WAYS[i].key);
+                    s.at = Where::Outside;
+                    crate::shopprompt::offer(Source::Door, None);
+                    larp_hle::settings::shop::status("Home still loading. Try the door again.");
+                    tracing::warn!("shop entry: {} not ready, stayed outside", WAYS[i].name);
+                } else if ready && furnished || now >= since + READY_WAIT_MS {
                     put(image, me, WAYS[i].inside());
                     tracing::info!("shop entry: {} entered after {} ms (interior ready {ready})", WAYS[i].name, now - since);
                     s.shots.extend([now + 3000, now + 8000]);
@@ -777,7 +937,10 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                     // as in the room; a pool terrace is outdoors too, so being
                     // outdoors alone is not enough).
                     let d = flat(pos, w.inside());
-                    let at_other_door = (0..WAYS.len()).any(|j| j != i && s.owned[j] && flat(pos, WAYS[j].door()) < NEAR && (pos[2] - WAYS[j].door()[2]).abs() < 3.0);
+                    // The title can move a restored player back to the street.
+                    // Re-arm that same entrance, as for Watson's gate.
+                    let at_other_door = approaches(pos, &s.owned, ready)
+                        .any(|(j, _, h)| h.is_some() && (j != i || matches!(w.key, WATSON | EAST_GRACE | MOTOR_LODGE | SKY_LOFT)));
                     if (here == 0 && at_other_door && now > since + 4000) || (d > 60.0 && here != interior) || (w.key == PENTHOUSE && pos[2] < 170.0) {
                         tracing::info!("shop entry: the player left {} another way ({d:.0} m off, interior {here:#x})", w.name);
                         s.at = Where::Outside;
@@ -799,6 +962,104 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                     crate::shopprompt::offer(Source::Door, Some((0.0, format!("Leaving {}.", WAYS[i].name))));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn motel_prompts_follow_the_front_portals_and_exclude_the_service_lane() {
+        // Each threshold is the center of the door, not its hinge.
+        for (key, threshold, rear) in [
+            (0x16aa_abe0, [-5366.43, 3489.51, 66.30], [-5374.71, 3483.87, 66.17]),
+            (0x85e7_36e9, [-5361.18, 3480.03, 66.30], [-5369.45, 3474.41, 66.18]),
+            (MOTOR_LODGE, [-5353.81, 3466.73, 66.30], [-5362.09, 3461.09, 66.17]),
+        ] {
+            let w = WAYS.iter().find(|w| w.key == key).unwrap();
+            let [x, y, _, heading] = w.door();
+            assert!((x - threshold[0] - 0.875).abs() < 0.02);
+            assert!((y - threshold[1] - 0.485).abs() < 0.02);
+            assert_eq!(heading, 299.0);
+            assert_eq!(w.approach(threshold).1, Some(heading));
+            assert!(w.approach(rear).1.is_none());
+        }
+    }
+
+    #[test]
+    fn restored_owners_leave_through_their_own_exterior() {
+        // NewHomes 080957: both Vice Seven properties are owned.
+        let mut owned = vec![true; WAYS.len()];
+        for (key, pos, shell, door) in [
+            (SKY_LOFT, [-1025.33, -1012.86, 36.53], 0x53f01, [-1068.10, -1015.84, 2.70, 70.0]),
+            (EAST_GRACE, [-1419.24, 2991.40, 14.89], 0x60901, [-1419.24, 2987.90, 14.35, 180.0]),
+            (MOTOR_LODGE, [-5357.33, 3463.84, 66.85], 0x18101, [-5352.94, 3467.22, 66.30, 299.0]),
+        ] {
+            let i = WAYS.iter().position(|w| w.key == key).unwrap();
+            let visit = resumed_visit(pos, &owned, true, 1234, |at| {
+                assert_eq!(at, WAYS[i].inside());
+                (shell, shell, true)
+            });
+            let Some(Where::Inside { i: which, interior, from, since }) = visit else { panic!("missing visit for {key:x}") };
+            assert_eq!((which, interior, from, since), (i, shell, door, 1234));
+            assert!(flat(pos, WAYS[which].inside()) < NEAR);
+            assert!(resumed_visit(pos, &owned, false, 0, |_| unreachable!()).is_none());
+            assert!(resumed_visit([door[0], door[1], door[2]], &owned, true, 0, |_| unreachable!()).is_none());
+            owned[i] = false;
+            assert!(resumed_visit(pos, &owned, true, 0, |_| unreachable!()).is_none());
+            owned[i] = true;
+        }
+    }
+
+    #[test]
+    fn loft_needs_the_matching_ready_shell_on_the_right_floor() {
+        let owned = vec![true; WAYS.len()];
+        let bed = [-1021.60, -1006.44, 36.53];
+        for probe in [(0, 0, true), (0x53f01, 0, true), (0x53f01, 0x9ea01, true), (0x53f01, 0x53f01, false)] {
+            assert!(resumed_visit(bed, &owned, true, 0, |_| probe).is_none());
+        }
+        assert!(resumed_visit(bed, &owned, true, 0, |_| (0x53f01, 0x53f01, true)).is_some());
+        for pos in [[-1021.60, -1006.44, 2.75], [-1068.10, -1015.84, 36.53], [1361.3, 1382.95, 12.3], [f32::NAN; 3]] {
+            assert!(resumed_visit(pos, &owned, true, 0, |_| unreachable!()).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod watson_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_loaded_watson_owner_gets_all_three_entrances() {
+        let i = WAYS.iter().position(|w| w.key == WATSON).unwrap();
+        assert!(!is_deed(WATSON) && needs_ready_room(WATSON));
+        assert_eq!(WAYS[i].door(), [-4590.25, -2926.61, 5.73, 60.0]);
+        let mut owned = vec![true; WAYS.len()];
+        for (pos, heading) in [
+            ([-4551.90, -2961.90, 3.20], 225.0), // gate
+            ([-4592.70, -2925.13, 2.40], 60.0),  // yard
+            ([-4590.25, -2926.61, 2.50], 60.0),  // below the blip
+            ([-4590.25, -2926.61, 6.26], 60.0),  // veranda
+        ] {
+            owned[i] = false;
+            assert!(!approaches(pos, &owned, true).any(|(_, _, h)| h.is_some()));
+            owned[i] = true;
+            assert!(!approaches(pos, &owned, false).any(|(_, _, h)| h.is_some()));
+            let mut doors = approaches(pos, &owned, true).filter(|(_, _, h)| h.is_some());
+            let (which, distance, h) = doors.next().unwrap();
+            assert_eq!((which, h), (i, Some(heading)));
+            assert!(distance < 4.0 && doors.next().is_none());
+        }
+        for pos in [
+            [-4554.00, -2975.12, 3.75], // street
+            [-4551.90, -2961.90, 9.20], // above gate
+            [-4580.72, -2932.11, 6.26], // inside
+            [-4590.25, -2926.61, 10.0], // roof
+            [f32::NAN; 3],
+        ] {
+            assert!(WAYS[i].approach(pos).1.is_none());
         }
     }
 }
@@ -837,10 +1098,30 @@ mod belville_tests {
 
     #[test]
     fn only_an_explicit_saved_deed_confers_ownership() {
-        assert!(!has_deed(&[]));
-        assert!(!has_deed(&["f 504d4801 1".into(), "h 398a64a7".into(), "h 504d4801 invalid".into()]));
-        assert!(has_deed(&["h 504d4801".into()]));
-        assert!(has_deed(&["h 504d4801".into(), "h 504d4801".into()]));
+        assert_eq!(read_deeds(&[]), 0);
+        assert_eq!(read_deeds(&["f 504d4801 1".into(), "h 398a64a7".into(), "h 504d4801 invalid".into(), "h 504d4805".into()]), 0);
+        assert_eq!(read_deeds(&["h 504d4801".into(), "h 504d4801".into()]), 1);
+        for bits in 0..(1 << DEED_KEYS.len()) {
+            let lines = deed_lines(bits);
+            assert_eq!(lines.len(), bits.count_ones() as usize);
+            assert_eq!(read_deeds(&lines), bits);
+        }
+    }
+
+    #[test]
+    fn new_deeds_use_independent_doors_and_furnished_rooms() {
+        for (i, key, price) in [(29, EAST_GRACE, 395_000), (30, MOTOR_LODGE, 35_000), (31, SKY_LOFT, 1_800_000)] {
+            let home = &WAYS[i];
+            assert_eq!(home.key, key);
+            assert!(is_deed(key) && is_home(home));
+            assert_eq!(crate::shop::home_price(key), Some(price));
+            assert!(!crate::shop::HOUSES.contains(&key) && !crate::shop::HOMES.contains(&key));
+            for other in WAYS.iter().filter(|w| is_home(w) && w.key != key) {
+                let d = home.door();
+                assert!(flat([d[0], d[1], d[2]], other.door()) > NEAR * 2.0);
+                assert_ne!(home.inside(), other.inside());
+            }
+        }
     }
 
     #[test]

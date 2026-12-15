@@ -77,6 +77,9 @@ const SPOTS: &[(u32, Kind, [f32; 3], &str)] = &[
     // Port Gellhorn Motel Room: its bed, half fridge, bathroom.
     (0x16aa_abe0, Kind::Fridge, [-5374.48, 3486.47, 65.80], ""),
     (0x16aa_abe0, Kind::Shower, [-5370.36, 3483.00, 65.80], ""),
+    (crate::shopentry::MOTOR_LODGE, Kind::Fridge, [-5361.86, 3463.69, 65.80], ""),
+    (crate::shopentry::MOTOR_LODGE, Kind::Shower, [-5357.74, 3460.22, 65.80], ""),
+    (crate::shopentry::SKY_LOFT, Kind::Fridge, [-1023.33, -1009.16, 35.51], "fridge"),
     // Port Gellhorn Motel Suite: its bed and fridge.
     (0x85e7_36e9, Kind::Fridge, [-5369.23, 3476.99, 65.80], ""),
     // Key Lento Beach House: the king bed and the kitchen fridge.

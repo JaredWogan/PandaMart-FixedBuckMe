@@ -1,10 +1,11 @@
-//! Keep local ambient guards from attacking an owner at that property.
+//! Clear ambient occupants from owned properties and protect arriving owners.
 //! All changes belong to one validated character in one save generation.
 
 use super::{DOES_ENTITY_EXIST, GET_ENTITY_MODEL, IS_MISSION_ENTITY, call, dist, people_within};
 use crate::{business, modaddr::Addr, shop::{INVENTORY_ID_FROM_PED, joaat}, shopempire, shopentry};
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PALMER: usize = 4;
 const WATSON: u32 = 0x398a_64a7;
@@ -16,6 +17,15 @@ const ALLY: u32 = joaat(b"rel_player_ally");
 const COUNT_WITH_ITEMID: Addr = Addr(0x3e8_a820);
 const ENTITY_SCRIPT: Addr = Addr(0x3c0_a820);
 
+// The Watson Bay safehouse and Palmer warehouse belong to the same
+// faction (script_hashes.tsv, rel_gang_la_polilla_negra). Only the
+// dedicated guard was observed on GuardStay. The other four regular
+// models in the ped catalogue need a direct attack at Watson as well.
+const POLILLA: u32 = joaat(b"rel_gang_la_polilla_negra");
+const POLILLA_MEMBERS: [u64; 4] = [
+    0xb71c_a950_f8ea_dfe5, 0x99aa_b817_c549_b47e, 0xa761_2a34_7c55_134d, 0x9739_bbf7_7830_0c33,
+];
+
 // Each released ambient guard's model and group in GuardStay, in the
 // order of shopempire::OPS. A group by itself also includes civilians.
 const GUARDS: [(u64, u32); 5] = [
@@ -23,7 +33,7 @@ const GUARDS: [(u64, u32); 5] = [
     (0x6ee1_5340_10e2_4b98, 0x618c_aa60),
     (0x575a_b5e9_b004_66e4, 0xcc7d_7358),
     (0x760b_4753_9ccb_62ef, 0x8c74_960f),
-    (0xe3a7_4c7b_8720_055e, 0x6548_cab1),
+    (0xe3a7_4c7b_8720_055e, POLILLA),
 ];
 // GuardCheck, The Vault. Its bouncers normally left the owner alone.
 const BOUNCER: (u64, u32) = (0xf634_49a8_e51d_b6a3, joaat(b"rel_bouncer"));
@@ -57,16 +67,17 @@ const CUTSCENE: Addr = Addr(0x4bf_56c0);
 type Ped = [u64; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Site {
+pub(super) enum Site {
     Way(u32),
     Business(u32),
     Operation(usize),
     UnmappedPair,
+    Airfield,
     Parking,
 }
 
 impl Site {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Way(WATSON) => "watson",
             Self::Operation(PALMER) => "palmer",
@@ -74,13 +85,27 @@ impl Site {
             Self::Business(key) => business::BUSINESSES.iter().find(|b| b.key == key).map_or("business", |b| b.name),
             Self::Operation(i) => shopempire::OPS[i].name,
             Self::UnmappedPair => "Diablo or Pegassi garage",
+            Self::Airfield => "Northern Airfield",
             Self::Parking => "Vice Dock parking",
         }
     }
 
+    // The caller supplies the current player on the maker thread.
+    pub(super) unsafe fn owns(self, image: usize, me: Ped) -> bool {
+        self.owns_with(|key| {
+            if image + INVENTORY_ID_FROM_PED == 0 || image + COUNT_WITH_ITEMID == 0 {
+                return false;
+            }
+            unsafe {
+                let inv = call(image + INVENTORY_ID_FROM_PED, &me)[0] as u32;
+                inv != 0 && call(image + COUNT_WITH_ITEMID, &[u64::from(inv), u64::from(key), 0])[0] as i64 > 0
+            }
+        })
+    }
+
     fn owns_with(self, count: impl Fn(u32) -> bool) -> bool {
         match self {
-            Self::Way(shopentry::BELVILLE) => shopentry::owned(shopentry::BELVILLE),
+            Self::Way(key) if shopentry::is_deed(key) => shopentry::owned(key),
             Self::Way(key) => count(key),
             Self::Business(key) => business::owns(key),
             Self::Operation(i) => shopempire::owns_op(i) == Some(true),
@@ -88,11 +113,19 @@ impl Site {
             // confirmed order, and the Bayside key may refer to Diablo in
             // game data. Require every candidate deed at these two markers.
             Self::UnmappedPair => count(0x1d28_5cdb) && count(0x3bb3_ec12) && count(0x242f_09fb),
+            Self::Airfield => super::hangar::owned(),
             Self::Parking => larp_hle::settings::shop::lotlist::inventory().bays > 0,
         }
     }
 
+    fn candidate(self, model: u64) -> bool {
+        guard_model(model) || (self == Self::Way(WATSON) && POLILLA_MEMBERS.contains(&model))
+    }
+
     fn accepts(self, model: u64, group: u32, attacking: bool) -> bool {
+        if self == Self::Way(WATSON) && group == POLILLA && POLILLA_MEMBERS.contains(&model) {
+            return attacking;
+        }
         let pair = (model, group);
         if pair == BOUNCER || pair == (LOW_BOUNCER, BOUNCER.1) {
             return attacking && matches!(self, Self::Business(_));
@@ -126,13 +159,15 @@ impl Area {
             // The driveway gets its own short reach. Extending the
             // porch to the road would include part of the river.
             Site::Way(WATSON) if self.at == WATSON_DRIVE => (17., 12.),
+            Site::Way(WATSON) if self.at == point(shopentry::WATSON_GATE) => (4., 3.),
             Site::Way(WATSON) => (32., 14.),
-            Site::Way(0x16aa_abe0 | 0x85e7_36e9) => (6., 3.), // neighbouring motel doors
+            Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => (6., 3.), // neighbouring motel doors
             Site::Way(_) if self.radius > 9. => (20., 12.),
             Site::Way(_) | Site::UnmappedPair => (14., 10.),
             Site::Business(_) => (24., 12.),
             Site::Operation(PALMER) => (65., 6.), // away check is at 72 m
             Site::Operation(_) => (30., 12.),
+            Site::Airfield => (38., 8.),
             Site::Parking => return None, // rotated rectangle
         })
     }
@@ -144,6 +179,7 @@ impl Area {
         match self.site {
             Site::Operation(PALMER) => 140.,
             Site::Parking => 96.,
+            Site::Airfield => 86.,
             Site::Way(WATSON) => 104.,
             _ => 76.,
         }
@@ -171,15 +207,16 @@ fn areas() -> &'static [Area] {
             let at = point(w.door());
             let radius = match w.key {
                 WATSON => 18.0,
-                0x16aa_abe0 | 0x85e7_36e9 => 5.0,
+                0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE => 5.0,
                 _ if w.made.is_none() => 9.0,
                 _ => 12.0,
             };
             areas.push(Area { site, at, radius, exterior: true });
         }
-        // Resolve the driveway only for local security checks. Normal
-        // entry, interaction prompts and map pins remain at the door.
+        // The far edge of the Hold Y gate lies outside the driveway
+        // check. Include that entrance without extending across the road.
         areas.push(Area { site: Site::Way(WATSON), at: WATSON_DRIVE, radius: 9., exterior: true });
+        areas.push(Area { site: Site::Way(WATSON), at: point(shopentry::WATSON_GATE), radius: 4., exterior: true });
         // Three garage markers without a shopentry::Way. CptnTrainer map
         // data (CC BY 4.0), as in shopphotos::LOOSE_GARAGES.
         areas.push(Area { site: Site::Way(0x846a_e545), at: [-1709.16, 2633.99, 14.01], radius: 9.0, exterior: true });
@@ -191,6 +228,11 @@ fn areas() -> &'static [Area] {
         }
         for (i, op) in shopempire::OPS.iter().enumerate() {
             areas.push(Area { site: Site::Operation(i), at: point(op.spot), radius: if i == PALMER { 65.0 } else { 20.0 }, exterior: true });
+        }
+        // Cover the apron, boarding spot and the line of parked planes.
+        // No changes to unrelated pilots, police or the surrounding woods.
+        for at in super::hangar::ground_sites() {
+            areas.push(Area { site: Site::Airfield, at, radius: 18., exterior: true });
         }
         // Some homes have a separate furnished interior, including Vice
         // Seven's remote shell. Do not include transient ship rooms.
@@ -261,26 +303,129 @@ fn local(area: Area, player: [f32; 3], guard: [f32; 3]) -> bool {
         && guard_area(guard).is_some_and(|a| a.site == area.site)
 }
 
+// A guard's approach zone extends onto public streets. Despawning is
+// restricted to the deed itself. A separate room must match its live
+// interior even if it shares the same XY as another shop or apartment.
+type Interior = (&'static str, u32, [f32; 3], f32);
+
+fn grounds(area: Area, at: [f32; 3]) -> bool {
+    let Some(a) = locate(at).filter(|a| a.site == area.site) else { return false };
+    if !a.exterior || (at[2] - a.at[2]).abs() > 4.0 { return false; }
+    let radius = match a.site {
+        // A curbside lift pickup isn't a yard.
+        Site::Way(shopentry::SKY_LOFT | 0x5c9c_70e7 | 0x01c6_75fb) => return false,
+        Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => 2.2,
+        Site::Way(WATSON) => a.radius,
+        Site::Way(shopentry::EAST_GRACE | shopentry::BELVILLE) => 5.0,
+        Site::Way(_) | Site::Business(_) | Site::UnmappedPair => 4.0,
+        Site::Operation(_) | Site::Airfield => a.radius,
+        Site::Parking => return super::lot::on_lot(at),
+    };
+    dist(at, a.at) <= radius
+}
+
+fn on_property(area: Option<Area>, inside: Option<Interior>, at: [f32; 3], shell: u32) -> Option<&'static str> {
+    if !at.iter().all(|c| c.is_finite()) { return None; }
+    if shell != 0 {
+        let (label, expected, center, radius) = inside?;
+        return (shell == expected && dist(at, center) <= radius).then_some(label);
+    }
+    area.filter(|&a| grounds(a, at)).map(|a| a.site.label())
+}
+
+const DELETE_PED: Addr = Addr(0x4bc_9280);
+
+// The Watson compound can repopulate independently of ordinary ambient
+// pedestrians. These guards belong to the free-roam compound script. Never
+// claim them from another script or identify the script by a fixed thread ID.
+const COMPOUND: u32 = joaat(b"compoundlapolillanegrasafehouse");
+const SAFEHOUSE_GUARD: u64 = 0xaf5f_9c9e_b910_f948;
+static CHECK_COMPOUND_UNTIL: AtomicU64 = AtomicU64::new(0);
+static NEXT_COMPOUND: AtomicU64 = AtomicU64::new(0);
+
+fn compound_guard(script: u32, thread: u32, owner: u32, model: u64, group: u32) -> bool {
+    script == COMPOUND && thread != 0 && thread == owner && group == POLILLA
+        && (model == GUARDS[PALMER].0 || model == SAFEHOUSE_GUARD || POLILLA_MEMBERS.contains(&model))
+}
+
+/// # Safety
+/// Called in the current script's player callback. The deadline only limits
+/// work. Validate the current player, deed, site and every handle here again.
+pub(super) unsafe fn compound_tick(image: usize, handler: usize, now: u64) {
+    if now >= CHECK_COMPOUND_UNTIL.load(Ordering::Relaxed)
+        || now < NEXT_COMPOUND.load(Ordering::Relaxed)
+        || image + super::SCRIPT_HASH == 0 { return; }
+    unsafe {
+        let script = call(image + super::SCRIPT_HASH, &[])[0] as u32;
+        if script != COMPOUND || !crate::modsave::ready()
+            || [super::THREAD_ID, super::GET_ENTITY_COORDS, super::PED_POOL, super::ENTITY_HANDLE,
+                DOES_ENTITY_EXIST, GET_ENTITY_MODEL, IS_A_PLAYER, ENTITY_SCRIPT, IS_MISSION_ENTITY,
+                IS_PED_A_COP, DEAD_OR_DYING, CUTSCENE, GET_REL, DELETE_PED].iter().any(|&a| image + a == 0) {
+            return;
+        }
+        NEXT_COMPOUND.store(now + 100, Ordering::Relaxed);
+        let h = call(handler, &[]);
+        let me = [h[0], h[1]];
+        if me == [0; 2] || call(image + CUTSCENE, &[])[0] & 255 != 0
+            || crate::shophud::title_objective_shows(image)
+            || call(image + DEAD_OR_DYING, &[me[0], me[1], 1])[0] & 255 != 0 { return; }
+        let pos = super::unplace(&call(image + super::GET_ENTITY_COORDS, &[me[0], me[1], 1]));
+        let Some(area) = owner_area(image, me, pos).filter(|a| a.site == Site::Way(WATSON)) else { return };
+        let thread = call(image + super::THREAD_ID, &[])[0] as u32;
+        for (ped, model, at) in people_within(image, pos, area.search()) {
+            if ped == me || !local(area, pos, at) || call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 == 0
+                || call(image + GET_ENTITY_MODEL, &ped)[0] != model
+                || !compound_guard(script, thread, call(image + ENTITY_SCRIPT, &ped)[0] as u32,
+                    model, call(image + GET_REL, &ped)[0] as u32)
+                || call(image + IS_MISSION_ENTITY, &ped)[0] & 255 == 0
+                || call(image + IS_A_PLAYER, &ped)[0] & 255 != 0
+                || call(image + IS_PED_A_COP, &ped)[0] & 255 != 0
+                || call(image + DEAD_OR_DYING, &[ped[0], ped[1], 1])[0] & 255 != 0
+                || !super::unaccompanied_guest(image, me, ped, model) { continue; }
+            let mut h = ped;
+            call(image + DELETE_PED, &[h.as_mut_ptr() as u64]);
+            if call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 == 0 {
+                tracing::info!("property: watson cleared compound guard {model:#018x}");
+            }
+        }
+    }
+}
+
+const RELEASE_PED: Addr = Addr(0x3c1_2f70);
+// DELETE_PED requires the caller to own the ambient actor. Never take
+// a mission actor or steal a handle from another script. Return any
+// rejected candidate to the population manager before guard fallback.
+unsafe fn vacate(image: usize, me: Ped, ped: Ped, model: u64, label: &str) -> bool {
+    unsafe {
+        if [DELETE_PED, RELEASE_PED, super::SET_ENTITY_AS_MISSION_ENTITY].iter().any(|&a| image + a == 0)
+            || !super::ambient_guest(image, me, ped, model) { return false; }
+        call(image + super::SET_ENTITY_AS_MISSION_ENTITY, &[ped[0], ped[1], 1, 0]);
+        if call(image + IS_MISSION_ENTITY, &ped)[0] & 255 == 0 { return false; }
+        let mut h = ped;
+        call(image + DELETE_PED, &[h.as_mut_ptr() as u64]);
+        let gone = call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 == 0;
+        if gone {
+            tracing::info!("property: {label} cleared ambient NPC {model:#018x}");
+        } else if call(image + GET_ENTITY_MODEL, &ped)[0] == model {
+            let mut left = ped;
+            call(image + RELEASE_PED, &[left.as_mut_ptr() as u64]);
+        }
+        gone
+    }
+}
+
 // SAFETY: live player on the maker thread, as in shopentry::step. Do not
 // reuse the four-second door cache across a save or character switch.
 unsafe fn owner_area(image: usize, me: Ped, pos: [f32; 3]) -> Option<Area> {
     let area = approach_area(pos)?;
-    let owns = area.site.owns_with(|key| {
-        if image + INVENTORY_ID_FROM_PED == 0 || image + COUNT_WITH_ITEMID == 0 {
-            return false;
-        }
-        unsafe {
-            let inv = call(image + INVENTORY_ID_FROM_PED, &me)[0] as u32;
-            inv != 0 && call(image + COUNT_WITH_ITEMID, &[u64::from(inv), u64::from(key), 0])[0] as i64 > 0
-        }
-    });
-    owns.then_some(area)
+    unsafe { area.site.owns(image, me) }.then_some(area)
 }
 
 #[derive(Default)]
 pub(super) struct Dock {
     generation: u64,
     next_scan: u64,
+    next_watson_sample: u64,
     // Full handle and model. Never restore a group on a reused handle.
     changed: HashMap<(Ped, u64), Change>,
 }
@@ -289,14 +434,25 @@ struct Change {
     site: Site,
     group: u32,
     blocked_by_us: bool,
-    fighting: bool,
+    last_cancel: Option<u64>,
 }
 
 impl Change {
-    fn started_attack(&mut self, fighting: bool) -> bool {
-        let started = fighting && !self.fighting;
-        self.fighting = fighting;
-        started
+    fn cancel_attack(&mut self, fighting: bool, now: u64) -> bool {
+        if !fighting {
+            self.last_cancel = None;
+            return false;
+        }
+        // A task can survive the group change (Palmer census, 102358).
+        // Retry only if the Watson guard still targets this owner. Do
+        // not interrupt ordinary tasks on each room tick.
+        if let Some(last) = self.last_cancel {
+            if self.site != Site::Way(WATSON) || now.saturating_sub(last) < 1_500 {
+                return false;
+            }
+        }
+        self.last_cancel = Some(now);
+        true
     }
 
     fn applies(&self, site: Site, current: u32) -> bool {
@@ -311,7 +467,11 @@ impl Change {
 }
 
 // SAFETY: only on the maker thread, with a handle from the current world.
-unsafe fn ambient(image: usize, ped: Ped, model: u64) -> bool {
+pub(super) unsafe fn ambient(image: usize, ped: Ped, model: u64) -> bool {
+    if model == 0 || ped == [0; 2] || [DOES_ENTITY_EXIST, GET_ENTITY_MODEL, IS_A_PLAYER,
+        IS_MISSION_ENTITY, ENTITY_SCRIPT, IS_PED_A_COP, DEAD_OR_DYING].iter().any(|&a| image + a == 0) {
+        return false;
+    }
     unsafe {
         call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 != 0
             && call(image + GET_ENTITY_MODEL, &ped)[0] == model
@@ -329,6 +489,8 @@ impl Dock {
         if self.generation != generation || !ready {
             self.changed.clear();
             self.next_scan = 0;
+            self.next_watson_sample = 0;
+            CHECK_COMPOUND_UNTIL.store(0, Ordering::Relaxed);
             self.generation = generation;
         }
         ready
@@ -346,9 +508,6 @@ impl Dock {
         // SAFETY: read the live deed at this player's nearest site.
         let owned = unsafe { owner_area(image, me, pos) };
         self.next_scan = now + if owned.is_some() { 95 } else { 200 };
-        if owned.is_none() && self.changed.is_empty() {
-            return;
-        }
         // A missing classification call must not look like an ambient character.
         if [super::PED_POOL, super::ENTITY_HANDLE, DOES_ENTITY_EXIST, GET_ENTITY_MODEL,
             GET_REL, SET_REL, IS_A_PLAYER, IS_MISSION_ENTITY, ENTITY_SCRIPT, IS_PED_A_COP, DEAD_OR_DYING,
@@ -359,21 +518,75 @@ impl Dock {
         // SAFETY: maker thread. Recheck the full handle and model before
         // touching a guard and again before returning it to the title.
         unsafe {
-            let active = owned.filter(|_| call(image + CUTSCENE, &[])[0] & 255 == 0
+            let free = call(image + CUTSCENE, &[])[0] & 255 == 0
                 && !crate::shophud::title_objective_shows(image)
-                && call(image + DEAD_OR_DYING, &[me[0], me[1], 1])[0] & 255 == 0);
+                && call(image + DEAD_OR_DYING, &[me[0], me[1], 1])[0] & 255 == 0;
+            let active = owned.filter(|_| free);
+            let watch = active.is_some_and(|a| a.site == Site::Way(WATSON));
+            CHECK_COMPOUND_UNTIL.store(if watch { now + 400 } else { 0 }, Ordering::Relaxed);
+            let inside = if free { super::owned_interior(image, me, pos, now) } else { None };
             let mut previous = std::mem::take(&mut self.changed);
-            if let Some(area) = active {
-                let site = area.site;
-                let label = site.label();
-                for (ped, model, at) in people_within(image, pos, area.search()) {
-                    if ped == me || !guard_model(model) || !local(area, pos, at)
-                        || !ambient(image, ped, model) {
+            if active.is_some() || inside.is_some() {
+                let periodic = now >= self.next_watson_sample;
+                let sample = periodic && active.is_some_and(|a| a.site == Site::Way(WATSON));
+                let census = periodic && super::switch("LARP_STRETCH").is_some();
+                if periodic { self.next_watson_sample = now + 3_000; }
+                let reach = active.map_or(0., Area::search).max(inside.map_or(0., |(_, _, center, r)| dist(center, pos) + r));
+                for (ped, model, at) in people_within(image, pos, reach) {
+                    if ped == me || model == 0 { continue; }
+                    let guard = active.filter(|&a| local(a, pos, at));
+                    let near_room = inside.is_some_and(|(_, _, center, r)| dist(center, at) <= r);
+                    if (near_room || guard.is_some())
+                        && image + super::GET_INTERIOR_FROM_ENTITY != 0
+                        && call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 != 0
+                    {
+                        let shell = call(image + super::GET_INTERIOR_FROM_ENTITY, &ped)[0] as u32;
+                        let mut label = on_property(active, inside, at, shell);
+                        // Only site guards or an NPC actively attacking the owner
+                        // qualify on the outer grounds, never a passing civilian.
+                        if label.is_none() && shell == 0 && let Some(a) = guard {
+                            let fighting = call(image + IN_COMBAT, &[ped[0], ped[1], me[0], me[1]])[0] & 255 != 0;
+                            let group = call(image + GET_REL, &ped)[0] as u32;
+                            if (fighting && locate(at).is_some_and(|parcel| parcel.site == a.site))
+                                || (a.site.candidate(model) && a.site.accepts(model, group, fighting)) {
+                                label = Some(a.site.label());
+                            }
+                        }
+                        if census && near_room {
+                            let expected = inside.map_or(0, |r| r.1);
+                            let eligible = super::ambient_guest(image, me, ped, model);
+                            tracing::info!("property test: {model:#018x} at {at:.2?} shell {shell:#x} expected {expected:#x} eligible {eligible} site {label:?}");
+                        }
+                        if let Some(name) = label && vacate(image, me, ped, model, name) {
+                            previous.remove(&(ped, model));
+                            continue;
+                        }
+                    }
+                    let Some(area) = guard else { continue };
+                    let site = area.site;
+                    let label = site.label();
+                    let candidate = site.candidate(model);
+                    if !candidate && !sample { continue; }
+                    let eligible = candidate && ambient(image, ped, model);
+                    // Sample exclusions on the owned grounds so an actual
+                    // story encounter can be distinguished from a missed
+                    // ambient role. Never change a scripted character.
+                    if !eligible && (!sample || call(image + DOES_ENTITY_EXIST, &ped)[0] & 255 == 0
+                        || call(image + GET_ENTITY_MODEL, &ped)[0] != model) {
                         continue;
                     }
-                    let group = call(image + GET_REL, &ped)[0] as u32;
                     let key = (ped, model);
                     let fighting = call(image + IN_COMBAT, &[ped[0], ped[1], me[0], me[1]])[0] & 255 != 0;
+                    let group = call(image + GET_REL, &ped)[0] as u32;
+                    if !eligible || (!previous.contains_key(&key) && !site.accepts(model, group, fighting)) {
+                        if sample && fighting {
+                            let mission = call(image + IS_MISSION_ENTITY, &ped)[0] & 255;
+                            let script = call(image + ENTITY_SCRIPT, &ped)[0] as u32;
+                            let cop = call(image + IS_PED_A_COP, &ped)[0] & 255;
+                            tracing::info!("watson: excluded attacker {model:#018x} group {group:08x} mission {mission} script {script:08x} cop {cop} owner {pos:.2?} at {at:.2?}");
+                        }
+                        continue;
+                    }
                     let mut change = if let Some(mut old) = previous.remove(&key) {
                         if old.reset(site, group) {
                             call(image + SET_REL, &[ped[0], ped[1], u64::from(ALLY)]);
@@ -381,20 +594,23 @@ impl Dock {
                                 previous.insert(key, old);
                                 continue;
                             }
-                            old.fighting = false;
+                            if site != Site::Way(WATSON) {
+                                old.last_cancel = None;
+                            }
                             tracing::info!("{label}: local {model:#018x} restored owner recognition");
                         } else if !old.applies(site, group) {
                             previous.insert(key, old);
                             continue;
                         }
-                        if old.blocked_by_us && call(image + EVENTS_BLOCKED, &ped)[0] & 255 == 0 {
+                        if (old.blocked_by_us || (site == Site::Way(WATSON) && fighting))
+                            && call(image + EVENTS_BLOCKED, &ped)[0] & 255 == 0 {
                             call(image + BLOCK_EVENTS, &[ped[0], ped[1], 1]);
+                            if !old.blocked_by_us {
+                                old.blocked_by_us = call(image + EVENTS_BLOCKED, &ped)[0] & 255 != 0;
+                            }
                         }
                         old
                     } else {
-                        if !site.accepts(model, group, fighting) {
-                            continue;
-                        }
                         let blocked = call(image + EVENTS_BLOCKED, &ped)[0] & 255 != 0;
                         call(image + SET_REL, &[ped[0], ped[1], u64::from(ALLY)]);
                         if call(image + GET_REL, &ped)[0] as u32 != ALLY {
@@ -405,9 +621,9 @@ impl Dock {
                         }
                         let after = call(image + EVENTS_BLOCKED, &ped)[0] & 255 != 0;
                         tracing::info!("{label}: local {model:#018x} group {group:08x} now friendly to owner, events blocked {blocked} -> {after}, owner {pos:.2?} guard {at:.2?}");
-                        Change { site, group, blocked_by_us: !blocked && after, fighting: false }
+                        Change { site, group, blocked_by_us: !blocked && after, last_cancel: None }
                     };
-                    if change.started_attack(fighting) {
+                    if change.cancel_attack(fighting, now) {
                         call(image + super::CLEAR_PED_TASKS_NOW, &[ped[0], ped[1], 0, 0]);
                         tracing::info!("{label}: local {model:#018x} stopped fighting owner");
                     }
@@ -445,11 +661,51 @@ mod tests {
     }
 
     #[test]
+    fn only_the_owned_shell_clears_the_east_grace_resident() {
+        // The same model and relationship group also pass on the public road.
+        let room = Some(("East Grace House", 0x60901, [-1418.94, 2994.60, 14.75], 12.));
+        let front = locate([-1419.24, 2987.90, 14.35]);
+        let resident = [-1413.05, 2998.57, 14.81];
+        assert_eq!(on_property(front, room, resident, 0x60901), Some("East Grace House"));
+        assert_eq!(on_property(None, None, resident, 0x60901), None);
+        assert_eq!(on_property(front, room, resident, 0x18101), None);
+        assert_eq!(on_property(front, room, [-1413.05, 2961.6, 14.81], 0), None);
+        assert_eq!(on_property(front, room, [-1413.05, 2961.6, 14.81], 0x60901), None);
+        assert_eq!(on_property(front, room, [f32::NAN, 0., 0.], 0), None);
+    }
+
+    #[test]
+    fn restrict_exterior_cleanup_to_the_owned_footprint() {
+        let lodge = [-5352.94, 3467.22, 66.30];
+        let a = locate(lodge);
+        assert_eq!(on_property(a, None, lodge, 0), Some("Gellhorn Motor Lodge"));
+        assert_eq!(on_property(a, None, [-5360.31, 3480.52, 66.30], 0), None);
+        assert_eq!(on_property(a, None, [-5352.94, 3467.22, 71.0], 0), None);
+        assert_eq!(on_property(a, None, [-5350.0, 3467.22, 66.30], 0), None);
+        let curb = [-1068.10, -1015.84, 2.70];
+        assert_eq!(on_property(locate(curb), None, curb, 0), None);
+    }
+
+    #[test]
+    fn hangar_guards_stay_on_airfield_grounds() {
+        let [x,y,z] = super::super::hangar::PICKUP;
+        assert_eq!(site([x,y,z]), Some(Site::Airfield));
+        assert_eq!(site(super::super::hangar::PAD), Some(Site::Airfield));
+        assert_eq!(guard_area([x,y,z+25.]).map(|a| a.site), None);
+        assert_eq!(guard_area([x,y-80.,z]).map(|a| a.site), None);
+    }
+
+    #[test]
     fn covers_the_sale_catalogue_with_separate_deeds() {
         for w in &shopentry::WAYS {
             let owner = if business::is_business(w.key) { Site::Business(w.key) } else { Site::Way(w.key) };
             assert_eq!(site(point(w.door())), Some(owner), "{}", w.name);
-            if !matches!(owner, Site::Business(_) | Site::Way(shopentry::BELVILLE)) {
+            if shopentry::is_deed(w.key) {
+                // A native inventory item alone must not authorize access
+                // to a home purchased and persisted by PandaMart.
+                assert_eq!(owner.owns_with(|_| true), shopentry::owned(w.key));
+                assert_eq!(owner.owns_with(|_| false), shopentry::owned(w.key));
+            } else if !matches!(owner, Site::Business(_)) {
                 assert!(owner.owns_with(|key| key == w.key));
                 assert!(!owner.owns_with(|key| key != w.key));
             }
@@ -483,7 +739,7 @@ mod tests {
         assert_eq!(site([-5428.0, -3132.0, 4.0]), None);
         assert_eq!(site([-5355.67, -3131.72, 100.0]), None);
         assert_eq!(site([f32::NAN; 3]), None);
-        assert_ne!(site([-5374.71, 3483.87, 66.17]), site([-5369.45, 3474.41, 66.18]));
+        assert_ne!(site([-5365.56, 3490.00, 66.30]), site([-5360.31, 3480.52, 66.30]));
     }
 
     #[test]
@@ -524,6 +780,21 @@ mod tests {
     }
 
     #[test]
+    fn watson_gate_covers_both_sides_of_the_entry_prompt_only() {
+        let [x, y, z] = point(shopentry::WATSON_GATE);
+        let yard = [-4591.60, -2925.75, 2.4];
+        let outer_edge = [x + 3.5, y - 1.7, z];
+        assert!((outer_edge[0] - WATSON_DRIVE[0]).hypot(outer_edge[1] - WATSON_DRIVE[1]) > 17.);
+        let gate = approach_area(outer_edge).unwrap();
+        assert_eq!(gate.site, Site::Way(WATSON));
+        assert!(local(gate, outer_edge, yard));
+        assert!(local(approach_area(yard).unwrap(), yard, outer_edge));
+        assert!(guard_area([x + 5., y, z]).is_none());
+        assert!(guard_area([x, y, z + 8.]).is_none());
+        assert!(!gate.site.owns_with(|_| false));
+    }
+
+    #[test]
     fn gates_keep_their_deeds_and_interiors_do_not_gain_an_approach() {
         for &a in areas() {
             if let Some((guard, owner)) = a.perimeter() {
@@ -534,8 +805,8 @@ mod tests {
                 assert!(!a.exterior);
             }
         }
-        let room = [-5374.71, 3483.87, 66.17];
-        let suite = [-5369.45, 3474.41, 66.18];
+        let room = [-5365.56, 3490.00, 66.30];
+        let suite = [-5360.31, 3480.52, 66.30];
         assert!(!local(approach_area(room).unwrap(), room, suite));
         assert!(!local(approach_area(suite).unwrap(), suite, room));
         assert!(approach_area([-28.6, -939.3, 65.]).is_none());
@@ -589,13 +860,58 @@ mod tests {
     }
 
     #[test]
-    fn only_cancel_once_per_attack_and_forget_old_world_handles() {
-        let mut change = Change { site: Site::Way(WATSON), group: GUARDS[PALMER].1, blocked_by_us: true, fighting: false };
-        assert!(!change.started_attack(false));
-        assert!(change.started_attack(true));
-        assert!(!change.started_attack(true));
-        assert!(!change.started_attack(false));
-        assert!(change.started_attack(true));
+    fn watson_compound_must_own_its_own_guards() {
+        assert_eq!(COMPOUND, 0x70e9_7b95);
+        assert_eq!(SAFEHOUSE_GUARD, crate::shoprooms::mm3("cmp_safeh_m_00"));
+        for model in [SAFEHOUSE_GUARD, GUARDS[PALMER].0, POLILLA_MEMBERS[0]] {
+            for t in [0x22, 0x23, 0x28] {
+                assert!(compound_guard(COMPOUND, t, t, model, POLILLA));
+                assert!(!compound_guard(COMPOUND, t, t + 1, model, POLILLA));
+                assert!(!compound_guard(COMPOUND, t, t, model, ALLY));
+                assert!(!compound_guard(0, t, t, model, POLILLA));
+            }
+            assert!(!compound_guard(COMPOUND, 0, 0, model, POLILLA));
+        }
+        assert!(!compound_guard(COMPOUND, 1, 1, SECURITY[0], POLILLA));
+    }
+
+    #[test]
+    fn only_watson_owner_attacks_qualify_additional_polilla_models() {
+        assert_eq!(POLILLA, 0x6548_cab1);
+        let watson = Site::Way(WATSON);
+        let names = ["g_m_m_polillanegra_00", "g_m_m_polillanegra_01",
+            "g_m_m_polillanegra_02", "g_f_m_polillanegra_00"];
+        for (model, name) in POLILLA_MEMBERS.into_iter().zip(names) {
+            assert_eq!(model, crate::shoprooms::mm3(name));
+            for area in areas() {
+                let site = area.site;
+                assert_eq!(site.candidate(model), site == watson);
+                assert_eq!(site.accepts(model, POLILLA, true), site == watson);
+                assert!(!site.accepts(model, POLILLA, false));
+                for other in [0, GUARD_GROUP, ALLY, GUARDS[0].1] {
+                    assert!(!site.accepts(model, other, true));
+                }
+            }
+        }
+        for unrelated in [0, crate::shoprooms::mm3("g_m_m_polillanegra_ldr_00")] {
+            assert!(!watson.candidate(unrelated));
+            assert!(!watson.accepts(unrelated, POLILLA, true));
+        }
+    }
+
+    #[test]
+    fn retry_persistent_attacks_only_at_watson_and_forget_old_world_handles() {
+        let mut change = Change { site: Site::Operation(PALMER), group: POLILLA, blocked_by_us: true, last_cancel: None };
+        assert!(!change.cancel_attack(false, 0));
+        assert!(change.cancel_attack(true, 100));
+        assert!(!change.cancel_attack(true, 3_000));
+        assert!(!change.cancel_attack(false, 3_100));
+        change.site = Site::Way(WATSON);
+        assert!(change.cancel_attack(true, 3_200));
+        assert!(!change.cancel_attack(true, 4_699));
+        assert!(change.cancel_attack(true, 4_700));
+        assert!(!change.cancel_attack(false, 4_800));
+        assert!(change.cancel_attack(true, 4_900));
         assert!(change.applies(Site::Way(WATSON), ALLY));
         assert!(!change.applies(Site::Operation(PALMER), ALLY));
         assert!(!change.applies(Site::Way(WATSON), change.group));
@@ -604,11 +920,13 @@ mod tests {
         assert!(!change.reset(Site::Way(WATSON), 0));
         assert!(!change.reset(Site::Operation(PALMER), change.group));
         let mut dock = Dock::default();
+        dock.next_watson_sample = 5_000;
         dock.changed.insert(([1, 2], GUARDS[PALMER].0), change);
         assert!(dock.current(0, true));
         assert_eq!(dock.changed.len(), 1);
         assert!(dock.current(1, true));
         assert!(dock.changed.is_empty());
+        assert_eq!(dock.next_watson_sample, 0);
         assert!(!dock.current(1, false));
     }
 }

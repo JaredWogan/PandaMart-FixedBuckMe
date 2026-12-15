@@ -108,7 +108,7 @@ const NO_LONGER_NEEDED: Addr = Addr(0x3c1_2f70);
 /// SET_ENTITY_AS_MISSION_ENTITY (entity 2, two flags): the calling script
 /// takes the entity (another maker thread's guard can then be deleted).
 const MISSION_ENTITY: Addr = Addr(0x3c1_2f00);
-const IS_MODEL_A_PED: Addr = Addr(0x446_04e0);
+pub(super) const IS_MODEL_A_PED: Addr = Addr(0x446_04e0);
 /// IS_PED_DEAD_OR_DYING (ped 2, flag).
 const DEAD_OR_DYING: Addr = Addr(0x4bd_0030);
 const GET_HEALTH: Addr = Addr(0x3c0_9f50);
@@ -204,7 +204,7 @@ const STAND_STILL: Addr = Addr(0x44c_84e0);
 /// hold on Clear the road's officers, run 855) instead of a bare stand.
 /// LARP_GUARDS_WAIT_POSE=<scenario name> (a test) tries another.
 const SCENARIO_IN_PLACE: Addr = Addr(0x44c_85f0);
-const WAIT_POSE: u32 = 0x7973_21eb;
+pub(super) const WAIT_POSE: u32 = 0x7973_21eb;
 /// CLEAR_PED_TASKS (entity 2, flag, any).
 const CLEAR_TASKS: Addr = Addr(0x44b_d630);
 /// TASK_WANDER_STANDARD (ped 2, f32, int).
@@ -667,6 +667,12 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    super::staff::protected_by(&STATE, |state| {
+        state.as_ref().is_some_and(|s| s.bodies.iter().any(|b| b.ped == ped))
+    })
+}
 
 /// LARP_GUARDS_LOADOUTS: a test's own loadouts by tier (empty: the tier's).
 static LOADOUTS: Mutex<[Vec<u32>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
@@ -1383,6 +1389,18 @@ unsafe fn arm(image: usize, ped: [u64; 2], t: usize, n: usize) -> u32 {
         let w = call(image + BEST_WEAPON, &[ped[0], ped[1], 0, 1])[0] as u32;
         tracing::info!("guards: the {} given loadout {lo:08x}: best weapon {w:08x}", TIERS[t].one);
         w
+    }
+}
+
+/// Give a stationary employee the existing Security detail role without
+/// enrolling them in the player's following group or payroll.
+///
+/// # Safety
+/// On the maker thread, for a newly created member of our staff.
+pub(super) unsafe fn posted_security(image: usize, ped: [u64; 2]) {
+    unsafe {
+        call(image + SET_REL, &[ped[0], ped[1], u64::from(REL_PLAYER_ALLY)]);
+        arm(image, ped, 1, 0);
     }
 }
 

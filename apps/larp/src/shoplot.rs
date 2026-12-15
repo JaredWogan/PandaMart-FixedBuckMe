@@ -914,7 +914,7 @@ unsafe fn money_step(image: usize, me: [u64; 2], s: &mut State) {
 ///
 /// # Safety
 /// As `call`.
-unsafe fn tie(image: usize, v: [u64; 2]) -> (u32, [u32; 4]) {
+pub(crate) unsafe fn tie(image: usize, v: [u64; 2]) -> (u32, [u32; 4]) {
     // SAFETY: by contract.
     unsafe { copy::tie_of(image, v) }
 }
@@ -1306,7 +1306,7 @@ unsafe fn park_start(image: usize, me: [u64; 2], inventory: u32, s: &mut State, 
             return;
         }
         let model = call(image + ENTITY_MODEL, &[v[0], v[1]])[0];
-        if KIND_QUESTIONS.iter().any(|q| call(image + *q, &[model])[0] & 0xff != 0) {
+        if crate::shopphone::aircraft_model(model) || KIND_QUESTIONS.iter().any(|q| call(image + *q, &[model])[0] & 0xff != 0) {
             s.say("Boats and aircraft cannot be parked here.".into());
             return;
         }
@@ -1484,6 +1484,12 @@ unsafe fn park_step(image: usize, me: [u64; 2], s: &mut State, now: u64) {
 /// # Safety
 /// As `call`.
 unsafe fn take_start(image: usize, inventory: u32, s: &mut State, car: Car, now: u64) {
+    if car.own.as_ref().is_some_and(|o| crate::shopphone::aircraft_spec(o.item) || crate::shopphone::aircraft_model(car.rec.model)) {
+        s.cars.push(car);
+        publish(s);
+        s.say(crate::shopphone::AIRCRAFT_UNAVAILABLE.into());
+        return;
+    }
     if s.marked == Some(car.bay) {
         s.marked = None;
         publish(s);

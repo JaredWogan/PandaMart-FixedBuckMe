@@ -590,6 +590,10 @@ struct World {
 
 static WORLD: Mutex<World> = Mutex::new(World { generation: 0, his: None, settle: None, held: None, decor: Vec::new(), seen: Vec::new(), crew: Vec::new(), next_scan: 0, notice: None });
 
+pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    super::staff::protected_by(&WORLD, |w| w.crew.iter().any(|m| m.entity == ped))
+}
+
 impl World {
     fn for_save(&mut self, generation: u64) {
         if self.generation != generation {

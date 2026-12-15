@@ -125,6 +125,7 @@ fn owners_lines() -> Vec<String> {
     lines.extend(crate::business::upgrades::save_lines());
     lines.extend(crate::shoprooms::fitness::save_lines());
     lines.extend(crate::shoprooms::lot::save_lines());
+    lines.extend(crate::shoprooms::hangar::save_lines());
     lines
 }
 
@@ -295,6 +296,7 @@ struct Slot {
     buckme: Option<crate::shopmoney::buckme::Snapshot>,
     lines: Vec<String>,
     lot: Option<String>,
+    hangar: crate::shoprooms::hangar::Hangar,
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
@@ -345,6 +347,8 @@ fn read_slot(seen: &SaveSeen, cash: Option<i64>, imported: bool) -> Result<Optio
         _ => (cash, None),
     };
     let (lines, why) = choose(&p, effective);
+    let hangar = crate::shoprooms::hangar::Hangar::parse(&lines)
+        .map_err(|why| format!("{}: {why}", path.display()))?;
     let lot = if tagged(&lines, "l").any(|w| w.first() == Some(&"lot")) {
         let data = read_optional(&lot_path)?.ok_or_else(|| format!("{} is missing its parking lot file", path.display()))?;
         let mut header = data.lines();
@@ -359,7 +363,7 @@ fn read_slot(seen: &SaveSeen, cash: Option<i64>, imported: bool) -> Result<Optio
         None
     };
     tracing::info!("mod state: state of {} (read v{}) from {} (version {}): {why}; {} lines: {}", seen.name, seen.version, path.display(), p.version, lines.len(), lines.join("; "));
-    Ok(Some(Slot { lines, lot, buckme }))
+    Ok(Some(Slot { lines, lot, buckme, hangar }))
 }
 
 fn read_state(seen: &SaveSeen, cash: Option<i64>, built_in: Option<&Path>) -> Result<Slot, String> {
@@ -404,7 +408,7 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     READY.store(false, Ordering::Release);
     let loaded = load_slot(seen.as_ref(), cash);
     let mut valid = loaded.is_ok();
-    let Slot { lines, lot, buckme } = loaded.unwrap_or_else(|why| {
+    let Slot { lines, lot, buckme, hangar } = loaded.unwrap_or_else(|why| {
         tracing::warn!("mod state: {why}; writes blocked until another slot is loaded");
         Slot::default()
     });
@@ -438,6 +442,7 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     crate::business::upgrades::restore(&lines);
     crate::shoprooms::fitness::restore(&lines);
     crate::shoprooms::lot::restore(&lines, destination, lot.as_deref());
+    crate::shoprooms::hangar::restore(hangar);
     // (A load ends the police's look-away: it is not saved.)
     crate::shoprooms::bribes::reset();
     crate::shophome::reset_lie();
@@ -445,10 +450,10 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     // lines taken: the same but for comments and line order).
     // (Every owner's tag: b businesses, e the empire, s the stash, h home deeds, f fixtures,
     // g bodyguards, u upgrades, y a yacht's crew, c the cruise ship, t the
-    // days a Work out raised stamina, l the parking lot.)
+    // days a Work out raised stamina, l the parking lot, a the airfield and hangar.)
     // ("s amount 0", written by builds before 4756bef, is what no stash line
     // restores: left out on both sides.)
-    let read: Vec<String> = lines.iter().filter(|l| ["b ", "e ", "s ", "h ", "f ", "g ", "u ", "y ", "c ", "t ", "l "].iter().any(|t| l.starts_with(t))).map(|l| strip(l)).filter(|l| l != "s amount 0").collect();
+    let read: Vec<String> = lines.iter().filter(|l| ["b ", "e ", "s ", "h ", "f ", "g ", "u ", "y ", "c ", "t ", "l ", "a "].iter().any(|t| l.starts_with(t))).map(|l| strip(l)).filter(|l| l != "s amount 0").collect();
     let held: Vec<String> = owners_lines().iter().map(|l| strip(l)).collect();
     let same = read.iter().all(|l| held.contains(l)) && held.iter().all(|l| read.contains(l));
     tracing::info!("mod state: applied; the owners hold {} lines, {} the lines taken: {}", held.len(), if same { "the same as" } else { "NOT the same as" }, held.join("; "));
@@ -538,27 +543,45 @@ pub(crate) unsafe fn tick(image: usize, handler: usize, now: u64) {
         }
     }
     s.ped = me;
+    let stable = s.noticed.is_none();
     drop(s);
     // A sample of (cash, state) when they agree: no request out.
     let ended = crate::shopmoney::ended();
     if READY.load(Ordering::Acquire) && (now >= SAMPLE_NEXT.load(Ordering::Relaxed) || ended != SAMPLE_ENDED.load(Ordering::Relaxed)) && crate::shopmoney::idle() {
+        // A native save may have captured the cash just before a deposit.
+        // Keep both observations until its callback can choose by cash.
+        // Never wait on the saving thread from a game native.
+        let Ok(_write) = WRITE.try_lock() else { return };
         SAMPLE_NEXT.store(now + 1000, Ordering::Relaxed);
         SAMPLE_ENDED.store(ended, Ordering::Relaxed);
-        // SAFETY: by contract.
-        let all = unsafe { crate::shopmoney::stacks(image, inventory) };
-        let cash = crate::shopmoney::total(&all);
-        let mut lines = owners_lines();
-        // SAFETY: the same inventory and idle sample, on the script thread.
-        lines.extend(unsafe { crate::shopmoney::buckme::sample(image, inventory, &all) });
-        let mut points = POINTS.lock().unwrap_or_else(|e| e.into_inner());
-        if points.last().is_none_or(|p| p.cash != cash || p.lines != lines) {
-            points.push(Point { at: Instant::now(), cash, lines });
-            points.retain(|p| p.at.elapsed().as_millis() <= KEEP_MS * 2);
-            let n = points.len();
-            if n > KEEP * 2 {
-                points.drain(..n - KEEP * 2);
+        // SAFETY: the same idle inventory and script thread throughout.
+        unsafe {
+            let all = crate::shopmoney::stacks(image, inventory);
+            sample(image, inventory, &all);
+            if stable && let Some(after) = crate::business::deposit_due(image, inventory, &all, now) {
+                sample(image, inventory, &after);
             }
         }
+    }
+}
+
+/// # Safety
+/// On the script thread, with the save guard and an idle cash sample.
+unsafe fn sample(image: usize, inventory: u32, all: &[crate::shop::Item]) {
+    let cash = crate::shopmoney::total(all);
+    let mut lines = owners_lines();
+    // SAFETY: by contract.
+    lines.extend(unsafe { crate::shopmoney::buckme::sample(image, inventory, all) });
+    let mut points = POINTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = points.last_mut().filter(|p| p.cash == cash && p.lines == lines) {
+        p.at = Instant::now();
+        return;
+    }
+    points.push(Point { at: Instant::now(), cash, lines });
+    points.retain(|p| p.at.elapsed().as_millis() <= KEEP_MS * 2);
+    let n = points.len();
+    if n > KEEP * 2 {
+        points.drain(..n - KEEP * 2);
     }
 }
 
@@ -590,6 +613,26 @@ mod tests {
         std::fs::create_dir_all(&built_in.mod_dir).unwrap();
         test(&dll, &built_in);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hangar_follows_the_selected_cash_snapshot_and_slot() {
+        use crate::shoprooms::hangar::Hangar;
+        with_slots(|dll, _| {
+            let now = vec!["a fac10001 1 cb7d618d".to_string()];
+            let before = vec!["a fac10001 0".to_string()];
+            let text = compose(dll, "-", &now, Some(100), &[(200, 1000, before.clone()), (300, 2000, vec![])]);
+            std::fs::write(file_of(dll), text).unwrap();
+            let load = |cash| read_state(dll, Some(cash), None).unwrap().hangar;
+            assert_eq!(load(100), Hangar::parse(&now).unwrap());
+            assert_eq!(load(200), Hangar::parse(&before).unwrap());
+            assert_eq!(load(300), Hangar::default());
+            let other = SaveSeen { name: "SARC0000".into(), ..dll.clone() };
+            assert_eq!(read_state(&other, Some(100), None).unwrap().hangar, Hangar::default());
+            let broken = compose(dll, "-", &["a fac10001 2 cb7d618d".into()], Some(100), &[]);
+            std::fs::write(file_of(dll), broken).unwrap();
+            assert!(read_state(dll, Some(100), None).is_err());
+        });
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # The rooms the mod makes from the title's own props (shoprooms.rs `parse`; LARP_ROOMS_FILE=<file> replaces this
 # table at run time, LARP_ROOMS=0 turns rooms off). One item per line:
 #   room <Name_with_underscores> <x> <y> <z> <radius m> [private] [home <property key hex> enter <x> <y> <z> <heading>]
-#   prop <model name | 0x64-bit key> <x> <y> <z> <heading deg, 0 north, counter-clockwise> [nosnap]
+#   prop <model name | 0x64-bit key> <x> <y> <z> <heading deg, 0 north, counter-clockwise> [nosnap] [group <name> | unless <name>]
 #   hide <model name | 0x64-bit key> [radius m] [map]
 #   setoff <entity set hash hex>   /   seton <entity set hash hex>
 # A prop, hide or set line belongs to the room above it. Without `nosnap` a prop is dropped onto the floor under it;
@@ -301,11 +301,11 @@ prop veg_pot_snakeplant_int_02         1361.35 1382.30 11.41 0
 prop veg_tree_palm_date_sml_03         1364.00 1382.45 11.41 0
 # on the flat's shelf unit (north wall, its top at about z 12.11). Unchanged.
 prop prop_am_vase_01a                  1359.45 1386.10 12.11 0 nosnap
-# dining corner (in the kitchen, in front of its counters). Unchanged.
-prop prop_am_table_dining_01a          1358.40 1384.00 11.41 0
-prop prop_am_chair_wood_01a            1358.40 1383.20 11.31 0 nosnap
-prop prop_am_chair_wood_01a            1358.40 1384.80 11.31 180 nosnap
-prop prop_am_con_bowl_fruit_01a        1358.40 1384.00 12.09 15 nosnap
+# The dining corner converts to a bench station. The table, chairs and fruit return together when the bench is off.
+prop prop_am_table_dining_01a          1358.40 1384.00 11.41 0 unless workout:bench
+prop prop_am_chair_wood_01a            1358.40 1383.20 11.31 0 nosnap unless workout:bench
+prop prop_am_chair_wood_01a            1358.40 1384.80 11.31 180 nosnap unless workout:bench
+prop prop_am_con_bowl_fruit_01a        1358.40 1384.00 12.09 15 nosnap unless workout:bench
 # bedroom (x 1359.37..1364.38, y 1376.64..1381.54 by run 194's rays). The bed, both bedside units, the lamp, the
 # alarm clock, the striped rug, the flower pot, the floor lamp and the tall plant keep their places; the bed is
 # turned the right way round (revision 2). The bed foot (y 1378.91) leaves 1.0 m of floor to the stash floor.
@@ -330,11 +330,14 @@ prop mint_painting_low_02b             1361.90 1381.50 13.02 0 nosnap  # faces l
 # FIXTURE_GROUPS: bed, fridge, shower, workout:kettlebell, workout:bench, workout:treadmill, snacks). They are made
 # only while the home has the group (beds always). Spots for kettlebells and fridges are the built-in table's
 # (base-larp-int 864305c, de3411d: five kettlebells moved onto free floor after run 290).
-# The kettlebells and the treadmill share the window zone (x 1363.40-1364.38, y 1377.90-1380.15): the app sells
-# workout:kettlebell or workout:treadmill, never both at once (R9: each alone looks right).
-prop prop_am_weight_bell_01b           1364.05 1378.45 11.41 30 group workout:kettlebell
-prop prop_am_weight_bell_01d           1364.05 1378.95 11.41 15 group workout:kettlebell2
+# R9 measured the east window treadmill. Put both weights beside it, beyond the foot
+# of the bed (y 1378.91) and west of the belt (x 1363.46), clear of the north-wall stash.
+prop prop_am_weight_bell_01b           1362.56 1379.46 11.41 30 group workout:kettlebell
+prop prop_am_weight_bell_01d           1363.12 1379.46 11.41 15 group workout:kettlebell2
 prop prop_am_gym_treadmill_01a         1363.90 1378.97 11.41 0 group workout:treadmill
+# Run 194, condo_map_living. Bar ends at x 1357.43 and 1359.63 between the cook and the armchair.
+prop prop_am_weight_bench_01a            1358.50 1384.05 11.44 0 group workout:bench
+prop prop_am_barbell_benchpress_castiron_01a 1358.53 1384.62 12.30 0 nosnap group workout:bench
 # TV on its stand in the living room's TV zone (group tv; the frames of look162 showed it): the Entertainment pack.
 prop prop_am_tv_stand_01a              1362.35 1382.30 11.41 0 group tv
 prop prop_am_tv_04a                    1362.35 1382.30 11.86 0 nosnap group tv
@@ -397,6 +400,10 @@ prop prop_am_light_globe_lamp_01b      -8.90 -928.65 184.03 0 nosnap  # the shel
 prop veg_pot_floral_lrg_02             -8.20 -928.55 183.43 0 group decor  # beyond the bedside; 1.2 m from the column
 # Fixture groups (shoprooms.rs FIXTURE_GROUPS): made only while the home has them; beds always.
 prop prop_am_gym_vending_machine_01a   -11.00 -959.00 183.38 180 group snacks  # the game's WORK BAR menu
+# Run 170 recorded the shell's power rack but no bench press. The north-west corner of
+# pent_map_gymwest (run 194) clears the cash at -11,-965.8 and the butler at -9.65,-963.02.
+prop prop_am_weight_bench_01a           -13.30 -963.72 183.38 0 group workout:bench
+prop prop_am_barbell_benchpress_castiron_01a -13.27 -963.15 184.24 0 nosnap group workout:bench
 
 # ===== 3bbf01dd-leonida-keys-trailer.txt =====
 # Leonida Keys Trailer (home 3bbf01dd), design revision 3 (interior designer, 2026-12-12; hides pruned; the built-in bed, R10). Loadable as written with
@@ -686,6 +693,7 @@ prop prop_am_wardrobe_01a              -2354.94 -5564.30 3.43 90 nosnap group wa
 # Fixture groups (shoprooms.rs FIXTURE_GROUPS): made only while the home has them; beds always.
 prop prop_am_fridge_01a                -2347.95 -5567.70 3.54 90 group fridge  # the mod's Eat line (run 172)
 prop prop_am_weight_bell_01b           -2350.55 -5567.55 3.54 0 group workout:kettlebell  # revision 5: out of the path (run 533 klh_path)
+prop prop_am_gym_treadmill_01a         -2351.70 -5569.12 3.54 90 group workout:treadmill
 
 # ===== 242f09fb-bayside-apartment.txt =====
 # Bayside Apartment (home 242f09fb), design revision 2 (interior designer, 2026-12-12). Loadable as written with
@@ -793,6 +801,7 @@ prop veg_pot_crownofthorns_sml_01      -475.35 1230.52 7.84 0 nosnap group decor
 # y 1236.46) and its floor map shows x -475.39..-474.1, y 1236.6..1238.4 free (the bed from x -474.0). Both stand
 # 0.24 m off the west wall, 5.0 m from the arrival point.
 prop prop_am_weight_bell_01b           -468.90 1239.30 7.19 0 group workout:kettlebell  # revision 6: the lounge's south edge, the 35 lb one (01b) on the hall side (run 555: 01e was 62 lb and locked)
+prop prop_am_gym_treadmill_01a         -468.78 1240.82 7.19 270 group workout:treadmill
 prop prop_am_weight_bell_01d           -467.95 1239.30 7.19 20 group workout:kettlebell2
 # hall runner (group decor, free and on): the condo hall's zigzag runner down the middle of the entrance hall (walls
 # from the arrival point at x -475.2 and -473.1); the kettlebells have left the hall
@@ -874,6 +883,7 @@ hide prop_am_guncase_04a 9
 # Fixture groups (shoprooms.rs FIXTURE_GROUPS): made only while the home has them; beds always.
 prop prop_am_fridge_01a                -4575.35 -2927.20 5.33 90 group fridge  # the mod's Eat line (runs 194, 206)
 prop prop_am_weight_bell_01b           -4584.50 -2927.10 5.33 0 group workout:kettlebell  # not yet seen in a frame
+prop prop_am_gym_treadmill_01a         -4587.13 -2933.24 1.56 195 group workout:treadmill
 
 # ===== cb308c9e-key-lento-beach-house.txt =====
 # Key Lento Beach House (home cb308c9e), design revision 2 (interior designer, 2026-12-12). Loadable as written with
@@ -925,6 +935,24 @@ hide prop_am_homeless_bed_01a 9
 # the kettlebell by the east wall (moved by the engineer in run 512 to the free floor run 297's map showed; the Kit
 # spot -2323.30 -5522.60 had something 0.35-0.8 m high on it)
 prop prop_am_weight_bell_01b           -2318.40 -5524.30 5.74 0 group workout:kettlebell
+prop prop_am_weight_bell_01d           -2317.83 -5524.58 5.74 20 group workout:kettlebell2
+# Run 170 beachhouse objects and run 194 wall at x -2317.02. The treadmill follows
+# the east wall south of the display cabinet. The bench swaps out only the dining
+# set, including its tabletop items. Keep the door at x -2321.67 and the hall open.
+hide mint_rug_roll_02a 6 map group workout:treadmill
+prop prop_am_gym_treadmill_01a         -2317.63 -5523.07 5.74 0 group workout:treadmill
+hide prop_am_table_dining_04b 5 group workout:bench
+hide prop_am_chair_modern_24a 5 group workout:bench
+hide prop_am_caddy_condiment_03a 5 group workout:bench
+hide prop_am_candle_06a 5 group workout:bench
+hide prop_am_cup_mug_01a 5 group workout:bench
+hide prop_am_cutlery_chopstick_01a 5 group workout:bench
+hide prop_am_magazine_gossip_01a 5 group workout:bench
+hide prop_am_shopping_bag_04a 5 group workout:bench
+hide veg_pot_succulent_int_05 5 group workout:bench
+hide gmt_acc_aviator_sunglasses_01 5 map group workout:bench
+prop prop_am_weight_bench_01a          -2319.46 -5522.51 5.74 180 group workout:bench
+prop prop_am_barbell_benchpress_castiron_01a -2319.49 -5523.08 6.60 180 nosnap group workout:bench
 # lounge rug (group decor, free and on), north of the arrival point (run 297's map: y -5524.4..-5523.8 free across).
 # Run 517: it flickered with the carpet (z-fighting), so it is lifted 2 cm and kept off the drop to the floor.
 prop mint_rug_01a                      -2321.70 -5524.20 5.66 90 nosnap group decor
@@ -1137,6 +1165,62 @@ crew housekeeper   s_f_x_aa_mansionstaffhousekeeper_00 403.64  -316.00  40.43 25
 # and wardrobe on the clear floor in the attached garage, away from its door.
 room RASPUTIN's_vacation_home -1443.49 2993.86 14.90 13 home 504d4801
 prop prop_am_weight_bell_01b           -1435.40 2990.35 14.34 0 group workout:kettlebell
+prop prop_am_gym_treadmill_01a         -1435.28 2992.29 14.34 270 group workout:treadmill
 prop prop_am_weight_bell_01d           -1434.85 2990.35 14.34 20 group workout:kettlebell2
 prop prop_am_wardrobe_01a              -1438.02 2989.72 14.24 90 nosnap group wardrobe
 prop veg_pot_snakeplant_int_02         -1445.63 2991.56 14.34 0 group decor
+
+# Grace Ave east, tw5_02_hse_1_gfa_bespoke. Keep the original bed,
+# living room and kitchen. The wardrobe replaces boxes in the store room.
+room East_Grace_House -1418.94 2994.60 14.75 12 home 504d4802
+hide prop_am_ld_vape_bulkbox_cellerica_01a 10
+hide prop_am_ld_vapebox_cellerica_01a 10
+hide prop_am_box_cardboard_16a 5 group wardrobe
+hide prop_am_clutter_commercial_02d 5 group wardrobe
+hide prop_am_cs_crib_box_01b 5 group wardrobe
+prop prop_am_wardrobe_01a              -1420.84 2996.80 13.84 270 nosnap group wardrobe
+prop prop_am_weight_bell_01b           -1416.38 2993.09 13.94 0 group workout:kettlebell
+prop prop_am_gym_treadmill_01a         -1417.89 2993.12 13.94 180 group workout:treadmill
+prop prop_am_weight_bell_01d           -1415.83 2993.09 13.94 20 group workout:kettlebell2
+prop veg_pot_snakeplant_int_02         -1417.53 2989.91 13.94 0 group decor
+
+# Port Gellhorn, the south end of the row. Same shell as 16aaabe0,
+# offset 12.62 east and 22.78 south. Leave the kitchenette and bathroom.
+room Gellhorn_Motor_Lodge -5357.33 3463.96 66.40 8 home 504d4803
+hide prefab_am_rubbish_mattress_queen_02 6
+hide prop_am_rubbish_motel_chest_debris_03 6
+hide prop_am_rubbish_motel_table_03 6
+hide prop_am_rub_litter_09g 6
+hide prop_am_rub_litter_10a 6
+hide prop_am_rub_litter_25a 6
+hide prop_am_rub_litter_32a 6
+prop mint_rug_19a                      -5357.48 3463.62 65.90 0 group decor
+prop prop_am_weight_bell_01b           -5358.83 3463.34 65.90 30 group workout:kettlebell
+prop prop_am_weight_bell_01d           -5359.18 3463.34 65.90 10 group workout:kettlebell2
+
+# Vice Seven, 0x53f01. Replace the two sofas and low tables in the
+# north window bay. Keep the south lounge, side table and raised bar.
+room Vice_Seven_Sky_Loft -1021.75 -1004.76 36.25 22 private home 504d4804
+hide prop_am_sofa_05a_3s 3.6
+hide prop_am_table_coffee_27a 3.6
+hide prop_am_chair_modern_33a 3.6
+hide prop_am_glass_02a 3.6
+hide prop_am_glass_04a 3.6
+hide prop_am_pu_cigarbox_macizo_01a 3.6
+hide prop_am_cigarcutter_01a 3.6
+hide prop_am_ashtray_01a 3.6
+hide prop_am_beer_piswasser_bottle_01a 3.6
+hide prop_am_beer_lavazas_can_01a_open 3.6
+hide prop_am_bin_int_05a 5.2 group fridge
+prop prop_am_bed_double_02a            -1021.60 -1006.44 35.61 250 group bed
+prop prop_am_light_floor_lamp_03a      -1021.08 -1008.41 35.61 340
+prop mint_rug_19a                      -1023.09 -1005.79 35.61 340 group decor
+prop prop_am_wardrobe_01a              -1020.54 -1003.31 35.61 250 group wardrobe
+prop prop_am_fridge_01a                -1023.33 -1009.16 35.61 250 group fridge
+prop prop_am_weight_bell_01b           -1027.92 -1017.17 35.61 340 group workout:kettlebell
+prop prop_am_weight_bell_01d           -1028.48 -1016.97 35.61 0 group workout:kettlebell2
+# NewHomes 090104 floor survey at w188. Parallel to the bar, 2.30 m west in
+# room axes from the arrival. Leave the glass doors, south lounge and bed approaches open.
+prop prop_am_gym_treadmill_01a          -1028.35 -1014.54 35.61 340 group workout:treadmill
+prop prop_am_weight_bench_01a           -1027.10 -1011.11 35.61 340 group workout:bench
+prop prop_am_barbell_benchpress_castiron_01a -1026.87 -1010.59 36.47 340 nosnap group workout:bench

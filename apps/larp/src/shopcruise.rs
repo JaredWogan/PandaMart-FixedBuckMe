@@ -22,8 +22,26 @@ use crate::shopmoney::{Ask, money};
 
 #[path = "shopcruisedeck.rs"]
 pub(super) mod deck;
+#[path = "shopcruisesecurity.rs"]
+mod security;
+#[path = "shopcruiseparty.rs"]
+mod party;
+#[path = "shopcruisecrew.rs"]
+mod crew;
+#[path = "shopcruisecash.rs"]
+mod cash;
 #[path = "shopcruiselevels.rs"]
 mod levels;
+#[path = "shopcruiselights.rs"]
+pub(super) mod lights;
+#[path = "shopcruisecar.rs"]
+mod car;
+#[path = "shopcruisefilm.rs"]
+pub(super) mod film;
+#[path = "shopcruisefloor.rs"]
+mod walkway;
+#[path = "shopsearoute.rs"]
+mod searoute;
 
 /// Its catalogue key (no game item has it).
 pub(crate) const KEY: u32 = 0x4352_5553;
@@ -47,14 +65,14 @@ const NEAR: f32 = 500.0;
 /// The deck plate's height (prop_am_barge_01a's origin; its top is 29.98).
 const PLATE_Z: f32 = 28.0;
 /// The deck plate's top above its origin (a standing root is about 0.8 m higher).
-const PLATE_TOP: f32 = 1.98;
+pub(super) const PLATE_TOP: f32 = 1.98;
 /// The helm line reaches this far from the deck's middle (flat).
 const HELM_NEAR: f32 = 1.5;
 
 const SHIP: &str = "am_cutscene_cruiseship_01";
-const PLATE: &str = "prop_am_barge_01a";
+pub(super) const PLATE: &str = "prop_am_barge_01a";
 
-// Only the scripted experiment uses the exterior found in the port survey.
+// The moving deck uses the exterior found in the port survey.
 // Its pivot is not at the walking surface. At boat heading 270 degrees,
 // the copy faces east at 114 degrees and the landing is (+34,+8) from it.
 const PORT_HULL: u64 = 0x95a4_dafe_b3ff_1380;
@@ -63,24 +81,18 @@ const PORT_TURN: f32 = -156.0;
 const PORT_ORIGIN_Z: f32 = 25.75;
 const PROMENADE_Z: f32 = 36.76;
 
+// Enabled in the v5 DLL. Explicit zero selects the old ship for troubleshooting.
+fn deck_preview() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| super::switch("PHONEMOD_CRUISE_DECKS").as_deref() == Some("1"))
+}
+
 fn port_copy() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        super::switch("LARP_CRUISE_TEST").is_some()
-            && super::switch("LARP_CRUISE_PORT_COPY").as_deref() == Some("1")
+        deck_preview() || (super::switch("LARP_CRUISE_TEST").is_some()
+            && super::switch("LARP_CRUISE_PORT_COPY").as_deref() == Some("1"))
     })
-}
-
-// The copied walls enclose the space but bring no interior lighting with them.
-// Light only the occupied corridor. The title clears these lights every frame.
-pub(super) unsafe fn light_room(image: usize, b: [f32; 3], h: f32, z: f32) {
-    const DRAW_LIGHT_WITH_RANGE: Addr = Addr(0x3c0_7a90);
-    let light = image + DRAW_LIGHT_WITH_RANGE;
-    if light == 0 { return; }
-    for ahead in [-4., 0., 4.] {
-        let q = place(deck::world(b, h, [ahead, 0.], z + PLATE_TOP + 2.35));
-        unsafe { call(light, &[q[0], q[1], 255, 239, 220, f(7.0), f(160.0)]); }
-    }
 }
 
 pub(crate) fn moving_lift(text: &str) -> bool {
@@ -215,12 +227,15 @@ struct Pack {
     about: &'static str,
 }
 
-const PACKS: [Pack; 3] = [
+const PACKS: [Pack; 6] = [
     Pack { key: 0x4352_5401, group: "ship:suite", name: "Owner's terrace", price: crate::shopconfig::K::CRUISE_TERRACE, about: "A private terrace on the sun deck: a king-size bed and a sofa under parasols, two sunbeds, a minibar and a hot tub." },
     // (The game's own exercises run on its pieces since the gym pin answer,
     // shoprooms.rs, runs 834-835; before, they stopped after the walk.)
     Pack { key: 0x4352_5402, group: "ship:gym", name: "Sun deck gym", price: crate::shopconfig::K::CRUISE_GYM, about: "A treadmill, a bench press and kettlebells on the sun deck. Press Y at a piece for the game's own exercise." },
     Pack { key: 0x4352_5403, group: "ship:crew", name: "Crew", price: crate::shopconfig::K::CRUISE_CREW, about: "A bartender on the sun deck, a steward in the cabin corridor, a receptionist on deck 4 and a housekeeper on your terrace." },
+    Pack { key: 0x4352_5404, group: "ship:security", name: "Private Security", price: crate::shopconfig::K::CRUISE_SECURITY, about: "Hire a private security detail for the railings, sun deck and lift halls. They sail with you." },
+    Pack { key: 0x4352_5405, group: "ship:party", name: "Party Boat", price: crate::shopconfig::K::CRUISE_PARTY, about: "Book a troupe of club dancers to perform around the stage, promenade and sun deck." },
+    Pack { key: 0x4352_5406, group: "ship:stash", name: "Cash Stashes", price: crate::shopconfig::K::CRUISE_STASH, about: "Stash or collect cash at several spots aboard. They share your home stash. The piles grow with the balance." },
 ];
 
 fn pack_of(key: u32) -> Option<usize> {
@@ -236,9 +251,16 @@ pub(crate) fn has(group: &str) -> bool {
     owned() && super::has_fixture(KEY, group)
 }
 
+// The older ship configuration has no moving deck mounts for these
+// purchases. Do not offer or charge for them on that configuration.
+fn available(pack: &Pack) -> bool {
+    !matches!(pack.group, "ship:security" | "ship:party" | "ship:stash")
+        || (walkway::enabled() && levels::enabled())
+}
+
 /// The packs' catalogue rows (buttons on the ship's page).
 pub(crate) fn rows() -> Vec<menu::Entry> {
-    PACKS.iter().map(|p| menu::Entry { key: p.key, name: format!("  Cruise ship: {} {}", lower(p.name), money(i64::from(crate::shopconfig::money(p.price)))) }).collect()
+    PACKS.iter().filter(|p| available(p)).map(|p| menu::Entry { key: p.key, name: format!("  Cruise ship: {} {}", lower(p.name), money(i64::from(crate::shopconfig::money(p.price)))) }).collect()
 }
 
 /// A pack's page for the phone: the ship's page it is a button of, its name,
@@ -299,8 +321,12 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     let (button, line) = if aboard { ("Go ashore", "You are aboard. Going ashore takes you to the Dalton Island jetties.") } else { ("Go aboard", "She waits where you left her. The captain is at the helm; lifts take you below.") };
     // (The price beside Go aboard read $15,000,000 as if going aboard cost
     // it: run 803.)
-    let mut live = vec![(KEY, menu::Live { tag: Some("Owned".into()), button: Some(button.into()), lines: vec![line.to_owned()], price: Some("Owned".into()), ..Default::default() })];
-    for p in &PACKS {
+    let mut lines = vec![line.to_owned()];
+    if walkway::enabled() && levels::enabled() && super::has_fixture(KEY, "ship:stash") {
+        lines.push("Hold Y near the helm, deck 4 lifts or deck 3 stores to use your shared home stash.".into());
+    }
+    let mut live = vec![(KEY, menu::Live { tag: Some("Owned".into()), button: Some(button.into()), lines, price: Some("Owned".into()), ..Default::default() })];
+    for p in PACKS.iter().filter(|p| available(p)) {
         let l = if super::gym_unavailable(p.group) {
             menu::Live { button: Some(p.name.to_owned()), tag: Some("Unavailable".into()), disabled: true, ..Default::default() }
         } else if super::has_fixture(KEY, p.group) {
@@ -313,6 +339,11 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     let voyage = WORLD.lock().unwrap_or_else(|e| e.into_inner()).voyage;
     for (i, d) in DESTS.iter().enumerate() {
         let l = match voyage {
+            _ if d.key == WAYPOINT_KEY => menu::Live {
+                button: Some(if voyage.is_some() { "Set a new course" } else { "Sail to waypoint" }.into()),
+                tag: voyage.filter(|v| v.0 == i).map(|_| "Under way".into()),
+                ..Default::default()
+            },
             Some(v) if v.0 == i => menu::Live { button: Some("Skip to arrival".into()), tag: Some("Under way".into()), ..Default::default() },
             // (The place on the button: run 1091 showed four "Sail here".)
             _ => menu::Live { button: Some(sail_to(d.name)), ..Default::default() },
@@ -345,11 +376,12 @@ pub(crate) fn restore(lines: &[String]) {
 
 /// A purchase asked and one being paid: the ship (None) or a pack.
 struct Buying {
+    generation: u64,
     asked: Option<Option<usize>>,
     job: Option<(u64, Option<usize>)>,
 }
 
-static BUYING: Mutex<Buying> = Mutex::new(Buying { asked: None, job: None });
+static BUYING: Mutex<Buying> = Mutex::new(Buying { generation: 0, asked: None, job: None });
 
 /// Its row's button: buy it, or go aboard or ashore; a pack's button.
 pub(crate) fn ask(key: u32) {
@@ -359,6 +391,11 @@ pub(crate) fn ask(key: u32) {
             _ if !owned() => "Buy the cruise ship first.".to_owned(),
             Mode::Away => "Go aboard first. The captain is on the top deck.".to_owned(),
             Mode::Helm => "Leave the helm first: press Y at the wheel.".to_owned(),
+            _ if w.pilot.is_some() => "Wait for the harbour pilot to finish.".to_owned(),
+            _ if key == WAYPOINT_KEY => {
+                w.sail = Some((i, false));
+                "The captain is checking your waypoint.".to_owned()
+            }
             _ if w.voyage.is_some_and(|v| v.0 == i) => {
                 w.sail = Some((i, true));
                 format!("Skipping to the arrival: {}.", DESTS[i].name)
@@ -378,6 +415,8 @@ pub(crate) fn ask(key: u32) {
             Some("Buy the cruise ship first.".to_owned())
         } else if super::gym_unavailable(p.group) {
             Some("Gym equipment unavailable this session.".to_owned())
+        } else if !available(p) {
+            Some("This upgrade requires the walkable cruise ship.".to_owned())
         } else if super::has_fixture(KEY, p.group) {
             Some(format!("The {} is already on your cruise ship.", lower(p.name)))
         } else {
@@ -393,6 +432,7 @@ pub(crate) fn ask(key: u32) {
             menu::status("Another purchase is in progress. Try again in a moment.");
             return;
         }
+        b.generation = crate::modsave::generation();
         b.asked = Some(Some(i));
         menu::status(format!("Paying {} for the {}.", money(i64::from(crate::shopconfig::money(p.price))), lower(p.name)));
         return;
@@ -422,6 +462,7 @@ pub(crate) fn ask(key: u32) {
         menu::status("Another purchase is in progress. Try again in a moment.");
         return;
     }
+    b.generation = crate::modsave::generation();
     b.asked = Some(None);
     menu::status(format!("Paying {} for the cruise ship.", money(i64::from(price()))));
 }
@@ -435,6 +476,12 @@ const INVENTORY_ID_FROM_PED: Addr = Addr(0x3e8_a2d0);
 pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
     let mut b = BUYING.lock().unwrap_or_else(|e| e.into_inner());
     if b.asked.is_none() && b.job.is_none() {
+        return;
+    }
+    // A delayed ticket belongs to the save that ordered the upgrade.
+    if !crate::modsave::ready() || b.generation != crate::modsave::generation() {
+        b.asked = None;
+        b.job = None;
         return;
     }
     // SAFETY: by contract.
@@ -572,10 +619,8 @@ const SUITE_DOOR: [f32; 3] = [248.51, -264.53, 9.53];
 const ROOM_TABLE: [Option<&str>; 7] = [None, None, Some("Ship Sun Deck"), None, None, None, None];
 
 /// Where the captain sails her (his page's buttons): a name and waypoints
-/// through open water, the last where she stops. Only the water south and
-/// east of Fisher Island where the ship has sailed in runs 673-680 and the
-/// play launches (no sea map: a straight run over land would ground the
-/// helm's boat).
+/// through open water, the last where she stops. Fixed routes are listed
+/// below. The waypoint row plans from the ship's live position instead.
 struct Dest {
     key: u32,
     name: &'static str,
@@ -596,7 +641,10 @@ fn pilot_leg(a: [f32; 2], b: [f32; 2]) -> bool {
     (a == PILOT_BANK && b == PILOT_BASIN) || (a == PILOT_BASIN && b == PILOT_BANK)
 }
 
-const DESTS: [Dest; 6] = [
+const WAYPOINT_KEY: u32 = 0x4352_5507;
+const MARKED: Addr = Addr(0x44c_0de0);
+const MARKER: Addr = Addr(0x44b_e440);
+const DESTS: [Dest; 7] = [
     Dest { key: 0x4352_5501, name: "South of Fisher Island", route: &[[1500.0, -2600.0]] },
     Dest { key: 0x4352_5502, name: "The open sea", route: &[[2100.0, -2950.0], [2600.0, -3300.0]] },
     Dest { key: 0x4352_5503, name: "East of Fisher Island", route: &[[2200.0, -2300.0], [2400.0, -1800.0]] },
@@ -611,6 +659,8 @@ const DESTS: [Dest; 6] = [
     // pilot takes her in: a short fade, and she is put in the basin north of
     // the docked cruise ship (lead, 2026-12-12). Out again the same way.
     Dest { key: 0x4352_5506, name: "Port Vice City harbour", route: &[[1500.0, -2600.0], [2200.0, -2300.0], [2400.0, -1800.0], PILOT_BANK, PILOT_BASIN] },
+    // The live marker belongs to a single command, never to the save.
+    Dest { key: WAYPOINT_KEY, name: "your waypoint", route: &[] },
 ];
 /// A waypoint is reached within this distance; the ship turns at most this
 /// fast (degrees a second).
@@ -622,9 +672,15 @@ const TURN_RATE: f32 = 10.0;
 /// deck's, as the player's) and his heading from the bow (forward, at the
 /// helm). (Run 692: 3.5 m to starboard he stood on the ship's rail.)
 const CAPTAIN_MODEL: &str = "s_m_x_aa_yachtcaptainmid_00";
-/// (Up: from the plate's origin to a standing root, as the player stands:
-/// root 30.78 on the plate at 28.)
-const CAPTAIN_AT: [f32; 3] = [1.20, 1.00, 2.80];
+// Right, forward. The captain stood at 37.68 on the 36.76 m deck.
+const CAPTAIN_AT: [f32; 2] = [1.20, 1.00];
+const CAPTAIN_ROOT: f32 = 0.92;
+fn captain_mount(entity: [u64; 2], deck: f32) -> super::stretch::RoomMount {
+    super::stretch::RoomMount {
+        entity, model: mm3(CAPTAIN_MODEL),
+        loc: [CAPTAIN_AT[1], CAPTAIN_AT[0], deck + CAPTAIN_ROOT], turn: CAPTAIN_TURN,
+    }
+}
 const CAPTAIN_TURN: f32 = 0.0;
 const CAPTAIN_NEAR: f32 = 1.8;
 /// mm3("System.Threading.Tasks.Task`1<RSGS.Core.Ped>").
@@ -654,6 +710,9 @@ fn sail_to(name: &str) -> String {
 
 pub(crate) fn dest_detail(key: u32) -> Option<(u32, String, String)> {
     let d = DESTS.iter().find(|d| d.key == key)?;
+    if key == WAYPOINT_KEY {
+        return Some((KEY, "Sail to waypoint".to_owned(), "Mark a spot on the map. The captain will sail there while you walk around the ship. Near shore he can stop up to 300 m from your mark. To change course, move the waypoint and select this again.".to_owned()));
+    }
     let mut about = "The captain sails the ship there at 12 m/s, keeping to open water. Stay on deck or go below. Select it again under way to skip to the arrival.".to_owned();
     if d.key == 0x4352_5504 {
         about.push_str(" She stops east of the island's causeway, about 1 km from the marina.");
@@ -694,6 +753,8 @@ struct World {
     rigged: bool,
     walk: Option<deck::Watch>,
     levels: Option<levels::Levels>,
+    crew: crew::Crew,
+    cash: cash::Cash,
     /// After a failed crossing the next attempt uses the original rig.
     walk_failed: bool,
     mode: Mode,
@@ -763,6 +824,8 @@ static WORLD: Mutex<World> = Mutex::new(World {
     rigged: false,
     walk: None,
     levels: None,
+    crew: crew::Crew::new(),
+    cash: cash::Cash::new(),
     walk_failed: false,
     mode: Mode::Away,
     helm_since: 0,
@@ -794,6 +857,10 @@ static WORLD: Mutex<World> = Mutex::new(World {
     calmed: Vec::new(),
 });
 
+pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    super::staff::protected_by(&WORLD, |w| w.captain.1 == ped || w.crew.contains(ped))
+}
+
 /// The line to show (the yacht code's prompt source shows it): a notice, the
 /// helm and below lines on deck, a room's lift line. The last field is the
 /// action a held Y does (0 none). Read on the maker thread by shopyacht.rs.
@@ -804,13 +871,15 @@ pub(super) fn line(pos: [f32; 3]) -> Option<(f32, String, u8)> {
             return Some((0.0, t.clone(), 0));
         }
     }
-    if w.travel.is_some() {
+    // The phone uses Y to launch PandaMart. Hiding a stash prompt must
+    // not reveal the old Go below action underneath the open phone.
+    if w.travel.is_some() || menu::screen() != menu::Screen::Away || menu::phone() {
         return None;
     }
     match w.mode {
         Mode::Deck if w.rigged => {
             let mid = (*HELM.lock().unwrap_or_else(|e| e.into_inner()))?;
-            if let Some(l) = w.levels.as_ref().filter(|l| l.at.inside()) {
+            if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck()) {
                 return l.prompt(pos, mid);
             }
             if (mid[2] - pos[2]).abs() > 4.0 {
@@ -831,10 +900,10 @@ pub(super) fn line(pos: [f32; 3]) -> Option<(f32, String, u8)> {
                     return Some((dc, "Hold Y   Go ashore".to_owned(), 3));
                 }
             }
-            if let Some(l) = &w.levels {
-                return l.prompt(pos, mid);
+            if let Some(prompt) = w.levels.as_ref().and_then(|l| l.prompt(pos, mid)) {
+                return Some(prompt);
             }
-            if dh < BELOW_RING {
+            if dh < BELOW_RING && !crate::shopstash::at_ship_stash(pos) {
                 return Some((dh, "Hold Y   Go below".to_owned(), 2));
             }
             None
@@ -921,6 +990,35 @@ static HELM: Mutex<Option<[f32; 3]>> = Mutex::new(None);
 /// # Safety
 /// As `call`, on the maker thread.
 pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
+    // Run the view cleanup even on an interrupted voyage or an early return.
+    unsafe {
+        crew::retire_finished(image, now);
+        ship_tick(image, me, s, now);
+    }
+    if car::enabled() || s.lift_cam.is_some() {
+        let (lift, take) = {
+            let w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::modsave::ready() && s.maker.is_some() && w.mode == Mode::Deck
+                && !w.walk_failed && w.travel.is_none() && w.pilot.is_none() {
+                if w.walk.as_ref().is_some_and(|p| p.ride.moving()) {
+                    (w.levels.as_ref().and_then(|l| l.car_handle()), None)
+                } else {
+                    (None, film::request(&w))
+                }
+            } else { (None, None) }
+        };
+        unsafe {
+            let take = take.filter(|(_, lens, _)| *lens != film::Lens::Passenger
+                || (image + IS_PED_ON_FOOT != 0 && image + deck::DEAD_OR_DYING != 0
+                    && call(image + IS_PED_ON_FOOT, &me)[0] & 255 != 0
+                    && call(image + deck::DEAD_OR_DYING, &[me[0], me[1], 1])[0] & 255 == 0));
+            film::update(image, s, take, now);
+            car::ride_view(image, s, lift);
+        }
+    }
+}
+
+unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
     if !crate::modsave::ready() {
         return;
     }
@@ -957,7 +1055,10 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             // Never take a handle from the static harbour or a nearby ship.
             let (ship_at, heading) = if port_copy() {
                 if call(image + super::IS_MODEL_IN_CDIMAGE, &[PORT_HULL])[0] & 255 == 0 {
-                    tracing::warn!("port voyage: exterior unavailable at {pos:.2?}");
+                    if w.go_aboard {
+                        tracing::warn!("port voyage: exterior unavailable at {pos:.2?}");
+                        menu::status("The ship is unavailable. Try boarding from the cruise terminal.".to_owned());
+                    }
                     w.go_aboard = false;
                     return;
                 }
@@ -1071,37 +1172,100 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         }
         let b = unplace(&call(image + GET_COORDS, &[boat[0], boat[1], 1]));
         let h = f32::from_bits(call(image + GET_HEADING, &[boat[0], boat[1]])[0] as u32);
+        let aboard = matches!(w.mode, Mode::Deck | Mode::Helm);
         if let Some(l) = w.levels.as_mut() {
-            match l.mount(image, s, boat, now) {
+            l.heading = h;
+            match l.mount(image, s, boat, ship, aboard.then(|| deck::local(pos, b, h)[0]), now) {
                 Ok(false) => return,
                 Ok(true) => {}
                 Err(()) => {
-                    tracing::warn!("ship levels: could not keep both rooms, promenade only");
                     deck::release(&mut w);
-                    super::stretch::rig_rooms(boat, Vec::new());
+                    w.crew.clear(image);
+                    w.cash.clear(s, now);
                     if let Some(old) = w.levels.take() {
-                        old.recover(image, me, b, h, plate);
+                        if old.at.on_lift_deck() {
+                            hold(image, boat);
+                            w.voyage = None;
+                            w.progress = None;
+                            w.sail = None;
+                            w.act = None;
+                            if w.pilot.take().is_some() {
+                                call(image + FADE_REVOKE, &[u64::from(joaat(PILOT_FADE)), 0, 0]);
+                            }
+                            remember(b, h);
+                            // Hold the surviving floor through the fade. If the
+                            // promenade is unsafe, use the regular jetty exit.
+                            if !w.ashore && !old.recover(image, me, b, h, plate) {
+                                w.ashore = true;
+                                tracing::warn!("ship levels: unsafe promenade, returning to shore");
+                            }
+                            if w.ashore && !gate {
+                                w.levels = Some(old);
+                                return;
+                            }
+                        }
+                        tracing::warn!("ship levels: could not keep all decks, promenade only");
+                        super::stretch::rig_rooms(boat, Vec::new());
                         old.expire(s, now);
                     }
                 }
             }
         }
-        let deck = deck_z(image, b);
-        *HELM.lock().unwrap_or_else(|e| e.into_inner()) = Some([b[0], b[1], deck]);
-        *BELOW.lock().unwrap_or_else(|e| e.into_inner()) = Some([b[0] - h.sin() * BELOW_AHEAD, b[1] + h.cos() * BELOW_AHEAD, deck]);
-        captain(image, maker, &mut w, plate, b, h, deck, now);
-        // Never carry an old walking position through a jump or lift ride.
+        // SET_COORDS adds the standing root offset. A survey clearance
+        // added here as well leaves the rider floating when carry starts.
+        let deck = if w.levels.as_ref().is_some_and(|l| l.support().is_some()) {
+            PROMENADE_Z
+        } else {
+            deck_z(image, b)
+        };
+        let (visible, yaw) = super::stretch::displayed(boat).unwrap_or((b, h));
+        *HELM.lock().unwrap_or_else(|e| e.into_inner()) = Some([visible[0], visible[1], deck]);
+        *BELOW.lock().unwrap_or_else(|e| e.into_inner()) = Some([visible[0] - yaw.sin() * BELOW_AHEAD, visible[1] + yaw.cos() * BELOW_AHEAD, deck]);
+        captain(image, maker, &mut w, plate, visible, yaw, deck, now);
+        // Keep carrying on the current floor until the lift checks pass.
+        // Releasing on button press can strand a passenger far from the helm.
         let jump = w.put_at.is_some() || w.sail.is_some_and(|(_, skip)| skip);
         let leaving = w.mode != Mode::Deck || w.travel.is_some() || (gate && (w.ashore || w.act.is_some()));
-        if jump || leaving {
+        let lifting = w.mode == Mode::Deck && w.act == Some(levels::LIFT) && !w.ashore;
+        // A mapped walk uses a fixed local target across a course skip.
+        // Preserve it until the jump has carried the passenger and support.
+        let keep_walk = jump && w.walk.is_some() && w.levels.as_ref()
+            .is_some_and(|l| l.support().is_some() && walkway::joined(l.at));
+        if (jump && !keep_walk) || (leaving && !lifting && !keep_walk) {
             deck::release(&mut w);
         }
         voyage(image, me, &mut w, boat, b, h, now);
-        let indoors = w.levels.as_ref().is_some_and(|l| l.at.inside());
-        if w.pilot.is_some() || (w.voyage.is_none() && !indoors) {
+        let on_lift_deck = w.levels.as_ref().is_some_and(|l| l.at.on_lift_deck());
+        let walking_route = walkway::enabled() && w.mode == Mode::Deck
+            && w.levels.as_ref().is_some_and(|l| l.support().is_some());
+        if w.pilot.is_some() || (w.voyage.is_none() && !on_lift_deck && !walking_route) {
             deck::release(&mut w);
         } else if !jump && !leaving {
             deck::walk(image, &mut w, me, b, h, pos, now);
+        }
+        // A crew post and a stash display use the same deck coordinates
+        // as the fixtures. Never register a stash on the other side of
+        // an elevator, or leave an active prompt back on the pier.
+        let ready = aboard && !jump && !w.ashore && w.travel.is_none() && w.pilot.is_none()
+            && !w.walk_failed && w.levels.as_ref().is_some_and(|l| l.support().is_some())
+            && !w.walk.as_ref().is_some_and(|walk| walk.ride.moving());
+        let security = ready && super::has_fixture(KEY, "ship:security");
+        let party = ready && super::has_fixture(KEY, "ship:party");
+        let stash = ready && w.mode == Mode::Deck && super::has_fixture(KEY, "ship:stash");
+        let [fwd, right, _] = deck::local(pos, visible, yaw);
+        // At the wheel the player's physical seat is down at the water.
+        // Keep the deck roster around the visible helm for the whole ride.
+        let feet = if w.mode == Mode::Helm { [0., 0., deck] } else { [fwd, right, pos[2] - 1.02] };
+        if security || party {
+            let sailing = w.voyage.is_some() || w.mode == Mode::Helm || w.take_helm;
+            w.crew.tick(image, maker, boat, plate, visible, yaw, feet, security, party, sailing, now);
+        } else {
+            w.crew.clear(image);
+        }
+        if stash {
+            w.cash.tick(image, s, boat, visible, yaw, feet, now);
+        } else {
+            w.cash.clear(s, now);
         }
         // He left her some other way than Go ashore: below, he is more than
         // LEFT_BELOW from every lift stop of the docked ship (the helipad's
@@ -1113,7 +1277,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         if w.travel.is_none() && !w.go_aboard {
             let off = match w.mode {
                 Mode::Below(_) => ROOMS.iter().all(|r| flat(r.at, pos) > LEFT_BELOW),
-                Mode::Deck => flat(b, pos) > LEFT_DECK || call(image + IN_WATER, &[me[0], me[1]])[0] & 0xff != 0,
+                Mode::Deck => flat(deck::passenger(&w, b, h), pos) > LEFT_DECK || call(image + IN_WATER, &[me[0], me[1]])[0] & 0xff != 0,
                 _ => false,
             };
             if !off {
@@ -1189,16 +1353,24 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             match act {
                 levels::LIFT if w.mode == Mode::Deck => {
                     if let Some(l) = &mut w.levels {
-                        if l.ride(image, me, b, h, plate) {
-                            w.notice = Some((format!("You are on the {}.", l.at.title()), now + 2400));
+                        let (origin, heading, _, _) = deck::hull_pose(image, ship);
+                        if deck::helm_error(b, h, origin, heading) < 15. && l.ride(image, me, origin, heading, plate) {
+                            let at = l.at;
+                            w.notice = Some((format!("You are on the {}.", at.title()), now + 2400));
                             w.walk_failed = false;
+                            deck::release(&mut w);
+                            if at.on_lift_deck() || w.voyage.is_some() {
+                                let arrived = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
+                                deck::walk(image, &mut w, me, b, h, arrived, now);
+                            }
                         } else {
-                            w.notice = Some(("The lift is unavailable.".to_owned(), now + 3000));
+                            w.notice = Some(("Landing unavailable. You are still on this deck.".to_owned(), now + 3000));
                         }
                     }
                 }
                 3 if w.mode == Mode::Deck => w.ashore = true,
                 2 if w.mode == Mode::Deck => {
+                    if let Some(l) = &mut w.levels { l.at = levels::Stop::Top; }
                     remember(b, h);
                     w.travel = Some((0, now, Mode::Deck, 0));
                 }
@@ -1281,6 +1453,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         match w.mode {
             Mode::Deck => {
                 if std::mem::take(&mut w.take_helm) && w.voyage.is_none() {
+                    deck::release(&mut w);
                     call(image + INTO_VEHICLE, &[me[0], me[1], boat[0], boat[1], u64::from(u32::MAX)]);
                     call(image + FREEZE, &[boat[0], boat[1], 0]);
                     call(image + SET_BOAT_ANCHOR, &[boat[0], boat[1], 0]);
@@ -1291,6 +1464,16 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     call(image + VEHICLE_MAX_SPEED, &[boat[0], boat[1], f(MAX_SPEED_MS)]);
                     call(image + SET_VISIBLE, &[me[0], me[1], 0]);
                     let ok = super::cam_point(image, s, [b[0], b[1] - 260.0, b[2] + 70.0], b, 55.0);
+                    if ok && s.cam != 0 {
+                        // The level plate already follows the rendered hull on
+                        // each frame. Relative offsets follow its exact turn
+                        // between maker calls without inheriting wave pitch.
+                        let camera = s.cam as u32 as u64;
+                        let eye = place([0., -260., 70. - plate_z()]);
+                        let aim = place([0., 80., 20. - plate_z()]);
+                        call(image + super::stretch::ATTACH_CAM, &[camera, plate[0], plate[1], eye[0], eye[1], 1]);
+                        call(image + super::stretch::POINT_CAM_AT_ENTITY, &[camera, plate[0], plate[1], aim[0], aim[1], 1]);
+                    }
                     w.mode = Mode::Helm;
                     w.helm_since = now;
                     w.notice = Some(("Press Y to stop and go back on deck.".to_owned(), now + 7000));
@@ -1298,9 +1481,6 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 }
             }
             Mode::Helm => {
-                if s.cam != 0 {
-                    super::stretch::behind_frame(image, s.cam, boat, 260.0, 70.0, 80.0, 20.0);
-                }
                 // A ship's pace: its forward speed set back to the top speed
                 // whenever it is above it (the max-speed calls did not hold the
                 // boat: 678, 27.2 m/s; play launch 8, 28.0 m/s).
@@ -1335,7 +1515,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
 /// # Safety
 /// As `call`.
 unsafe fn water_check(image: usize) {
-    let mut routes: Vec<(String, Vec<[f32; 2]>)> = DESTS.iter().map(|d| (d.name.to_owned(), std::iter::once([1487.9, -2318.2]).chain(d.route.iter().copied()).collect())).collect();
+    let mut routes: Vec<(String, Vec<[f32; 2]>)> = DESTS.iter().filter(|d| !d.route.is_empty()).map(|d| (d.name.to_owned(), std::iter::once([1487.9, -2318.2]).chain(d.route.iter().copied()).collect())).collect();
     for r in super::switch("LARP_CRUISE_WATER_ROUTES").iter().flat_map(|v| v.split('|').map(str::to_owned).collect::<Vec<_>>()) {
         if let Some((name, pts)) = r.split_once(':') {
             let p: Vec<[f32; 2]> = pts.split('/').filter_map(|xy| xy.split_once(',')).filter_map(|(x, y)| Some([x.trim().parse().ok()?, y.trim().parse().ok()?])).collect();
@@ -1554,8 +1734,19 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
         }
         let (sn, cs) = h.sin_cos();
         let at = [b[0] + cs * CAPTAIN_AT[0] - sn * CAPTAIN_AT[1], b[1] + sn * CAPTAIN_AT[0] + cs * CAPTAIN_AT[1], deck];
-        // Standing on the plate, his place set from
-        // the ship's only while she moves (more than 3 cm since the last
+        // The passenger's plate can descend or move away. A captain left
+        // on it followed the passenger to the theatre, then fell through
+        // the hull. Keep his own standing height on the connected ship.
+        let fixed = walkway::enabled();
+        if fixed && !crew::live(image, entity, mm3(CAPTAIN_MODEL)) {
+            super::stretch::rig_captain(w.boat, None);
+            w.captain = (None, [0; 2], false);
+            w.captain_last = None;
+            *CAPTAIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        }
+        // On the original single deck keep the old ground contact and
+        // only move him with the ship (more than 3 cm since the last
         // tick), his height left to the game. (Run 750: attached to the plate
         // he never moved from where he was made, 1.4 m above the deck; run
         // 696: put on every tick, at rest too, he hung in a falling pose.)
@@ -1564,12 +1755,21 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
             call(image + BLOCK_EVENTS, &[e[0], e[1], 1]);
             call(image + KEEP_TASK, &[e[0], e[1], 1]);
             call(image + INVINCIBLE, &[e[0], e[1], 1]);
-            call(image + SET_HEADING, &[e[0], e[1], f((h.to_degrees() + CAPTAIN_TURN).rem_euclid(360.0))]);
+            if fixed {
+                if !super::stretch::rig_captain(w.boat, Some(captain_mount(e, deck))) { return; }
+                call(image + SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
+                call(image + FREEZE, &[e[0], e[1], 1]);
+                let q = place([at[0], at[1], deck + CAPTAIN_ROOT]);
+                call(image + SET_COORDS_NO_OFFSET, &[e[0], e[1], q[0], q[1], 1, 1, 0, 0]);
+                call(image + SET_HEADING, &[e[0], e[1], f(h + CAPTAIN_TURN.to_radians())]);
+            } else {
+                call(image + SET_HEADING, &[e[0], e[1], f((h.to_degrees() + CAPTAIN_TURN).rem_euclid(360.0))]);
+            }
             w.captain.2 = true;
-            tracing::info!("cruise: the captain at the helm");
+            tracing::info!("cruise: the captain at the helm, fixed {fixed}");
         }
         let moved = w.captain_last.is_some_and(|l: [f32; 3]| flat(l, b) > 0.03 || (l[2] - h).abs() > 0.001);
-        if moved {
+        if moved && !fixed {
             let c = unplace(&call(image + GET_COORDS, &[e[0], e[1], 1]));
             let q = place([at[0], at[1], c[2]]);
             call(image + SET_COORDS_NO_OFFSET, &[e[0], e[1], q[0], q[1], 0, 0, 0, 0]);
@@ -1589,6 +1789,24 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
     }
 }
 
+fn waypoint_speed(cruise: f32, distance: f32, turn: f32) -> f32 {
+    let limit = if turn.abs() > 0.35 { 1.4 } else { cruise };
+    cruise.min(limit).min((distance * 0.06).max(1.))
+}
+
+fn waypoint_course(from: [f32; 2], mark: Option<[f32; 2]>) -> Result<(Vec<[f32; 2]>, String), &'static str> {
+    let mark = mark.ok_or("Set a waypoint on the map first.")?;
+    let course = searoute::plan(from, mark)?;
+    let stop = course.last().ok_or("Choose a waypoint in open water.")?;
+    let offset = (stop[0] - mark[0]).hypot(stop[1] - mark[1]);
+    let message = if offset > 0.5 {
+        format!("The captain will stop offshore, {offset:.0} m from your waypoint.")
+    } else {
+        "The captain is sailing to your waypoint.".to_owned()
+    };
+    Ok((course, message))
+}
+
 /// The captain's voyage: the helm's boat turned towards the next waypoint at
 /// a ship's rate and kept at its top speed; stopped and held at the end. A
 /// skip puts her at the end at once.
@@ -1601,22 +1819,32 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         // The ship put elsewhere at once (a skip, a test): he goes with her if
         // he is on her deck (run 697: a 1.2 km put left him in the sea, the
         // deck's carry did not follow a jump that long).
-        let jump = |to: [f32; 2], w: &World| {
+        let jump = |to: [f32; 2], heading: f32, w: &World| {
             let p = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
-            let on = w.mode == Mode::Deck && flat(p, b) < 40.0;
+            let on = w.mode == Mode::Deck && flat(p, deck::passenger(w, b, h)) < 40.0;
             let q = place([to[0], to[1], 0.5]);
             call(image + REQUEST_COLLISION, &[q[0], q[1]]);
             call(image + SET_COORDS, &[boat[0], boat[1], q[0], q[1], 0, 0, 0, 0, 0]);
-            super::stretch::rig_jumped();
+            super::stretch::rig_jumped(image, boat, to, heading);
             if on {
-                let t = place([to[0] + p[0] - b[0], to[1] + p[1] - b[1], p[2]]);
+                // A harbour pilot may also turn the ship. Translate a room
+                // passenger in deck axes, or a side wall can land on them.
+                let target = if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck()) {
+                    let (origin, yaw, _, _) = deck::hull_pose(image, w.ship);
+                    let at = deck::relocate(p, origin, yaw, to, heading);
+                    tracing::info!("ship levels: carried through jump in {} to {at:.2?}", l.at.title());
+                    at
+                } else {
+                    [to[0] + p[0] - b[0], to[1] + p[1] - b[1], p[2]]
+                };
+                let t = place(target);
                 call(image + SET_COORDS_NO_OFFSET, &[me[0], me[1], t[0], t[1], 0, 0, 0, 0]);
             }
             on
         };
         if let Some(p) = w.put_at.take() {
             hold(image, boat);
-            let on = jump(p, w);
+            let on = jump(p, h, w);
             w.voyage = None;
             tracing::info!("cruise test: the ship put at ({:.0} {:.0}), he with her {on}", p[0], p[1]);
         }
@@ -1631,27 +1859,51 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             deck_map(image, m);
         }
         if let Some((i, skip)) = w.sail.take() {
-            if skip {
+            if skip && DESTS[i].key != WAYPOINT_KEY {
                 let end = *DESTS[i].route.last().unwrap_or(&[b[0], b[1]]);
                 hold(image, boat);
                 if w.pilot.take().is_some() {
                     call(image + FADE_REVOKE, &[u64::from(joaat(PILOT_FADE)), 600, 0]);
                 }
-                let on = jump(end, w);
+                let on = jump(end, h, w);
                 tracing::info!("cruise: skipped to the arrival at {}, he with her {on}", DESTS[i].name);
                 w.plan = vec![end];
                 w.voyage = Some((i, 0, now, now));
                 // The position above still belongs to the previous leg.
                 return;
             } else if w.mode == Mode::Deck || matches!(w.mode, Mode::Below(_)) {
+                // Resolve first. A missing or unreachable marker must leave
+                // an existing voyage and its steering state untouched.
+                let (course, message) = if DESTS[i].key == WAYPOINT_KEY {
+                    let active = call(image + MARKED, &[])[0] & 255 != 0;
+                    let mark = active.then(|| {
+                        let p = unplace(&call(image + MARKER, &[]));
+                        [p[0], p[1]]
+                    });
+                    match waypoint_course([b[0], b[1]], mark) {
+                        Ok(command) => command,
+                        Err(reason) => {
+                            tracing::info!("cruise: waypoint refused: {reason}");
+                            menu::status(reason.to_owned());
+                            w.notice = Some((reason.to_owned(), now + 6000));
+                            return;
+                        }
+                    }
+                } else {
+                    (plan(i, b), format!("The captain sets course for {}.", DESTS[i].name))
+                };
                 call(image + FREEZE, &[boat[0], boat[1], 0]);
                 call(image + SET_BOAT_ANCHOR, &[boat[0], boat[1], 0]);
                 call(image + ENGINE_ON, &[boat[0], boat[1], 1, 1, 0]);
-                w.plan = plan(i, b);
+                w.plan = course;
+                w.look_next = now;
                 w.progress = Some(([b[0], b[1]], now));
                 w.detour = None;
                 w.voyage = Some((i, 0, now, now));
-                w.notice = Some((format!("The captain sets course: {}.", DESTS[i].name), now + 5000));
+                if DESTS[i].key == WAYPOINT_KEY {
+                    menu::status(message.clone());
+                }
+                w.notice = Some((message, now + 5000));
                 tracing::info!("cruise: the captain sails to {} by {:?}", DESTS[i].name, w.plan.iter().map(|p| (p[0] as i32, p[1] as i32)).collect::<Vec<_>>());
             }
         }
@@ -1663,7 +1915,8 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         // The harbour pilot's leg: a fade out, the ship put at the other end,
         // a fade in (CAMERA::_INITIATE_SCREEN_FADE_OUT / _REVOKE_SCREEN_FADE_OUT,
         // keyed by this script thread and our request name).
-        if k > 0 && pilot_leg(w.plan[k - 1], target) && w.pilot.is_none() && flat(b, [target[0], target[1], 0.0]) > WAYPOINT_NEAR {
+        if DESTS[i].key != WAYPOINT_KEY && k > 0 && pilot_leg(w.plan[k - 1], target) && w.pilot.is_none() && flat(b, [target[0], target[1], 0.0]) > WAYPOINT_NEAR {
+            super::stretch::rig_steer(boat, None, now);
             let inward = target == PILOT_BASIN;
             call(image + FORWARD_SPEED, &[boat[0], boat[1], f(0.0), 0]);
             call(image + FADE_OUT, &[u64::from(joaat(PILOT_FADE)), 600, 0, 0, 0, 0, 0, 0]);
@@ -1679,8 +1932,8 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             w.progress = Some(([b[0], b[1]], now));
             match stage {
                 0 if now >= t0 + 900 => {
-                    let on = jump(to, w);
                     let hd = if inward { PILOT_BASIN_HEADING.to_radians() } else { (-(w.plan.get(k + 1).map_or(to[0], |p| p[0]) - to[0])).atan2(w.plan.get(k + 1).map_or(to[1] + 1.0, |p| p[1]) - to[1]) };
+                    let on = jump(to, hd, w);
                     let rot = place([0.0, 0.0, hd]);
                     call(image + SET_ROTATION, &[boat[0], boat[1], rot[0], rot[1], 2, 1]);
                     w.pilot = Some((1, now, to, inward));
@@ -1705,7 +1958,9 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             return;
         }
         let d = flat(b, [target[0], target[1], 0.0]);
-        if d < WAYPOINT_NEAR {
+        let custom = DESTS[i].key == WAYPOINT_KEY;
+        let near = if custom { 18.0 } else { WAYPOINT_NEAR };
+        if d < near {
             if k + 1 < w.plan.len() {
                 w.voyage = Some((i, k + 1, since, now));
                 return;
@@ -1713,7 +1968,13 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             hold(image, boat);
             remember(b, h);
             w.voyage = None;
-            w.notice = Some((format!("We have arrived: {}.", DESTS[i].name), now + 6000));
+            let arrival = if custom {
+                tracing::info!("cruise: waypoint stop at ({:.1} {:.1}), {d:.1} m from planned stop", b[0], b[1]);
+                "The captain has anchored at the end of your route.".to_owned()
+            } else {
+                format!("We have arrived: {}.", DESTS[i].name)
+            };
+            w.notice = Some((arrival, now + 6000));
             crate::shophome::ask_save();
             tracing::info!("cruise: arrived at {} after {} s", DESTS[i].name, (now - since) / 1000);
             return;
@@ -1745,6 +2006,17 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
                         w.detour = None;
                     }
                 }
+                None if custom => {
+                    hold(image, boat);
+                    remember(b, h);
+                    w.voyage = None;
+                    w.progress = None;
+                    w.detour = None;
+                    w.notice = Some(("Shallow water ahead. The captain has stopped. Choose another waypoint.".into(), now + 6000));
+                    crate::shophome::ask_save();
+                    tracing::info!("cruise: waypoint course stopped in shallow water at {b:.1?}");
+                    return;
+                }
                 None => {
                     // Nothing clear: held on course; the stall rule stops her.
                     w.detour = None;
@@ -1759,14 +2031,27 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         while diff < -std::f32::consts::PI {
             diff += 2.0 * std::f32::consts::PI;
         }
-        let step = (TURN_RATE.to_radians() * 0.05).min(diff.abs()) * diff.signum();
-        let rot = place([0.0, 0.0, h + step]);
-        call(image + SET_ROTATION, &[boat[0], boat[1], rot[0], rot[1], 2, 1]);
         // (LARP_CRUISE_SURVEY_SPEED=<m/s>: a faster run along new routes, tests.)
         let pace = super::switch("LARP_CRUISE_SURVEY_SPEED").and_then(|v| v.parse::<f32>().ok()).unwrap_or(MAX_SPEED_MS);
         // Slow while she turns hard (run 692: a 176-degree turn at full speed
         // carried her 280 m the wrong way first).
-        let pace = if diff.abs() > 0.8 { pace.min(3.0) } else { pace };
+        // A marker can be very close and directly astern. Limit the
+        // turning radius so the ship can finish a short leg without
+        // circling the destination or drifting far off the charted line.
+        let pace = if custom {
+            waypoint_speed(pace, d, diff)
+        } else {
+            // Ease from turning speed over the last part of the turn.
+            // Stay at the old low limit for sharp changes of course.
+            let t = ((0.8 - diff.abs()) / 0.32).clamp(0., 1.);
+            let slow = pace.min(3.);
+            slow + (pace - slow) * t * t * (3. - 2. * t)
+        };
+        if !walkway::enabled() || !super::stretch::rig_steer(boat, Some((want, pace)), now) {
+            let step = (TURN_RATE.to_radians() * 0.05).min(diff.abs()) * diff.signum();
+            let rot = place([0.0, 0.0, h + step]);
+            call(image + SET_ROTATION, &[boat[0], boat[1], rot[0], rot[1], 2, 1]);
+        }
         call(image + FORWARD_SPEED, &[boat[0], boat[1], f(pace), 0]);
         let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
         // Out of the water (the forward speed set on every tick could push
@@ -1910,6 +2195,7 @@ unsafe fn put(image: usize, me: [u64; 2], at: [f32; 3], heading: f32) {
 
 /// Stop the live helm boat and hold it still enough to walk at rest.
 unsafe fn hold(image: usize, boat: [u64; 2]) {
+    super::stretch::rig_steer(boat, None, 0);
     // SAFETY: the maker checked the boat is live this tick.
     unsafe {
         call(image + FORWARD_SPEED, &[boat[0], boat[1], f(0.0), 0]);
@@ -1943,6 +2229,10 @@ fn remember(b: [f32; 3], h: f32) {
 /// # Safety
 /// As `call`, on the maker thread.
 unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
+    unsafe {
+        w.crew.clear(image);
+        w.cash.clear(s, now);
+    }
     super::stretch::rig_clear();
     if let Some(l) = w.levels.take() { l.expire(s, now); }
     w.walk = None;
@@ -1985,8 +2275,9 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
         // SAFETY: by contract; our own ped.
         unsafe {
             let e = w.captain.1;
-            if call(image + DOES_EXIST, &[e[0], e[1]])[0] & 0xff != 0 {
+            if crew::live(image, e, mm3(CAPTAIN_MODEL)) {
                 call(image + SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
+                if walkway::enabled() { call(image + FREEZE, &[e[0], e[1], 0]); }
                 let mut handle = e;
                 call(image + DELETE_PED, &[handle.as_mut_ptr() as u64]);
             }
@@ -2035,6 +2326,11 @@ pub(super) unsafe fn tests(world: u64) {
         tracing::info!("cruise test: {what}");
         match what.trim() {
             "buy" | "aboard" | "ashore" => ask(KEY),
+            w if w.starts_with("ship:") => {
+                if let Some(pack) = PACKS.iter().find(|p| p.group == w) {
+                    ask(pack.key);
+                }
+            }
             "helm" => helm_pressed(),
             "below" => pressed(2),
             "suite" => pressed(10 + SUITE as u8),
@@ -2065,7 +2361,9 @@ pub(super) unsafe fn tests(world: u64) {
             "lift" => {
                 // As the stop's line where he is.
                 let mode = WORLD.lock().unwrap_or_else(|e| e.into_inner()).mode;
-                if let Mode::Below(r) = mode {
+                if mode == Mode::Deck {
+                    pressed(levels::LIFT);
+                } else if let Mode::Below(r) = mode {
                     pressed(match ROOMS[r].go {
                         Go::Up => 10 + ROOMS.len() as u8,
                         Go::To(to) => 10 + to as u8,
@@ -2087,7 +2385,55 @@ pub(super) unsafe fn tests(world: u64) {
 
 #[cfg(test)]
 mod voyage_tests {
-    use super::{plan, DESTS};
+    use super::{plan, waypoint_course, waypoint_speed, WAYPOINT_KEY, DESTS};
+
+    #[test]
+    fn captain_stays_at_the_helm_independently_of_passenger_support() {
+        let mount = super::captain_mount([1, 2], super::PROMENADE_Z);
+        let [f, r, z] = mount.loc;
+        for heading in [0_f32, 90., 187., 359.] {
+            let boat = [31., -52., 0.];
+            let h = heading.to_radians();
+            let p = super::deck::world(boat, h, [f, r], z);
+            let [forward, right, _] = super::deck::local(p, boat, h);
+            assert!((right - 1.20).abs() < 0.001 && (forward - 1.).abs() < 0.001);
+            assert!((p[2] - 37.68).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn ship_pack_keys_and_old_save_flags_are_independent() {
+        use super::super::{group_bit, fixture_default, fixture_merge, legacy_known};
+        use super::{KEY, PACKS, pack_of};
+        let old = 0xffff_84ff;
+        for (n, p) in PACKS.iter().enumerate() {
+            assert_eq!(p.key, 0x4352_5401 + n as u32);
+            assert_eq!(pack_of(p.key), Some(n));
+            let bit = group_bit(p.group).unwrap();
+            assert_eq!(bit, [15,16,17,20,21,22][n]);
+            let mask = 1u32 << bit;
+            assert_eq!(fixture_default(KEY) & mask, 0);
+            for known in [legacy_known(KEY, old), (1 << 20) - 1] {
+                assert_eq!(fixture_merge(KEY, old, known) & mask != 0, n < 3);
+            }
+            assert_eq!(fixture_merge(KEY, mask, mask) & mask, mask);
+        }
+    }
+
+    #[test]
+    fn captain_preserves_existing_rows_and_validates_new_orders() {
+        let home = [1487.9, -2318.2];
+        let keys: Vec<_> = DESTS.iter().map(|d| d.key).collect();
+        assert_eq!(keys, (0x4352_5501..=WAYPOINT_KEY).collect::<Vec<_>>());
+        assert!(waypoint_course(home, None).is_err());
+        assert!(waypoint_course(home, Some([0., 0.])).is_err());
+        let (route, notice) = waypoint_course(home, Some([2100., -750.])).unwrap();
+        assert_eq!(route.last(), Some(&[2350., -750.]));
+        assert!(notice.contains("250 m"));
+        assert_eq!(waypoint_speed(12., 360., 0.), 12.);
+        assert!(waypoint_speed(12., 360., 2.) <= 1.5);
+        assert!(waypoint_speed(12., 19., 0.) < 1.5);
+    }
 
     #[test]
     fn a_voyage_goes_back_along_the_route_it_is_on() {

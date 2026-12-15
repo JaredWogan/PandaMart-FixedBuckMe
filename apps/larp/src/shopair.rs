@@ -81,6 +81,11 @@ const AIRCRAFT: &str = "swift";
 const PILOT: &str = "s_m_x_aa_yachtcaptainmid_00";
 
 static FLIGHT: Mutex<Option<Flight>> = Mutex::new(None);
+
+pub(super) fn is_mod_actor(ped: Entity) -> bool {
+    super::staff::protected_by(&FLIGHT, |flight| flight.as_ref().is_some_and(|f| f.pilot == ped))
+}
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
@@ -304,7 +309,7 @@ fn candidate(origin: Pos, pickup: bool, i: usize) -> Pos {
 
 // As in shopphotos::ground and shopphotos::sight. A missing probe result
 // must never be taken as permission to put the skids on the ground.
-unsafe fn ground(image: usize, p: Pos) -> Option<f32> {
+pub(super) unsafe fn ground(image: usize, p: Pos) -> Option<f32> {
     let (mut z, mut normal) = ([0u64; 4], [0u64; 4]);
     let q = place(p);
     // SAFETY: maker thread, outputs each have room for a whole vector.
@@ -315,7 +320,7 @@ unsafe fn ground(image: usize, p: Pos) -> Option<f32> {
 
 /// Keep the result code so an unfinished probe can be distinguished from
 /// an obstruction. Neither permits landing.
-unsafe fn probe(image: usize, a: Pos, b: Pos, ignore: Entity) -> Result<(), u32> {
+pub(super) unsafe fn probe(image: usize, a: Pos, b: Pos, ignore: Entity) -> Result<(), u32> {
     let (a, b) = (place(a), place(b));
     let (mut hit, mut end, mut normal, mut entity) = ([0u64; 4], [0u64; 4], [0u64; 4], [0u64; 4]);
     // SAFETY: synchronous LOS probe, including its ignored two-cell entity.

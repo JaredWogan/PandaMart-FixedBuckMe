@@ -59,8 +59,8 @@
 //!
 //! Rooms are data (`parse`; shoprooms.txt built in, LARP_ROOMS_FILE replaces
 //! it; its header lists every line kind). A room's shell interior is pinned
-//! within 40 m and waited for; `private` rooms hide the game's people while
-//! the player is in them. A room may be BOUND TO A HOME (`home <key> enter
+//! within 40 m and waited for. Owned shells share a population pass with
+//! the grounds. A room may be BOUND TO A HOME (`home <key> enter
 //! x y z h`): shopentry.rs's Hold Y door then lands the player at `enter`,
 //! `prepare` makes the room first (the door waits for `prepared`, at most
 //! its 8 s), and the room exists only through that door. Leaving deletes the
@@ -128,6 +128,8 @@ pub(crate) mod fitness;
 mod air;
 #[path = "shoprides.rs"]
 pub(crate) mod rides;
+#[path = "shophangar.rs"]
+pub(crate) mod hangar;
 
 #[path = "shopbribes.rs"]
 pub(crate) mod bribes;
@@ -181,8 +183,6 @@ const ACTIVATE_SET: Addr = Addr(0x3e8_2440);
 const DEACTIVATE_SET: Addr = Addr(0x3e9_3140);
 /// GET_INTERIOR_LOCATION_AND_NAMEHASH (interior, place*, hash*).
 const INTERIOR_LOCATION: Addr = Addr(0x3e8_5eb0);
-/// SET_PED_DENSITY_MULTIPLIER_THIS_FRAME (f32), CLEAR_AREA (place 2, radius, flags).
-const PED_DENSITY: Addr = Addr(0x4bd_8960);
 /// START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE (from 2, to 2, flags,
 /// ignore entity 2, options) and GET_SHAPE_TEST_RESULT (handle, hit*, end*,
 /// normal*, entity*, bool) [D: 0x144462e00, 0x14445f390].
@@ -307,10 +307,6 @@ fn managed_points(arr: usize) -> Vec<[u64; 2]> {
 /// The title's entity -> script handle (entity*, out 16 bytes, 2 = make one
 /// if it has none) [D: FUN_1402a6520, as GET_CLOSEST_OBJECT_OF_TYPE uses it].
 const ENTITY_HANDLE: Addr = Addr(0x2a_6520);
-/// SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, _SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME (f32 each).
-const SCENARIO_DENSITY: Addr = Addr(0x4bd_b5e0);
-const AMBIENT_DENSITY: Addr = Addr(0x4bd_bd40);
-const CLEAR_AREA: Addr = Addr(0x3e8_2f40);
 /// REQUEST_IPL_HASH, REMOVE_IPL, IS_IPL_ACTIVE_HASH (u64: mm3 of the name).
 const REQUEST_IPL: Addr = Addr(0x446_9f30);
 const REMOVE_IPL: Addr = Addr(0x446_9d40);
@@ -1636,6 +1632,13 @@ pub(crate) unsafe fn entity_handle(image: usize, entry: usize) -> [u64; 2] {
 static NEAR_MODEL: AtomicU64 = AtomicU64::new(0);
 
 fn near(image: usize, at: [f32; 3], radius: f32, why: &str) {
+    near_pool(image, at, radius, why, false);
+}
+
+// Test-only census. Sample the whole oriented hull at each streaming location.
+// An origin inside the margin might still belong to the pier or to a visitor.
+fn near_pool(image: usize, at: [f32; 3], radius: f32, why: &str, ship: bool) {
+    let mut omitted = 0usize;
     let pools = POOLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut counts: HashMap<(u8, u64), (u32, [f32; 3])> = HashMap::new();
     let mut lines = 0;
@@ -1657,9 +1660,20 @@ fn near(image: usize, at: [f32; 3], radius: f32, why: &str) {
             let arch = u64_at(&b, 0x20) as usize;
             let key = read_u64(arch + 0x60).unwrap_or(0);
             let kind = b.get(0x30).copied().unwrap_or(0);
+            if ship {
+                let (dx, dy) = (pos[0] - at[0], pos[1] - at[1]);
+                if (-0.9659258 * dx + 0.258819 * dy).abs() > 165.0
+                    || (0.258819 * dx + 0.9659258 * dy).abs() > 28.0
+                    || !(-9.0..=70.0).contains(&pos[2])
+                {
+                    continue;
+                }
+            }
             let c = counts.entry((kind, key)).or_insert((0, pos));
             c.0 += 1;
-            if lines < 3000 && !matches!(kind, 9 | 10 | 12 | 13) {
+            if ship && lines >= 30_000 {
+                omitted += 1;
+            } else if ship || (lines < 3000 && !matches!(kind, 9 | 10 | 12 | 13)) {
                 lines += 1;
                 tracing::info!(
                     "rooms near ({why}): pool title+{:#x} #{i} type {kind} vt title+{:#x} model {key:#x} at ({:.2} {:.2} {:.2}) {:.1} m | +0x40 {}",
@@ -1676,7 +1690,9 @@ fn near(image: usize, at: [f32; 3], radius: f32, why: &str) {
     }
     let mut list: Vec<_> = counts.into_iter().collect();
     list.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
-    if let Some(((_, key), _)) = list.iter().find(|((kind, key), _)| *kind == 4 && *key != 0) {
+    if ship {
+        tracing::info!("ship census: {why} recorded {lines} omitted {omitted}");
+    } else if let Some(((_, key), _)) = list.iter().find(|((kind, key), _)| *kind == 4 && *key != 0) {
         NEAR_MODEL.store(*key, Ordering::Relaxed);
     }
     tracing::info!(
@@ -1684,6 +1700,73 @@ fn near(image: usize, at: [f32; 3], radius: f32, why: &str) {
         list.len(),
         list.iter().take(80).map(|((k, m), (n, p))| format!("{k}:{m:#x} x{n} ({:.1} {:.1} {:.1})", p[0], p[1], p[2])).collect::<Vec<_>>().join(", ")
     );
+}
+
+// Local dock survey, only enabled by the offline collision test. Rows are 0.5 m
+// apart in the same boat frame as the fixture inventory. Height is centimetres
+// relative to the selected surface. Hits above the target flag obstructions.
+unsafe fn ship_collision_scan(image: usize, world: u64) {
+    static ROW: AtomicU64 = AtomicU64::new(0);
+    // World second, label, forward limits in metres, reference height.
+    let passes = [
+        (21, "stern", -180, -78, 36.76),
+        (29, "sun", -175, -53, 39.76),
+        (38, "pool", -175, -110, 37.86),
+        (51, "mid", -86, 18, 36.76),
+        (59, "fore", 8, 105, 36.76),
+        (67, "theatre", -16, 86, 33.76),
+        (75, "upper", -60, 85, 39.76),
+        (91, "approach", 48, 142, 15.76),
+        (99, "pad", 73, 142, 18.32),
+        (111, "cabins", 20, 95, 9.53),
+        (123, "lobby", -156, -76, 9.53),
+        (130, "passage", -140, -63, 6.43),
+    ];
+    let mut done = ROW.load(Ordering::Relaxed);
+    let Some(&(at, area, first, last, z)) = passes.get((done >> 32) as usize) else { return };
+    if world < at * 1000 { return; }
+    let mut index = done as i32;
+    for _ in 0..4 {
+        let f = first as f32 + 0.5 * index as f32;
+        let mut row = String::with_capacity(321);
+        for col in -32..=74 {
+            let r = col as f32 * 0.5;
+            let x = 331.25 - 0.9659258 * (f + 34.) + 0.258819 * (r - 8.);
+            let y = -289.47 + 0.258819 * (f + 34.) + 0.9659258 * (r - 8.);
+            // Static map only. The second test crosses the cell at shin and
+            // chest level so a thin rail cannot disappear between two nodes.
+            let floor = unsafe { ray(image, [x, y, z + 1.90], [x, y, z - 0.65], 1) };
+            if let Some((_, hit)) = floor.filter(|(_, hit)| hit[2].is_finite()) {
+                let dz = (hit[2] - z) * 100.;
+                let mut clear = dz.abs() <= 38.;
+                if clear {
+                    for h in [hit[2] + 0.39, hit[2] + 1.14] {
+                        for (dx, dy) in [(0.41, 0.11), (-0.11, 0.41)] {
+                            if unsafe { ray(image, [x-dx, y-dy, h], [x+dx, y+dy, h], 1) }.is_some() {
+                                clear = false;
+                                break;
+                            }
+                        }
+                        if !clear { break; }
+                    }
+                }
+                let code = (dz.round() as i32 + 80).clamp(0, 300) + if clear { 0 } else { 512 };
+                use std::fmt::Write;
+                let _ = write!(row, "{code:03x}");
+            } else {
+                row.push_str("...");
+            }
+        }
+        tracing::info!("ship surface: {area} {f:.1} {z:.2} {row}");
+        index += 1;
+        done += 1;
+        if index > 2 * (last - first) {
+            tracing::info!("ship surface: finished {area} {index} rows world {world}");
+            done = ((done >> 32) + 1) << 32;
+            break;
+        }
+    }
+    ROW.store(done, Ordering::Relaxed);
 }
 
 /// The set hashes of an interior, quietly (for `auto`).
@@ -2124,27 +2207,48 @@ pub(crate) const FIXTURES_SOLD: bool = true;
 
 /// The groups (bit = place in the list; new groups only at the end, the
 /// saved flags keep their bits). "bed" is never switched off.
-pub(crate) const FIXTURE_GROUPS: [&str; 20] = ["bed", "fridge", "shower", "workout:kettlebell", "workout:bench", "workout:treadmill", "snacks", "workout:kettlebell2", "tv", "wardrobe", "decor", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler"];
+pub(crate) const FIXTURE_GROUPS: [&str; 23] = ["bed", "fridge", "shower", "workout:kettlebell", "workout:bench", "workout:treadmill", "snacks", "workout:kettlebell2", "tv", "wardrobe", "decor", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash"];
 
 /// Packs no home had before they were sold: off by default, also in a home
 /// (or garage) owned before this version.
-const LOOK_GROUPS: [&str; 11] = ["tv", "wardrobe", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler"];
+const LOOK_GROUPS: [&str; 14] = ["tv", "wardrobe", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash"];
 
-/// (home key, group bit, the prop) for every grouped prop of the table.
-static FIXTURE_PROPS: Mutex<Vec<(u32, u8, Extra)>> = Mutex::new(Vec::new());
+/// `unless` swaps out base furniture only while its replacement is
+/// installed. Both halves use the same bit and the normal live extras diff.
+#[derive(Clone, Copy)]
+struct FixtureRule {
+    bit: u8,
+    installed: bool,
+}
+
+impl FixtureRule {
+    fn parse(options: &[&str]) -> Option<Self> {
+        options.windows(2).find_map(|pair| {
+            let installed = match pair[0] {
+                "group" => true,
+                "unless" => false,
+                _ => return None,
+            };
+            Some(Self { bit: group_bit(pair[1])?, installed })
+        })
+    }
+
+    fn visible(self, flags: u32) -> bool {
+        (flags & (1 << self.bit) != 0) == self.installed
+    }
+}
+
+static FIXTURE_PROPS: Mutex<Vec<(u32, FixtureRule, Extra)>> = Mutex::new(Vec::new());
 /// home key -> its flags where they differ from the default.
 static FIXTURE_FLAGS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
-/// Groups a home has off by default: the second of two that share a corner
-/// (the condo's window corner takes the kettlebells or the treadmill,
-/// design\all-homes.txt revision 2).
-const OFF_BY_DEFAULT: [(u32, &str); 1] = [(0x5c9c_70e7, "workout:treadmill")];
-
-/// A home's flags when the save holds none: every group on (but those of
-/// OFF_BY_DEFAULT).
-fn fixture_default(home: u32) -> u32 {
-    let looks = LOOK_GROUPS.iter().filter_map(|g| group_bit(g)).fold(u32::MAX, |f, b| f & !(1 << b));
-    OFF_BY_DEFAULT.iter().filter(|x| x.0 == home).filter_map(|x| group_bit(x.1)).fold(looks, |f, b| f & !(1 << b))
+/// Old saves without a fixture line retain the original furnishings.
+/// An absent bit cannot grant new workout packs. Explicit paid bits,
+/// including retired heavy weights at small homes, still win on restore.
+fn fixture_default(_home: u32) -> u32 {
+    LOOK_GROUPS.iter().copied()
+        .chain(["workout:bench", "workout:treadmill", "workout:kettlebell2"])
+        .filter_map(group_bit).fold(u32::MAX, |f, b| f & !(1 << b))
 }
 
 /// A home was just bought (shop.rs): with FIXTURES_SOLD it has its bed only
@@ -2169,7 +2273,16 @@ pub(crate) fn fixture_groups_of(home: u32) -> Vec<&'static str> {
     let _ = table();
     let props = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner());
     // (The staff groups have no props: a home with a place for that role has it.)
-    FIXTURE_GROUPS.iter().enumerate().skip(1).filter(|(b, g)| props.iter().any(|x| x.0 == home && usize::from(x.1) == *b) || staff::has_place(home, g)).map(|(_, g)| *g).collect()
+    FIXTURE_GROUPS.iter().enumerate().skip(1).filter(|(b, g)| props.iter().any(|x| x.0 == home && x.1.installed && usize::from(x.1.bit) == *b) || staff::has_place(home, g)).map(|(_, g)| *g).collect()
+}
+
+/// Position and orientation of the same wardrobe that the room spawns.
+pub(crate) fn wardrobe_at(home: u32) -> Option<([f32; 3], f32)> {
+    let _ = table();
+    let bit = group_bit("wardrobe")?;
+    FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .find(|(key, group, prop)| *key == home && group.installed && group.bit == bit && prop.model == mm3("prop_am_wardrobe_01a"))
+        .map(|(_, _, prop)| (prop.at, prop.heading))
 }
 
 fn group_bit(group: &str) -> Option<u8> {
@@ -2212,10 +2325,18 @@ pub(crate) fn set_fixture(home: u32, group: &str, on: bool) -> bool {
 /// A home whose fixture flags changed since its room's hides were worked out.
 static HIDES_DIRTY: AtomicU32 = AtomicU32::new(0);
 
-/// The grouped props of `home` whose group is on, as its channel-1 extras.
+// A disabled gym must not leave a hovering barbell or remove the
+// dining table. Keep the purchased flags intact for the next launch.
+fn display_flags(flags: u32, gym: bool) -> u32 {
+    if gym { return flags; }
+    FIXTURE_GROUPS.iter().enumerate().filter(|(_, name)| name.starts_with("workout:"))
+        .fold(flags, |mask, (bit, _)| mask & !(1 << bit))
+}
+
+/// The grouped props visible at home, as its channel-1 extras.
 fn fixtures_to_extras(home: u32) {
-    let flags = fixture_flags(home);
-    let list: Vec<Extra> = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|x| x.0 == home && flags >> x.1 & 1 == 1).map(|x| x.2.clone()).collect();
+    let flags = display_flags(fixture_flags(home), gym_ready());
+    let list: Vec<Extra> = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|x| x.0 == home && x.1.visible(flags)).map(|x| x.2).collect();
     set_extras_on(home, 1, list);
 }
 
@@ -2481,8 +2602,6 @@ struct Rooms {
     /// Props asked to go: entity, model, when (checked 1.5 s later: the
     /// delete is not immediate, run 142).
     going: Vec<([u64; 2], u64, u64)>,
-    /// The game's people hidden in a private room (to show again on leaving).
-    hidden: Vec<[u64; 2]>,
     /// The shell's own objects taken out (hide lines): handle and where it
     /// stood; put back on leaving.
     stripped: Vec<([u64; 2], [f32; 3])>,
@@ -2495,12 +2614,11 @@ struct Rooms {
     /// (a frame of it), and the frames after.
     cam_due: Option<u64>,
     cam_shots: Vec<u64>,
-    /// The room's people were last cleared (ms).
-    cleared: u64,
     /// The script camera made on the maker thread (0: none), and whether it
     /// is the one drawn.
     cam: i32,
     cam_on: bool,
+    lift_cam: Option<i32>,
     /// LARP_ROOMS_ALONE: models shown one at a time (see `alone`).
     alone: Option<Alone>,
     /// LARP_ROOMS_SHOTS: script-camera frames (see `shots`).
@@ -2632,13 +2750,9 @@ pub(crate) struct Room {
     /// Model key, place, heading, and whether it stays where it is put
     /// (`nosnap`; else it is dropped onto the surface below).
     pub(crate) props: Vec<(u64, [f32; 3], f32, bool)>,
-    /// Keep the game's people out while the player is in (CLEAR_AREA of
-    /// peds and the ped density at 0 each frame).
+    /// Legacy layout flag. Deed ownership now controls guest removal.
     pub(crate) private: bool,
-    /// The business this room is (business.rs key): private only while its
-    /// owner has made it so; the game's own staff (mission entities: the
-    /// club's dancers, bar staff and clerk) stay, and only people in the
-    /// club's own interior are hidden (not those outside its door).
+    /// The business this room is (business.rs key).
     pub(crate) business: Option<u32>,
     /// The mod-made home this room is (shopentry.rs WAYS key): its Hold Y
     /// door leads to `enter` (place, heading) instead of the way's own
@@ -2727,7 +2841,7 @@ pub(crate) fn parse(text: &str) -> Vec<Room> {
                 let model = w.get(1).and_then(|m| if m.starts_with("0x") { hexnum(m) } else { Some(mm3(&m.to_ascii_lowercase())) });
                 if let (Some(room), Some(model), Some(x), Some(y), Some(z), Some(h)) = (rooms.last_mut(), model, f(2), f(3), f(4), f(5)) {
                     let nosnap = w[6..].contains(&"nosnap");
-                    let group = w.iter().position(|t| *t == "group").and_then(|i| w.get(i + 1)).and_then(|g| group_bit(g));
+                    let group = FixtureRule::parse(&w[6..]);
                     match (group, room.home) {
                         // A switchable fixture of a home: made as an extra.
                         (Some(b), Some(home)) => FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).push((home, b, Extra { model, at: [x, y, z], heading: h, nosnap, tilt: 0.0 })),
@@ -2796,6 +2910,8 @@ pub(crate) fn tick(image: usize, handler: usize) {
         return;
     }
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    // SAFETY: on the current script callback, before maker-thread throttling.
+    unsafe { palmer::compound_tick(image, handler, now) };
     // The thread census sees every call (not only one per 100 ms).
     if CENSUS.load(Ordering::Relaxed) {
         // SAFETY: two argument-less natives on the hook's script thread.
@@ -2883,13 +2999,11 @@ pub(crate) fn tick(image: usize, handler: usize) {
             save_at: times("LARP_ROOMS_SAVE"),
             save_watch: 0,
             entered: 0,
-            cleared: 0,
             stopped: false,
             guard_refusing: false,
             pinned: None,
             ready: false,
             going: Vec::new(),
-            hidden: Vec::new(),
             stripped: Vec::new(),
             strip_at: Vec::new(),
             ready_at: None,
@@ -2897,6 +3011,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
             cam_shots: Vec::new(),
             cam: 0,
             cam_on: false,
+            lift_cam: None,
             alone: alone_switch(),
             shots: shots_switch(),
         };
@@ -2971,6 +3086,14 @@ pub(crate) fn prepare(key: u32) {
     if let Some(i) = table().iter().position(|r| r.home == Some(key)) {
         *PREPARE.lock().unwrap_or_else(|e| e.into_inner()) = Some((i, None));
         tracing::info!("rooms: {} to be made for its door", table()[i].name);
+    }
+}
+
+/// Drop only the timed-out door request. Another room may have been requested since.
+pub(crate) fn cancel_prepare(key: u32) {
+    let mut prep = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
+    if prep.is_some_and(|(i, _)| table().get(i).and_then(|r| r.home) == Some(key)) {
+        *prep = None;
     }
 }
 
@@ -4090,6 +4213,21 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                     tracing::info!("place: ({:.2} {:.2} {:.2}) heading {hd:.0}, interior {interior:#x} (world {world})", pos[0], pos[1], pos[2]);
                 }
             }
+            if switch("LARP_CRUISE_SURFACES").as_deref() == Some("1") {
+                ship_collision_scan(image, world);
+            }
+            if switch("LARP_CRUISE_SCAN").as_deref() == Some("1") {
+                static SHIP_SCAN: AtomicU64 = AtomicU64::new(0);
+                let pass = SHIP_SCAN.load(Ordering::Relaxed);
+                if pass < 8 && world >= 22_000 + pass * 11_000 {
+                    SHIP_SCAN.store(pass + 1, Ordering::Relaxed);
+                    if POOLS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                        census(image);
+                    }
+                    tracing::info!("ship census: observer {pos:?} world {world}");
+                    near_pool(image, [317.96, -283.34, 30.0], 180.0, &format!("ship scan {}", pass + 1), true);
+                }
+            }
             // LARP_RAY_ENTITY=<label>:<x>,<y>,<z from>,<z to>@<world s>|... (E1):
             // a ray down; what it hit: place, entity handle, model, entity type.
             if let Some(v) = switch("LARP_RAY_ENTITY") {
@@ -4379,6 +4517,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 if let Some(native) = s.maker.as_ref().map(|m| m.native) {
                     lot::maker_tick(image, native, me, now);
                     rides::tick(image, native, me, now);
+                    hangar::tick(image, native, me, now);
                 }
             }
             let asked: Vec<Extra> = std::mem::take(&mut *TEST_PROPS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -4571,18 +4710,25 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
         // circle (2026-12-13: Bayside's housekeeper stands 9.58 m from its
         // middle, its circle 9 m: standing by her for her meal tore the room
         // down and took her, run 932; its second kettlebell is 9.17 m out).
+        // Do not keep a private home active just because the pavement is
+        // within its radius. An interrupted entry or a save change can
+        // leave the owner at that spot with no current visit.
+        let active = crate::shopentry::inside_home();
+        let arriving = crate::shopentry::entering_home();
+        let visiting = |r: &Room| !r.home.is_some_and(crate::shopentry::needs_ready_room)
+            || active == r.home || arriving == r.home;
         let mut inside = s
             .room
             .filter(|&i| {
-                i < s.table.len()
+                i < s.table.len() && visiting(&s.table[i])
                     && (dist(pos, s.table[i].at) < s.table[i].radius + LEAVE_MARGIN
                         || (s.table[i].home == Some(doors::PENTHOUSE) && doors::terrace(pos)))
             })
             .or_else(|| {
                 (0..s.table.len()).find(|&i| {
                     let r = &s.table[i];
-                    dist(pos, r.at) < r.radius && (r.home.is_none() || s.room == Some(i) || prep_now == Some(i)
-                        || (r.home == Some(crate::shopentry::BELVILLE) && crate::shopentry::inside_home() == r.home))
+                    dist(pos, r.at) < r.radius && visiting(r) && (r.home.is_none() || s.room == Some(i) || prep_now == Some(i)
+                        || (r.home.is_some_and(crate::shopentry::needs_ready_room) && active == r.home))
                 })
             });
         // A room asked for by its door is "in" until the player arrives
@@ -4594,7 +4740,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                 // Done once the room is made (not merely "in": run 172, a
                 // home whose door is within the room's radius cleared the ask
                 // before the room was made, and it never was).
-                if s.room == Some(*i) || now > t0 + 20_000 {
+                if s.room == Some(*i) || !visiting(&s.table[*i]) || now > t0 + 20_000 {
                     *prep = None;
                 } else if inside.is_none() {
                     inside = Some(*i);
@@ -4611,7 +4757,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                 // 8 s in the room anyway.
                 let since = *s.away_since.get_or_insert(now);
                 let ready = shell != 0 && call(image + IS_INTERIOR_READY, &[u64::from(shell)])[0] & 0xff != 0;
-                if !ready && now < since + 8000 {
+                if !ready && (r.home.is_some_and(crate::shopentry::needs_ready_room) || now < since + 8000) {
                     return;
                 }
                 s.ready = ready;
@@ -4647,7 +4793,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                 // home's groups that are on (`hide ... group <name>`).
                 if let (Some(home), Some(orig)) = (s.table[i].home, table().get(i)) {
                     if !orig.group_hides.is_empty() {
-                        let flags = fixture_flags(home);
+                        let flags = display_flags(fixture_flags(home), gym_ready());
                         let on: Vec<&(u64, f32, bool, u8)> = orig.group_hides.iter().filter(|h| flags >> h.3 & 1 == 1).collect();
                         s.table[i].hides = orig.hides.iter().copied().chain(on.iter().filter(|h| !h.2).map(|h| (h.0, h.1))).collect();
                         s.table[i].maphides = orig.maphides.iter().copied().chain(on.iter().filter(|h| h.2).map(|h| (h.0, h.1))).collect();
@@ -4723,11 +4869,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                             }
                         }
                     }
-                    tracing::info!("rooms: out of {}: its {} props to delete, {} people shown again", s.table[i].name, s.props.iter().filter(|p| p.state != PropState::Deleted).count(), s.hidden.len());
-                    for h in std::mem::take(&mut s.hidden) {
-                        call(image + SET_ENTITY_VISIBLE, &[h[0], h[1], 1]);
-                        call(image + FREEZE_ENTITY_POSITION, &[h[0], h[1], 0]);
-                    }
+                    tracing::info!("rooms: out of {}: its {} props to delete", s.table[i].name, s.props.iter().filter(|p| p.state != PropState::Deleted).count());
                     s.room = None;
                     IN_ROOM.store(false, Ordering::Relaxed);
                     s.away_since = None;
@@ -4743,7 +4885,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                 if dirty != 0 && s.table[i].home == Some(dirty) {
                     HIDES_DIRTY.store(0, Ordering::Relaxed);
                     if let Some(orig) = table().get(i) {
-                        let flags = fixture_flags(dirty);
+                        let flags = display_flags(fixture_flags(dirty), gym_ready());
                         let on: Vec<&(u64, f32, bool, u8)> = orig.group_hides.iter().filter(|h| flags >> h.3 & 1 == 1).collect();
                         let hides: Vec<(u64, f32)> = orig.hides.iter().copied().chain(on.iter().filter(|h| !h.2).map(|h| (h.0, h.1))).collect();
                         let maphides: Vec<(u64, f32)> = orig.maphides.iter().copied().chain(on.iter().filter(|h| h.2).map(|h| (h.0, h.1))).collect();
@@ -4814,47 +4956,6 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                         }
                     }
                 }
-                // LARP_ROOMS_PRIVATE_AFTER=<ms>: privacy only that long after
-                // coming in (a test: a frame of the room as the game has it).
-                let after = switch("LARP_ROOMS_PRIVATE_AFTER").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                let private = s.table[i].private || s.table[i].business.is_some_and(crate::business::is_private);
-                // A business made open again while he is inside: its people
-                // shown again at once.
-                if !private && s.table[i].business.is_some() && !s.hidden.is_empty() {
-                    tracing::info!("rooms: {} open again: {} people shown again", s.table[i].name, s.hidden.len());
-                    for h in std::mem::take(&mut s.hidden) {
-                        call(image + SET_ENTITY_VISIBLE, &[h[0], h[1], 1]);
-                        call(image + FREEZE_ENTITY_POSITION, &[h[0], h[1], 0]);
-                    }
-                }
-                if private && now >= s.entered + after {
-                    // The game's people kept out: no new ones (the three
-                    // density multipliers at 0 this frame), and the room's
-                    // area cleared every 2 s (CLEAR_AREA, flags 0).
-                    let zero = u64::from(0f32.to_bits());
-                    call(image + PED_DENSITY, &[zero]);
-                    call(image + SCENARIO_DENSITY, &[zero]);
-                    call(image + AMBIENT_DENSITY, &[zero]);
-                    if now >= s.cleared + 2000 {
-                        let first = s.cleared < s.entered;
-                        s.cleared = now;
-                        let p = place(s.table[i].at);
-                        // (Not in a business: CLEAR_AREA could take its staff.)
-                        if s.table[i].business.is_none() {
-                            call(image + CLEAR_AREA, &[p[0], p[1], u64::from(s.table[i].radius.to_bits()), 0]);
-                        }
-                        // The people already in the room hidden and held still
-                        // (shown again when the player leaves): ped pool
-                        // entries within the room, not the player.
-                        let n = hide_people(image, &s.table[i], pos, &mut s.hidden);
-                        if first || n > 0 {
-                            tracing::info!("rooms: {} made private: {n} more people hidden ({} in all)", s.table[i].name, s.hidden.len());
-                        }
-                        if first {
-                            shot("private");
-                        }
-                    }
-                }
             }
             (None, None) => s.away_since = None,
         }
@@ -4911,58 +5012,130 @@ unsafe fn strip(image: usize, r: &Room, stripped: &mut Vec<([u64; 2], [f32; 3])>
     found
 }
 
-/// Hides the game's people inside room `r` (ped pool entries within its
-/// radius, not within 1.5 m of the player): a script handle for each
-/// (FUN_1402a6520), SET_ENTITY_VISIBLE off and FREEZE_ENTITY_POSITION on.
-/// Answers how many were hidden now.
-///
+// Keep only fixed survey coordinates here. Shell IDs are streamed and deeds
+// change on purchase, character change and reload, so resolve both live.
+#[derive(Clone, Copy)]
+struct InteriorSite {
+    site: palmer::Site,
+    at: [f32; 3],
+    radius: f32,
+}
+
+fn interior_sites() -> &'static [InteriorSite] {
+    use palmer::Site;
+    static SITES: std::sync::OnceLock<Vec<InteriorSite>> = std::sync::OnceLock::new();
+    SITES.get_or_init(|| {
+        let mut sites = Vec::new();
+        for way in &crate::shopentry::WAYS {
+            if crate::business::is_business(way.key) { continue; }
+            // Use the furnished shell even when the deed points to a
+            // different building (Vice Seven Condo and Sky Loft).
+            let (at, radius) = if let Some(room) = table().iter().find(|r| r.home == Some(way.key)) {
+                (room.at, room.radius)
+            } else {
+                let [x, y, z] = way.interior;
+                ([x, y, z + 1.], 10.)
+            };
+            sites.push(InteriorSite { site: Site::Way(way.key), at, radius });
+        }
+        // look146/interiors-named.tsv. A collection marker on a public
+        // sidewalk is not a valid interior probe. Two sites are open air.
+        for b in &crate::business::BUSINESSES {
+            let at = match b.name {
+                "Bump & Grind Coffee" => [-1381.42, 799.37, 4.66],
+                "The Rusty Anchor" => [-2255.13, -5267.83, 3.96],
+                "Vice Auto Customs" => [-1607.74, 396.21, 3.35],
+                "The Vault" => [-772.17, 473.88, 4.42],
+                "Delights Cabaret" => [-6373.51, 3575.68, 7.69],
+                "Dynamix Fitness" => [-357.85, 1508.49, 3.19],
+                "247 - Bayside" => [-422.30, 1623.83, 3.98],
+                "Electric Boulevard" => [-388.48, 1567.29, 3.11],
+                "Empowered Electronics" => [-1311.38, 2901.79, 11.42],
+                "Liquor Store" => [-1300.22, -403.22, 3.34],
+                "Peewees - Belville" => [-1383.94, 2881.83, 11.12],
+                "Salon Belle" => [-1307.10, 810.45, 6.54],
+                _ => continue,
+            };
+            let radius = if matches!(b.name, "Dynamix Fitness" | "The Vault") { 30. } else { 22. };
+            sites.push(InteriorSite { site: Site::Business(b.key), at, radius });
+        }
+        for (i, op) in crate::shopempire::OPS.iter().enumerate() {
+            let at = match op.name {
+                "Sunrise RV Park Trailer" => [-3494.15, -4516.91, 3.26],
+                "Northern Weed Grow" => [-1360.24, 7118.12, 32.18],
+                "June Warehouse" => [-6498.72, 3558.94, 5.20],
+                "Farm Fix Lab" => [-1189.91, 3744.78, 35.45],
+                "Palmer Fishing Dock" => [-5359.35, -3130.31, 4.18],
+                _ => continue,
+            };
+            sites.push(InteriorSite { site: Site::Operation(i), at, radius: 23. });
+        }
+        sites
+    })
+}
+
+fn nearby_interior(pos: [f32; 3]) -> Option<InteriorSite> {
+    // Resolve the nearest parcel before checking its deed. Do not reach
+    // through an unowned neighbour to the next owned motel room.
+    interior_sites().iter().copied().filter_map(|s| {
+        let d = dist(pos, s.at);
+        (d <= s.radius + 8.).then_some((d, s))
+    }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s)
+}
+
 /// # Safety
-/// As `call`.
-unsafe fn hide_people(image: usize, r: &Room, me: [f32; 3], hidden: &mut Vec<[u64; 2]>) -> usize {
-    let Some(p) = read_u64(image + PED_POOL).and_then(|o| pool_from(PED_POOL.0, o as usize)) else { return 0 };
-    let mut n = 0;
-    // A business: only people in its own interior (the one at its middle).
-    let shell = if r.business.is_some() {
-        let c = place(r.at);
-        // SAFETY: by contract.
-        (unsafe { call(image + GET_INTERIOR_AT_COORDS, &[c[0], c[1]]) })[0] as u32
-    } else {
-        0
-    };
-    for i in live(&p) {
-        let e = p.storage + i * p.stride;
-        let Some(b) = read(e, 0x90) else { continue };
-        let at = entity_place(&b);
-        if b.get(0x30) != Some(&3) || dist(at, r.at) > r.radius || dist(at, me) < 1.5 {
-            continue;
-        }
-        let mut h = [0u64; 2];
-        // SAFETY: the title's own function on a live ped of its pool, on a
-        // script thread; it writes 16 bytes.
-        let handle: extern "C" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
-        handle(e, h.as_mut_ptr(), 2);
-        // (Not the mod's own house staff: run 743, the private condo's
-        // housekeeper and cook stood in his interior, hidden by this.)
-        if h == [0; 2] || hidden.contains(&h) || staff::is_staff(h) {
-            continue;
-        }
-        if r.business.is_some() {
-            // SAFETY: by contract; entity handle cells.
-            let (mission, inside) = unsafe { (call(image + IS_MISSION_ENTITY, &[h[0], h[1]])[0] & 0xff != 0, call(image + GET_INTERIOR_FROM_ENTITY, &[h[0], h[1]])[0] as u32) };
-            if mission || shell == 0 || inside != shell {
-                continue;
-            }
-        }
-        // SAFETY: by contract; entity handle cells.
-        unsafe {
-            call(image + SET_ENTITY_VISIBLE, &[h[0], h[1], 0]);
-            call(image + FREEZE_ENTITY_POSITION, &[h[0], h[1], 1]);
-        }
-        tracing::info!("rooms: person at ({:.2} {:.2} {:.2}) model {:#x} hidden", at[0], at[1], at[2], read_u64(u64_at(&b, 0x20) as usize + 0x60).unwrap_or(0));
-        hidden.push(h);
-        n += 1;
+/// Maker thread, live title image and current player handle. The shared
+/// population pass compares each guest's own interior and distance.
+pub(super) unsafe fn owned_interior(image: usize, me: [u64; 2], pos: [f32; 3], _now: u64)
+    -> Option<(&'static str, u32, [f32; 3], f32)>
+{
+    if !crate::modsave::ready() || image + GET_INTERIOR_AT_COORDS == 0 { return None; }
+    let s = nearby_interior(pos)?;
+    unsafe {
+        if !s.site.owns(image, me) { return None; }
+        let shell = call(image + GET_INTERIOR_AT_COORDS, &place(s.at))[0] as u32;
+        (shell != 0).then_some((s.site.label(), shell, s.at, s.radius))
     }
-    n
+}
+
+fn protected_guest_model(model: u64) -> bool {
+    // Both versions of each protagonist in shoplook::protagonist,
+    // including the one not currently controlled.
+    matches!(model, 0 | 0xf531_fc25_3ec0_dcaa /* herring gull */ | 0x6b13_b6b4_3f95_9856 | 0xa6b9_10d6_4a40_0959
+        | 0xfbf1_dae4_1545_b75d | 0xb743_1d4f_0c0a_634f)
+}
+
+/// # Safety
+/// Maker thread only, immediately before acting on a live pool candidate.
+pub(super) unsafe fn ambient_guest(image: usize, me: [u64; 2], ped: [u64; 2], model: u64) -> bool {
+    unsafe { palmer::ambient(image, ped, model) && unaccompanied_guest(image, me, ped, model) }
+}
+
+/// # Safety
+/// Live matching handle verified by the ambient or compound owner check.
+unsafe fn unaccompanied_guest(image: usize, me: [u64; 2], ped: [u64; 2], model: u64) -> bool {
+    use crate::shop::joaat;
+    // Same group calls and full two-cell handles as shopguards.
+    const IN_ANY_VEHICLE: Addr = Addr(0x4bf_5e90);
+    const GROUP_OF: Addr = Addr(0x4bc_c890);
+    const GROUP_EXISTS: Addr = Addr(0x4bc_9780);
+    const IS_MEMBER: Addr = Addr(0x4bd_0840);
+    if me == [0; 2] || ped == [0; 2] || ped == me || protected_guest_model(model)
+        || [IN_ANY_VEHICLE, GROUP_OF, GROUP_EXISTS, IS_MEMBER, palmer::GET_REL].iter().any(|&a| image + a == 0)
+        || staff::is_mod_actor(ped) {
+        return false;
+    }
+    unsafe {
+        if call(image + IN_ANY_VEHICLE, &[ped[0], ped[1], 0, 0, 0])[0] & 255 != 0 { return false; }
+        let rel = call(image + palmer::GET_REL, &ped)[0] as u32;
+        if rel == 0 || rel == joaat(b"rel_player_ally") || rel == joaat(b"rel_player")
+            || rel == call(image + palmer::GET_REL, &me)[0] as u32 {
+            return false;
+        }
+        let g = call(image + GROUP_OF, &me);
+        [g[0], g[1]] == [0; 2] || call(image + GROUP_EXISTS, &[g[0], g[1]])[0] & 255 == 0
+            || call(image + IS_MEMBER, &[ped[0], ped[1], g[0], g[1], 0])[0] & 255 == 0
+    }
 }
 
 /// The people of the ped pool within `r` m of `at` (the player, standing
@@ -5283,7 +5456,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kettlebells_cover_both_weights_in_every_upgradable_home() {
+    fn owned_room_survey_matches_approach_and_avoids_overlapping_deeds() {
+        use palmer::Site;
+        let east = nearby_interior([-1419.24, 2987.90, 14.35]).unwrap();
+        assert_eq!(east.site, Site::Way(crate::shopentry::EAST_GRACE));
+        assert!(dist(east.at, [-1413.05, 2998.57, 14.81]) <= east.radius);
+        assert_eq!(nearby_interior([1361.3, 1382.95, 12.3]).unwrap().site, Site::Way(0x5c9c_70e7));
+        assert_eq!(nearby_interior([-1025.33, -1012.98, 36.2]).unwrap().site, Site::Way(crate::shopentry::SKY_LOFT));
+        assert!(nearby_interior([-1068.10, -1015.84, 2.70]).is_none());
+        assert!(nearby_interior([f32::NAN; 3]).is_none());
+        let sites = interior_sites();
+        assert_eq!(sites.iter().filter(|s| matches!(s.site, Site::Operation(_))).count(), crate::shopempire::OPS.len());
+        assert_eq!(sites.iter().filter(|s| matches!(s.site, Site::Business(_))).count(), crate::business::BUSINESSES.len() - 2);
+    }
+
+    #[test]
+    fn no_story_protagonist_can_be_a_guest() {
+        assert!(protected_guest_model(0));
+        assert!(protected_guest_model(mm3("player_story000_00")));
+        assert!(protected_guest_model(mm3("player_story000_01")));
+        assert!(protected_guest_model(0xa6b9_10d6_4a40_0959));
+        assert!(protected_guest_model(0xb743_1d4f_0c0a_634f));
+        assert!(!protected_guest_model(0x1234));
+    }
+
+    #[test]
+    fn kettlebells_keep_legacy_weights_and_add_the_beach_gym() {
         let mut home = 0;
         let mut bells = Vec::new();
         for line in BUILT_IN.lines() {
@@ -5300,13 +5498,41 @@ mod tests {
             assert!(cols.windows(2).any(|x| x == ["group", group]));
             bells.push((home, heavy));
         }
-        for key in [0x5c9c_70e7, 0x16aa_abe0, 0x85e7_36e9, 0x242f_09fb, crate::shopentry::BELVILLE, 0x4352_5553] {
+        for key in [0x5c9c_70e7, 0x16aa_abe0, 0x85e7_36e9, 0x242f_09fb, crate::shopentry::BELVILLE, crate::shopentry::EAST_GRACE, crate::shopentry::MOTOR_LODGE, crate::shopentry::SKY_LOFT, 0x4352_5553] {
             assert!(bells.contains(&(key, false)) && bells.contains(&(key, true)));
         }
         for key in [0x3bbf_01dd, 0x2bfc_1c7d, 0x398a_64a7, 0xcb30_8c9e] {
             assert!(bells.contains(&(key, false)));
         }
-        assert_eq!(bells.len(), 16);
+        assert!(bells.contains(&(0xcb30_8c9e, true)));
+        assert_eq!(bells.len(), 23);
+        let heavy = 1 << group_bit("workout:kettlebell2").unwrap();
+        let lodge = crate::shopentry::MOTOR_LODGE;
+        assert_eq!(fixture_merge(lodge, heavy, heavy) & heavy, heavy);
+        assert_eq!(fixture_merge(lodge, heavy, 0) & heavy, 0);
+    }
+
+    #[test]
+    fn condo_dining_nook_switches_as_one_with_the_bench() {
+        let lines = BUILT_IN.split("room Vice_Seven_Condo ").nth(1).unwrap();
+        let lines = lines.split("\nroom ").next().unwrap();
+        let bit = group_bit("workout:bench").unwrap();
+        let mut rules = Vec::new();
+        for line in lines.lines() {
+            let words: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
+            if words.first() == Some(&"prop")
+                && let Some(rule) = FixtureRule::parse(&words[6..])
+                && rule.bit == bit {
+                rules.push((words[1], rule));
+            }
+        }
+        let visible = |flags, gym| rules.iter()
+            .filter(|(_, rule)| rule.visible(display_flags(flags, gym)))
+            .map(|(name, _)| *name).collect::<Vec<_>>();
+        let dining = ["prop_am_table_dining_01a", "prop_am_chair_wood_01a", "prop_am_chair_wood_01a", "prop_am_con_bowl_fruit_01a"];
+        assert_eq!(visible(1, true), dining);
+        assert_eq!(visible(u32::MAX, true), ["prop_am_weight_bench_01a", "prop_am_barbell_benchpress_castiron_01a"]);
+        assert_eq!(visible(u32::MAX, false), dining);
     }
 
     #[test]
@@ -5377,17 +5603,24 @@ mod tests {
         }
     }
 
-    /// The built-in table (the designer's revision 6 since 2026-12-12): nine
-    /// homes, each a room bound to its home, and the club's room bound to its
-    /// business; every fixture line's group known.
+    /// Every home has its own room, and every fixture group is known.
     #[test]
     fn built_in_table() {
         let rooms = parse(BUILT_IN);
-        assert_eq!(rooms.len(), 14);
-        assert_eq!(rooms.iter().filter(|r| r.home.is_some()).count(), 13);
+        assert_eq!(rooms.len(), 17);
+        assert_eq!(rooms.iter().filter(|r| r.home.is_some()).count(), 16);
+        for key in crate::shopentry::DEED_KEYS {
+            assert_eq!(rooms.iter().filter(|r| r.home == Some(key)).count(), 1);
+            let groups = fixture_groups_of(key);
+            for group in ["workout:kettlebell", "workout:kettlebell2", "staff", "decor"] {
+                assert!(groups.contains(&group), "{key:08x} {group}");
+            }
+            assert_eq!(groups.contains(&"wardrobe"), key != crate::shopentry::MOTOR_LODGE);
+        }
+        assert!(rooms.iter().any(|r| r.home == Some(crate::shopentry::SKY_LOFT) && r.private));
         let home = crate::shopentry::BELVILLE;
         assert_eq!(rooms.iter().filter(|r| r.home == Some(home)).count(), 1);
-        assert_eq!(fixture_groups_of(home), ["workout:kettlebell", "workout:kettlebell2", "wardrobe", "decor", "staff"]);
+        assert_eq!(fixture_groups_of(home), ["workout:kettlebell", "workout:treadmill", "workout:kettlebell2", "wardrobe", "decor", "staff"]);
         // The cruise ship's sun deck (design\cruise-ship.txt: gym and terrace).
         assert_eq!(rooms.iter().filter(|r| r.home == Some(0x4352_5553)).count(), 1);
         // Domestic Timbers Garage: bound to its way for its groups, no landing

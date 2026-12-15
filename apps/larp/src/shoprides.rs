@@ -52,6 +52,10 @@ static CAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REQUESTED: Mutex<Option<(u32, u64, bool)>> = Mutex::new(None);
 static TRIP: Mutex<Option<Trip>> = Mutex::new(None);
 
+pub(super) fn is_mod_actor(ped: Entity) -> bool {
+    super::staff::protected_by(&TRIP, |trip| trip.as_ref().is_some_and(|t| t.driver == ped))
+}
+
 pub(crate) fn is_ours(key: u32) -> bool {
     matches!(key, CAR | AIR)
 }

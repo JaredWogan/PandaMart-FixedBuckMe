@@ -15,6 +15,9 @@ pub(crate) fn pitch(key: u32, group: usize, name: &str) -> Option<&'static str> 
         0x242f_09fb => Some("A sea view, thin walls and neighbours who have learned not to listen."),
         0x2bfc_1c7d => Some("Waterfront adjacent. The neighbours do not ask questions. Neither do we."),
         crate::shopentry::BELVILLE => Some("The pool is private. The flamingo stays."),
+        crate::shopentry::EAST_GRACE => Some("The neighbours already have a story for you."),
+        crate::shopentry::MOTOR_LODGE => Some("No check-out time. No forwarding address."),
+        crate::shopentry::SKY_LOFT => Some("The bar stays. The regulars have other plans."),
         0x398a_64a7 => Some("A quiet street. It stays quiet."),
         0x3bbf_01dd => Some("Modest, private, and a long way from anyone who might ask."),
         0x5c9c_70e7 => Some("A doorman, a concierge, and a shared understanding that you were never here."),
@@ -54,7 +57,7 @@ pub(crate) fn pitch(key: u32, group: usize, name: &str) -> Option<&'static str> 
         return op;
     }
     if crate::shoprooms::cruise::is_ship(key) {
-        return Some("The largest item we have ever sold. The captain asks nothing about cargo or destination.");
+        return Some("Beta No Refunds.");
     }
     if crate::shoprooms::cruise::is_dest(key) {
         return Some("The captain will take her there. Arrival is not announced.");

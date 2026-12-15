@@ -31,7 +31,12 @@ fn dll_dir(module: usize) -> Option<PathBuf> {
 /// set in the environment keeps its value. The shop is on unless the file
 /// or the environment says `LARP_SHOP=0`. The window fallback uses Y on the phone home screen.
 fn apply_settings(dir: &Path) {
-    let mut pairs = vec![("LARP_SHOP".to_owned(), "1".to_owned()), ("PHONEMOD_PHONE_SCREEN".to_owned(), "1".to_owned())];
+    // Ship the walkable beta in the DLL. Keep the loader's original
+    // surface and allow the normal environment or file overrides.
+    let mut pairs: Vec<(String, String)> = [
+        "LARP_SHOP", "PHONEMOD_PHONE_SCREEN", "PHONEMOD_CRUISE_DECKS",
+        "PHONEMOD_CRUISE_WALKWAYS", "PHONEMOD_CRUISE_CAR", "PHONEMOD_CRUISE_FORE",
+    ].into_iter().map(|key| (key.to_owned(), "1".to_owned())).collect();
     for (key, name) in [("LARP_SHOP_PICTURES", "catalog"), ("LARP_PANDAMART_INI", "pandamart.ini")] {
         let path = dir.join(name);
         if path.exists() { pairs.push((key.into(), path.to_string_lossy().into_owned())); }

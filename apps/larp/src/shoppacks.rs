@@ -42,16 +42,15 @@ enum Class {
 
 fn class_of(home: u32) -> Class {
     match home {
-        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 => Class::Budget,
-        0x2bfc_1c7d | 0x242f_09fb | 0x398a_64a7 | crate::shopentry::BELVILLE => Class::Mid,
+        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE => Class::Budget,
+        0x2bfc_1c7d | 0x242f_09fb | 0x398a_64a7 | crate::shopentry::BELVILLE | crate::shopentry::EAST_GRACE => Class::Mid,
         0x5c9c_70e7 | 0xcb30_8c9e => Class::Upper,
         _ => Class::Luxury,
     }
 }
 
 /// A pack: its group, its name in the app, one line of fact, the price by
-/// class (budget, mid, upper, luxury), the group it needs first, and the
-/// group it replaces in a home where both use one corner.
+/// class (budget, mid, upper, luxury), and the group it needs first.
 struct Pack {
     group: &'static str,
     name: &'static str,
@@ -94,14 +93,21 @@ const ROOM_SERVICE: Pack = Pack { group: "staff", name: "Room service", about: "
 /// is his, she keeps the rooms tidy).
 const TIDY_ABOUT: &str = "A housekeeper who keeps the rooms tidy whenever you are home.";
 
-/// The two motel rooms: room service instead of a housekeeper.
+/// The motel rooms: room service instead of a housekeeper.
 fn motel(home: u32) -> bool {
-    matches!(home, 0x16aa_abe0 | 0x85e7_36e9)
+    matches!(home, 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE)
 }
 
-/// Groups that share one corner of a home: buying one turns the other off
-/// (the condo's window corner, design\all-homes.txt revision 2).
-const SHARED: [(u32, &str, &str); 1] = [(0x5c9c_70e7, "workout:kettlebell", "workout:treadmill")];
+// Keep legacy paid fixtures in saves. The current offers determine which
+// new purchases are available and are also checked for direct requests.
+fn gym_offer(home: u32, group: &str) -> bool {
+    match group {
+        "workout:kettlebell" => true,
+        "workout:treadmill" => class_of(home) != Class::Budget,
+        "workout:bench" | "workout:kettlebell2" => matches!(class_of(home), Class::Upper | Class::Luxury),
+        _ => false,
+    }
+}
 
 /// A pack's name inside a sentence: its first letter small, unless its first
 /// word is all capitals ("TV").
@@ -120,6 +126,7 @@ fn pack(group: &str) -> Option<&'static Pack> {
 
 /// The pack of `group` as `home` sells it (a garage's decor is its poster).
 fn pack_in(home: u32, group: &str) -> Option<&'static Pack> {
+    if group.starts_with("workout:") && !gym_offer(home, group) { return None; }
     if group == "staff:butler" && !crate::shoprooms::staff::has_place(home, group) {
         return None;
     }
@@ -180,6 +187,11 @@ fn parts(key: u32) -> Option<(usize, &'static crate::shopentry::Way, &'static st
     let i = (key >> 8 & 0xff) as usize;
     let w = way(i)?;
     let group = crate::shoprooms::FIXTURE_GROUPS.get((key & 0xff) as usize)?;
+    // Old phone requests can refer to equipment a home no longer sells.
+    if group.starts_with("workout:") && (!gym_offer(w.key, group)
+        || !crate::shoprooms::fixture_groups_of(w.key).contains(group)) {
+        return None;
+    }
     Some((i, w, group))
 }
 
@@ -220,11 +232,10 @@ pub(crate) fn detail(key: u32) -> Option<(u32, String, String)> {
     }
     let (i, w, group) = parts(key)?;
     let p = pack_in(w.key, group)?;
-    // Two packs that share a corner say so in their text.
-    let about = match replaces(w.key, group).and_then(pack) {
-        Some(o) => format!("{} It takes the {}'s corner: buying it takes the {} out.", crate::shopconfig::fill(p.about), lower(o.name), lower(o.name)),
-        None if group == "staff" && crate::shoprooms::staff::cook_hired(w.key) => TIDY_ABOUT.to_owned(),
-        None => crate::shopconfig::fill(p.about),
+    let about = if group == "staff" && crate::shoprooms::staff::cook_hired(w.key) {
+        TIDY_ABOUT.to_owned()
+    } else {
+        crate::shopconfig::fill(p.about)
     };
     Some((self::key(i, CUSTOMIZE), p.name.to_owned(), about))
 }
@@ -241,11 +252,6 @@ fn blocked(home: u32, p: &Pack) -> Option<String> {
         return Some(format!("Buy the {} first", lower(pack(n).map_or(n, |x| x.name))));
     }
     None
-}
-
-/// The group `group` replaces in `home`, if the two share a corner.
-fn replaces(home: u32, group: &str) -> Option<&'static str> {
-    SHARED.iter().find(|s| s.0 == home && (s.1 == group || s.2 == group)).map(|s| if s.1 == group { s.2 } else { s.1 })
 }
 
 /// The rows' live state (buttons on the home's pages) and the keys to hide
@@ -292,11 +298,12 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
 /// A purchase asked for (by the app or the panel) and not yet started, and
 /// one in progress (its money ticket).
 struct State {
+    generation: u64,
     asked: Option<u32>,
     job: Option<(u64, u32, u32)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { asked: None, job: None });
+static STATE: Mutex<State> = Mutex::new(State { generation: 0, asked: None, job: None });
 
 /// The shop's menu asked for pack `key`: checked, then charged on the next
 /// tick of the script thread.
@@ -331,6 +338,7 @@ pub(crate) fn ask(key: u32) {
         menu::status("Another purchase is in progress. Try again in a moment.");
         return;
     }
+    s.generation = crate::modsave::generation();
     s.asked = Some(key);
     if price(w.key, p) > 0 {
         menu::status(format!("Paying {} for the {} in {}.", money(i64::from(price(w.key, p))), lower(p.name), w.name));
@@ -348,6 +356,12 @@ const INVENTORY_ID_FROM_PED: crate::modaddr::Addr = crate::modaddr::Addr(0x3e8_a
 pub(crate) unsafe fn tick(image: usize, original: usize) {
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if s.asked.is_none() && s.job.is_none() {
+        return;
+    }
+    // A delayed ticket belongs to the save that ordered the upgrade.
+    if !crate::modsave::ready() || s.generation != crate::modsave::generation() {
+        s.asked = None;
+        s.job = None;
         return;
     }
     // SAFETY: by contract; a native with no argument, then one with the ped.
@@ -383,27 +397,36 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
         menu::status(format!("The {} not bought. {}.", lower(p.name), o.why()));
         return;
     }
-    // The other of a shared corner goes, with what needs it.
-    let mut gone = String::new();
-    if let Some(other) = replaces(w.key, group).filter(|o| crate::shoprooms::has_fixture(w.key, o)) {
-        crate::shoprooms::set_fixture(w.key, other, false);
-        for q in PACKS.iter().filter(|q| q.needs == Some(other)) {
-            crate::shoprooms::set_fixture(w.key, q.group, false);
-        }
-        gone = format!(" The {} is gone.", lower(pack(other).map_or(other, |x| x.name)));
-    }
     crate::shoprooms::set_fixture(w.key, group, true);
     tracing::info!("packs: {} bought for {} for {} (cash {} -> {})", p.name, w.name, money(i64::from(cost)), money(o.before), money(o.after));
     menu::status(if group == "staff:butler" {
         format!("Butler hired for {}. He waits in the gym.", money(i64::from(cost)))
     } else {
-        format!("Bought the {} for {} for {}.{gone}", lower(p.name), w.name, money(i64::from(cost)))
+        format!("Bought the {} for {} for {}.", lower(p.name), w.name, money(i64::from(cost)))
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workout_catalog_tracks_the_home_class_and_rejects_old_requests() {
+        let equipment = ["workout:kettlebell", "workout:treadmill", "workout:bench", "workout:kettlebell2"];
+        let menu = rows();
+        for (i, w) in crate::shopentry::WAYS.iter().enumerate().filter(|(_, w)| crate::shopentry::is_home(w)) {
+            let count = match class_of(w.key) { Class::Budget => 1, Class::Mid => 2, _ => 4 };
+            for (n, group) in equipment.iter().enumerate() {
+                let bit = crate::shoprooms::FIXTURE_GROUPS.iter().position(|g| g == group).unwrap();
+                let id = key(i, bit as u8);
+                // Pegassi supplies treadmills and weights with its shell.
+                let offered = if w.key == 0x01c6_75fb { *group == "workout:bench" } else { n < count };
+                assert_eq!(menu.iter().filter(|row| row.key == id).count(), usize::from(offered), "{} {group}", w.name);
+                assert_eq!(parts(id).is_some(), offered, "{} {group}", w.name);
+            }
+        }
+        assert_eq!(pack("workout:kettlebell2").unwrap().needs, Some("workout:kettlebell"));
+    }
 
     #[test]
     fn the_butler_has_one_penthouse_customize_row() {
@@ -425,8 +448,6 @@ mod tests {
         // Classes as UPGRADES.md: the condo is upper, the trailer budget.
         assert_eq!(price(0x5c9c_70e7, pack("fridge").unwrap()), 2_500);
         assert_eq!(price(0x3bbf_01dd, pack("workout:kettlebell").unwrap()), 900);
-        assert_eq!(replaces(0x5c9c_70e7, "workout:treadmill"), Some("workout:kettlebell"));
-        assert_eq!(replaces(0x2bfc_1c7d, "workout:treadmill"), None);
         assert_eq!(price(0x2bfc_1c7d, pack("decor").unwrap()), 0);
         assert_eq!(lower("TV"), "TV");
         assert_eq!(lower("53 lb kettlebell"), "53 lb kettlebell");
@@ -459,6 +480,9 @@ mod tests {
         // housekeeper by the home's class, cooks where the designer placed them.
         assert_eq!(pack_in(0x16aa_abe0, "staff").unwrap().name, "Room service");
         assert_eq!(price(0x16aa_abe0, pack_in(0x16aa_abe0, "staff").unwrap()), 5_000);
+        for (home, fee) in [(crate::shopentry::MOTOR_LODGE, 5_000), (crate::shopentry::EAST_GRACE, 20_000), (crate::shopentry::SKY_LOFT, 40_000)] {
+            assert_eq!(price(home, pack_in(home, "staff").unwrap()), fee);
+        }
         assert_eq!(price(0x2bfc_1c7d, pack_in(0x2bfc_1c7d, "staff").unwrap()), 20_000);
         assert_eq!(price(0x5c9c_70e7, pack_in(0x5c9c_70e7, "staff").unwrap()), 30_000);
         assert_eq!(price(0x01c6_75fb, pack_in(0x01c6_75fb, "staff").unwrap()), 40_000);

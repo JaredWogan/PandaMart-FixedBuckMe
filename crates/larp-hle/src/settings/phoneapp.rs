@@ -40,7 +40,7 @@ const NOTICE_FOR: Duration = Duration::from_secs(7);
 /// bribes"; the bodyguards fit none of them, a sixth tab). A group in none of
 /// them goes on the first. LB/RB or left/right on the home page change tab.
 const TABS: [(&str, &[&str]); 6] = [
-    ("Vehicles", &["Cars", "Motorcycles & bicycles", "Trucks, vans & service", "Boats", "Helicopters", "Planes", "Private transport", "Other"]),
+    ("Vehicles", &["Cars", "Motorcycles & bicycles", "Trucks, vans & service", "Boats", "Helicopters", "Planes", "Private transport", "Other", "My Vehicles"]),
     ("Homes", &["Garages", "Homes"]),
     ("Businesses", &["Businesses"]),
     ("Drugs", &["Empire"]),
@@ -99,6 +99,20 @@ struct App {
 static APP: std::sync::Mutex<Option<App>> = std::sync::Mutex::new(None);
 /// The row the cursor is on (for tests that move to a row by its name).
 static AT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub(super) fn showing_item(key: u32) -> bool {
+    with(|a| a.open && matches!(a.level, Level::Item) && a.item == key)
+}
+
+// A confirmation replaces the old buttons. Do not carry the cursor from
+// the previous page state onto a destructive action in the new list.
+pub(super) fn focus_first_action(key: u32) {
+    with(|a| {
+        if a.open && matches!(a.level, Level::Item) && a.item == key {
+            a.item_at = 0;
+        }
+    });
+}
 
 /// Whether the app is open, its level, and the row the cursor is on.
 pub(super) fn state() -> (bool, String, String) {
@@ -210,6 +224,7 @@ struct Action {
     label: String,
     value: Option<String>,
     enabled: bool,
+    link: bool,
     /// A second line (a pack's line of text on its Customize page).
     detail: Option<String>,
 }
@@ -258,7 +273,7 @@ fn actions(item: u32) -> Vec<Action> {
             if key == item && (l.tag.is_none() || l.tag == l.button) {
                 continue;
             }
-            v.push(Action { key, label: l.button.clone().unwrap_or_default(), value: l.tag.clone(), enabled: false, detail: None });
+            v.push(Action { key, label: l.button.clone().unwrap_or_default(), value: l.tag.clone(), enabled: false, link: false, detail: None });
             continue;
         }
         let label = l.button.clone().unwrap_or_else(|| match price.as_str() {
@@ -268,15 +283,18 @@ fn actions(item: u32) -> Vec<Action> {
         // (A free button says so in its label; a label with its price,
         // "Pay $11,000", has no chip repeating it.)
         let value = (!matches!(price.as_str(), "Owned" | "Price at checkout" | "Free" | "No charge") && !label.contains(price.as_str())).then_some(price);
-        v.push(Action { key, label, value, enabled: true, detail: text(key) });
+        v.push(Action { key, label, value, enabled: true, link: false, detail: text(key) });
     }
+    v.extend(shop::live(item).links.into_iter().map(|(key, label)| Action {
+        key, label, value: None, enabled: true, link: true, detail: None,
+    }));
     v
 }
 
 /// A line under a tab's only group: what the tab holds, plainly.
 fn tab_line(tab: &str) -> Option<&'static str> {
     match tab {
-        "Homes" => Some("Vehicles you buy park in your garages. A home has its own map blip; hold Y at its door to go in."),
+        "Homes" => Some("Find the airfield under Garages. Hold Y at the door of a home you own to go in."),
         "Businesses" => Some("Premises with steady takings. Hold Y at the door of one you own to collect them. Owning one opens the Drugs tab."),
         "Drugs" => Some("Operations make stock as game time passes. Load it at the door and sell it to a buyer."),
         "Bribes" => Some("Arrangements with the police, paid by the job. Some prices depend on your wanted level or the distance to your map marker."),
@@ -512,6 +530,11 @@ fn on_grid_app() -> bool {
     shop::grid_slot().is_some_and(|slot| cursor() == Some(slot))
 }
 
+pub(super) fn grid_changed() {
+    track(|t| t.ours = None);
+    DIRTY.store(true, std::sync::atomic::Ordering::Release);
+}
+
 fn choose(ring_off: Option<u8>) {
     track(|t| t.ours = ring_off);
     with(|a| a.selected = ring_off.is_some());
@@ -528,7 +551,9 @@ fn choose(ring_off: Option<u8>) {
 /// above our place, by presses given to it), B lets go and goes to the
 /// title.
 pub(super) fn home_press(pressed: u32) -> bool {
-    if is_open() {
+    // A hosted app opens from VISE's launch queue. Keep the real
+    // direction and confirm presses available to VISE and its other apps.
+    if is_open() || shop::vise_app().is_some() {
         return false;
     }
     if !usable() || !on_home() {
@@ -887,8 +912,8 @@ fn act_on(act: u32) {
                 }
                 if act & (UP | DOWN) != 0 && !live.is_empty() {
                     a.item_at = moved(a.item_at, live.len(), act & (UP | DOWN));
-                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.key != a.item && opens(x.key)) {
-                    // A button with a page of its own (Customize) opens it.
+                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.link || (x.key != a.item && opens(x.key))) {
+                    // A link only opens the other listing, even if it has no child buttons.
                     let to = live[a.item_at].key;
                     a.came_from.push((a.item, a.item_at));
                     a.item = to;
@@ -903,6 +928,9 @@ fn act_on(act: u32) {
                         };
                         a.notice = Some((format!("{name}: {what}..."), Instant::now()));
                         tracing::info!("phone shop: asked for {name} ({:#x}): {}", x.key, x.label);
+                        if let Some(value) = &x.value {
+                            tracing::info!("phone shop: displayed {:#x} {value}", x.key);
+                        }
                     }
                 } else if act & BACK != 0 {
                     match a.came_from.pop() {
@@ -969,6 +997,10 @@ fn redraw() {
             // The title's ring on our grid app is its own; we add the label.
             let home_slot = shop::grid_slot();
             let grid = home_slot.is_some();
+            if !grid && shop::vise_app().is_some() {
+                // VISE owns the remaining slots, including its page switch.
+                return None;
+            }
             let ring_off = if grid { None } else { chosen() };
             let selected = if grid { cursor() == home_slot } else { ring_off.is_some() };
             return (a.icon && on_home()).then(|| Page { title: "PandaMart".into(), home_icon: true, home_slot, home_selected: selected, ring_off, game_ring: grid, no_badge: grid || dpad(), ..Page::default() });
@@ -1137,7 +1169,8 @@ fn redraw() {
                     .or_else(|| (!group_name.is_empty()).then(|| group_name.clone()));
                 // (A page a button opened goes back to its owner's page, named:
                 // run 1092's "Back" over Customize, Crew and Upgrades.)
-                let parent_name = d.and_then(|d| d.parent).map(|p| groups.iter().flat_map(|g| &g.items).find(|i| i.0 == p).map_or_else(|| title_of(p), |i| i.1.clone()));
+                let parent_name = a.came_from.last().map(|&(key, _)| key).or_else(|| d.and_then(|d| d.parent))
+                    .map(|p| groups.iter().flat_map(|g| &g.items).find(|i| i.0 == p).map_or_else(|| title_of(p), |i| i.1.clone()));
                 let back_to = parent_name.or_else(|| groups.iter().find(|g| g.items.iter().any(|i| i.0 == a.item)).map(|g| g.name.clone())).or_else(|| Some("Back".into()));
                 Page {
                     title: name,

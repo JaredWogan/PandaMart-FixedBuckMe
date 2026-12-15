@@ -43,7 +43,7 @@ struct BizUps {
     safe: K,
 }
 
-const BIZ_UPS: [BizUps; 7] = [
+const BIZ_UPS: [BizUps; super::N] = [
     BizUps { key: joaat(b"larp_business_bump_and_grind_coffee"), tiers: [("Longer opening hours", "Opens two hours longer.", K::UP_BUMP_1), ("Pastry counter", "Sells pastries with the coffee.", K::UP_BUMP_2)], safe: K::UP_BUMP_SAFE },
     BizUps { key: joaat(b"larp_business_ron_car_wash_salton"), tiers: [("Second wash bay", "Washes two cars at once.", K::UP_WASH_1), ("Detailing service", "Cleans cars inside as well.", K::UP_WASH_2)], safe: K::UP_WASH_SAFE },
     BizUps { key: joaat(b"larp_business_riverbank_waterside_bar"), tiers: [("Terrace seating", "Tables on the waterside terrace.", K::UP_RIVERBANK_1), ("Happy hour", "Cheap drinks at six, more guests all night.", K::UP_RIVERBANK_2)], safe: K::UP_RIVERBANK_SAFE },
@@ -51,6 +51,13 @@ const BIZ_UPS: [BizUps; 7] = [
     BizUps { key: joaat(b"larp_business_vice_auto_customs"), tiers: [("Second lift", "Works on two cars at once.", K::UP_CUSTOMS_1), ("Paint booth", "Paints cars in house.", K::UP_CUSTOMS_2)], safe: K::UP_CUSTOMS_SAFE },
     BizUps { key: joaat(b"larp_business_the_vault"), tiers: [("Guest DJs", "A known DJ every weekend.", K::UP_VAULT_1), ("VIP tables", "Bottle service at reserved tables.", K::UP_VAULT_2)], safe: K::UP_VAULT_SAFE },
     BizUps { key: joaat(b"larp_business_delights_cabaret"), tiers: [("Second stage", "A second stage in the back room.", K::UP_CABARET_1), ("Champagne room", "A private room for big spenders.", K::UP_CABARET_2)], safe: K::UP_CABARET_SAFE },
+    BizUps { key: super::DYNAMIX, tiers: [("Group classes", "Sell passes for group classes.", K::UP_DYNAMIX_1), ("Personal training", "Offer one-on-one coaching.", K::UP_DYNAMIX_2)], safe: K::UP_DYNAMIX_SAFE },
+    BizUps { key: super::BAYSIDE_247, tiers: [("Coffee refills", "Sell refill passes for morning coffee.", K::UP_BAYSIDE_1), ("Lunch specials", "Pair sandwiches with a cold drink.", K::UP_BAYSIDE_2)], safe: K::UP_BAYSIDE_SAFE },
+    BizUps { key: super::ELECTRIC, tiers: [("Accessory bundles", "Sell cases and chargers together.", K::UP_ELECTRIC_1), ("Repair contracts", "Take on repairs for local businesses.", K::UP_ELECTRIC_2)], safe: K::UP_ELECTRIC_SAFE },
+    BizUps { key: super::EMPOWERED, tiers: [("Trade-ins", "Resell refurbished electronics.", K::UP_EMPOWERED_1), ("Home installation", "Offer delivery and home setup.", K::UP_EMPOWERED_2)], safe: K::UP_EMPOWERED_SAFE },
+    BizUps { key: super::LIQUOR, tiers: [("Cold storage", "Keep more stock chilled.", K::UP_LIQUOR_1), ("Special orders", "Source rare bottles on request.", K::UP_LIQUOR_2)], safe: K::UP_LIQUOR_SAFE },
+    BizUps { key: super::PEEWEES, tiers: [("Breakfast specials", "Pair breakfast sandwiches with coffee.", K::UP_PEEWEES_1), ("Catering orders", "Supply lunches for local offices.", K::UP_PEEWEES_2)], safe: K::UP_PEEWEES_SAFE },
+    BizUps { key: super::SALON, tiers: [("Hair care products", "Sell shampoo and conditioner to regulars.", K::UP_SALON_1), ("Bridal packages", "Book styling appointments for wedding parties.", K::UP_SALON_2)], safe: K::UP_SALON_SAFE },
 ];
 
 const SAFE_NAME: &str = "Night safe";
@@ -595,6 +602,14 @@ pub(crate) fn save_lines() -> Vec<String> {
 
 /// The state of the save loaded.
 pub(crate) fn restore(lines: &[String]) {
+    // Purchase tickets and cached ownership belong to the previous save.
+    // Keep the one-shot test schedule, which spans the initial load.
+    {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        state.asked = None;
+        state.job = None;
+    }
+    OWNED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     for a in BIZ.iter().chain(OPF.iter()) {
         a.store(0, Ordering::Relaxed);
     }
@@ -633,6 +648,13 @@ mod tests {
             ("Vice Auto Customs", 11_000, 13_750, 16_500),
             ("The Vault", 16_500, 20_625, 24_750),
             ("Delights Cabaret", 19_800, 24_750, 29_700),
+            ("Dynamix Fitness", 7_800, 9_750, 11_700),
+            ("247 - Bayside", 2_400, 3_000, 3_600),
+            ("Electric Boulevard", 5_600, 7_000, 8_400),
+            ("Empowered Electronics", 5_200, 6_500, 7_800),
+            ("Liquor Store", 2_800, 3_500, 4_200),
+            ("Peewees - Belville", 4_200, 5_250, 6_300),
+            ("Salon Belle", 1_600, 2_000, 2_400),
         ];
         for (name, base, t1, t2) in table {
             let i = crate::business::BUSINESSES.iter().position(|b| b.name == name).expect(name);
@@ -707,7 +729,7 @@ mod tests {
         assert_eq!(row_of(key_of(Row::Op(4, None))), Some(Row::Op(4, None)));
         assert_eq!(row_of(KEY_BASE | 3), None);
         assert!(!is_ours(KEY_BASE | 0x7f00 | 1) && !is_ours(0x5041_0001) && !is_ours(0xe3e0_0010));
-        // 7 businesses and 5 operations: a page row and three upgrades each.
+        // Each business and operation has a page row and three upgrades.
         assert_eq!(rows().len(), (crate::business::BUSINESSES.len() + OPS.len()) * 4);
         // The operation pages are the empire's own rows.
         let empire: Vec<u32> = crate::shopempire::rows().iter().map(|e| e.key).collect();

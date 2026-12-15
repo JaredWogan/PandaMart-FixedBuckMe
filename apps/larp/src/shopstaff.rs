@@ -56,7 +56,7 @@ const BUTLER: &str = "staff:butler";
 /// staff in the trailer, a cook (the formal kitchen staff, run 733) in the condo
 /// only (the penthouse's and the beach house's were dropped: a cook bought there
 /// has no post, so nobody is made and the flag is left as it is).
-const POSTS: [Post; 15] = [
+const POSTS: [Post; 18] = [
     // Key Lento House, revision 3 (R31): back inside at run 681's spot, facing east-north-east over the rug (at 30
     // the fridge's Eat took the Y in front of her, 736; on the porch she was outside the interior, 747).
     Post { who: "housekeeper", home: 0x2bfc_1c7d, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-2346.90, -5570.00, 3.43, 295.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
@@ -87,6 +87,9 @@ const POSTS: [Post; 15] = [
     Post { who: "butler", home: PENTHOUSE, groups: &[BUTLER], model: "s_m_x_aa_barstaffformal_00", at: [-9.65, -963.02, 183.38, 240.0], when: When::InHome, line: Some(("Hold Y   Get ready", "You are ready.")), scen: "dps_stand" },
     // Belville, on the kitchen side of the breakfast bar.
     Post { who: "housekeeper", home: crate::shopentry::BELVILLE, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1441.05, 2996.82, 14.24, 115.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
+    Post { who: "housekeeper", home: crate::shopentry::EAST_GRACE, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1416.25, 2998.42, 13.84, 170.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
+    Post { who: "housekeeper", home: crate::shopentry::MOTOR_LODGE, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-5354.33, 3466.37, 65.80, 130.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
+    Post { who: "housekeeper", home: crate::shopentry::SKY_LOFT, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-1026.28, -1008.69, 35.51, 200.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
 ];
 
 /// A post near the player is staffed within this distance (flat) and height.
@@ -106,7 +109,7 @@ const SET_MISSION_ENTITY: Addr = Addr(0x3c1_2f00);
 const BLOCK_EVENTS: Addr = Addr(0x4bd_5cb0);
 const KEEP_TASK: Addr = Addr(0x4bd_95e0);
 const FLEE_ATTRIBUTES: Addr = Addr(0x4bd_8d60);
-const SCENARIO_IN_PLACE: Addr = Addr(0x44c_85f0);
+pub(super) const SCENARIO_IN_PLACE: Addr = Addr(0x44c_85f0);
 const INVINCIBLE: Addr = Addr(0x3c1_4370);
 /// SET_ENTITY_HEADING (entity 2, degrees).
 const SET_HEADING: Addr = Addr(0x3c1_3b80);
@@ -194,7 +197,7 @@ static STAFF: Mutex<Vec<Staff>> = Mutex::new(Vec::new());
 
 /// IS_PED_USING_ANY_SCENARIO (ped 2, 0) and _GET_SCENARIO_TYPE_OF_POINT_PED_IS_USING
 /// (ped 2) -> type (the rooms' scenario watch).
-const USING_SCENARIO: Addr = Addr(0x445_fc30);
+pub(super) const USING_SCENARIO: Addr = Addr(0x445_fc30);
 const SCENARIO_TYPE_USED: Addr = Addr(0x445_f1e0);
 
 /// The scenario sweep (design\ANIMATIONS.md 6.1): which, who, when it began,
@@ -300,7 +303,26 @@ pub(crate) fn line(pos: [f32; 3]) -> Option<(f32, String, Option<usize>)> {
 /// Whether `e` is one of the staff made now (a private room's people
 /// hiding leaves them: run 743).
 pub(crate) fn is_staff(e: [u64; 2]) -> bool {
-    e != [0; 2] && STAFF.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s.entity == e)
+    e != [0; 2] && protected_by(&STAFF, |staff| staff.iter().any(|s| s.entity == e))
+}
+
+// Skip a candidate when its owner is updating or unavailable. Each
+// lookup drops its guard before the next registry or a game call.
+pub(super) fn protected_by<T>(registry: &Mutex<T>, contains: impl FnOnce(&T) -> bool) -> bool {
+    registry.try_lock().map_or(true, |state| contains(&state))
+}
+
+/// A completed staff or crew task can supply a handle before the maker
+/// claims mission ownership. Keep those actors out of ambient cleanup.
+pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    ped == [0; 2]
+        || is_staff(ped)
+        || super::guards::is_mod_actor(ped)
+        || super::rides::is_mod_actor(ped)
+        || super::air::is_mod_actor(ped)
+        || super::yacht::is_mod_actor(ped)
+        || super::cruise::is_mod_actor(ped)
+        || super::bribes::is_mod_actor(ped)
 }
 
 /// A post's line was held: its service on the next maker tick.
@@ -467,14 +489,26 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         }
         // Ask one missing person a tick, inside the guard.
         let Some(&post) = want.iter().find(|i| !staff.iter().any(|st| st.post == **i)) else { return };
-        if !super::spawn_allowed(image) {
-            return;
-        }
-        let Some(token) = token_of(maker.native, PED_TASK) else { return };
         let p = &POSTS[post];
-        let q = place([p.at[0], p.at[1], p.at[2]]);
-        // (The task's heading cell takes radians: run 735, given degrees.)
-        let cells = [mm3(p.model), q[0], q[1], f(p.at[3].to_radians()), 0, 1, 0, 0, 0, 1, 0, 0, u64::from(token)];
+        let Some((task, holder)) = ask(image, maker, mm3(p.model), p.at) else { return };
+        staff.push(Staff { post, task: Some((task, holder, now)), entity: [0; 2], set_up: false, thread: maker.thread, at: None, set_at: 0, checked: false, redo: false, idle_checked: 0 });
+        tracing::info!("staff: the {} asked ({}) at ({:.2} {:.2} {:.2})", p.who, p.model, p.at[0], p.at[1], p.at[2]);
+    }
+}
+
+/// Start one staff request at foot height, with a heading in degrees.
+///
+/// # Safety
+/// On the maker thread. The caller must unpin a returned task exactly once.
+pub(super) unsafe fn ask(image: usize, maker: super::Maker, model: u64, at: [f32; 4]) -> Option<(usize, [u64; 4])> {
+    if !super::spawn_allowed(image) || image + TASK_PIN == 0 || image + TASK_UNPIN == 0 {
+        return None;
+    }
+    let token = token_of(maker.native, PED_TASK)?;
+    let q = place([at[0], at[1], at[2]]);
+    // The task's heading cell takes radians (run 735).
+    let cells = [model, q[0], q[1], f(at[3].to_radians()), 0, 1, 0, 0, 0, 1, 0, 0, u64::from(token)];
+    unsafe {
         let mut holder = [0u64; 4];
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_PED, &cells)[0] as usize;
@@ -486,17 +520,33 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         })
         .unwrap_or(0);
         if task == 0 || holder[0] as u32 == 0 {
-            tracing::warn!("staff: the {} not asked (task {task:#x})", p.who);
-            return;
+            tracing::warn!("staff: model {model:#x} not asked (task {task:#x})");
+            return None;
         }
-        staff.push(Staff { post, task: Some((task, holder, now)), entity: [0; 2], set_up: false, thread: maker.thread, at: None, set_at: 0, checked: false, redo: false, idle_checked: 0 });
-        tracing::info!("staff: the {} asked ({}) at ({:.2} {:.2} {:.2})", p.who, p.model, p.at[0], p.at[1], p.at[2]);
+        // As for bodyguards, only poll a Task<Ped> from the Native module.
+        let header = super::read_u64(task).unwrap_or(0) as usize;
+        if !(maker.native..maker.native.saturating_add(0x400_0000)).contains(&header) {
+            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            unpin(holder.as_mut_ptr());
+            tracing::warn!("staff: unexpected task type for model {model:#x}");
+            return None;
+        }
+        Some((task, holder))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actor_checks_match_both_handle_cells_and_skip_busy_registries() {
+        let registry = Mutex::new([[12u64, 34]]);
+        assert!(protected_by(&registry, |actors| actors.contains(&[12, 34])));
+        assert!(!protected_by(&registry, |actors| actors.contains(&[12, 99])));
+        let _busy = registry.try_lock().unwrap();
+        assert!(protected_by(&registry, |_| panic!("must skip busy registry")));
+    }
 
     #[test]
     fn butler_reports_only_owned_takings_without_overflow() {
@@ -535,7 +585,7 @@ mod tests {
         // design\staff.txt: a housekeeper in every home but the trailer, cooks
         // in the condo only (revision 3).
         let homes: Vec<u32> = POSTS.iter().filter(|p| p.when == When::InHome && p.groups == ["staff"]).map(|p| p.home).collect();
-        assert_eq!(homes.len(), 9);
+        assert_eq!(homes.len(), 12);
         assert!(has_place(crate::shopentry::BELVILLE, "staff"));
         assert!(!has_place(0x3bbf_01dd, "staff") && has_place(0x2bfc_1c7d, "staff") && !has_place(0x2bfc_1c7d, "fridge"));
         let cooks: Vec<u32> = POSTS.iter().filter(|p| p.groups == ["staff:cook"]).map(|p| p.home).collect();

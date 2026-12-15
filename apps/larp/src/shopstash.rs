@@ -10,7 +10,8 @@
 //! a take is an income; what the accounts cannot take stays in the stash.
 //! The stash has no limit of its own. A pile of the game's cash props
 //! stands at the spot while the player is in the main home, bigger in clear
-//! steps with the amount (shoprooms::set_extras).
+//! steps with the amount (shoprooms::set_extras). The cruise ship upgrade
+//! offers access to the same cash at a moving spot, even without a main home.
 //!
 //! State per save (modsave.rs, tag `s`): `s main <key>`, `s amount <n>`. The
 //! amount changes in the same tick as the money request's outcome is taken,
@@ -20,8 +21,8 @@
 
 use crate::modaddr::Addr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use larp_hle::settings::shop as menu;
 
@@ -81,6 +82,9 @@ const SPOTS: &[Spot] = &[
     Spot { home: 0x242f_09fb, at: [-471.60, 1237.30, 7.09], face: 215.0, wide: false, deep: false, room: None },
     // Belville, on the open floor along the garage shelves.
     Spot { home: crate::shopentry::BELVILLE, at: [-1435.30, 2994.37, 14.24], face: 180.0, wide: false, deep: false, room: Some([0.8, 0.8, 0.5]) },
+    Spot { home: crate::shopentry::EAST_GRACE, at: [-1423.17, 2991.44, 13.84], face: 270.0, wide: false, deep: false, room: Some([0.55, 0.75, 0.50]) },
+    Spot { home: crate::shopentry::MOTOR_LODGE, at: [-5357.93, 3462.43, 65.80], face: 0.0, wide: false, deep: false, room: None },
+    Spot { home: crate::shopentry::SKY_LOFT, at: [-1023.38, -1002.83, 35.51], face: 160.0, wide: false, deep: false, room: Some([0.80, 0.80, 0.50]) },
 ];
 
 /// The stash spot of `home`: `LARP_STASH_SPOT=<key hex>:x,y,z,face,wide[,deep[,half width,front,back]]`
@@ -119,9 +123,99 @@ struct State {
 /// pile, the HUD's short prompts).
 static PROMPT_AT: Mutex<Option<[f32; 3]>> = Mutex::new(None);
 
-/// The place of the main home's pile while its line is offered, if any.
+/// The place of the active pile while its line is offered, if any.
 pub(crate) fn prompt_at() -> Option<[f32; 3]> {
     *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// The maker owns eligibility, the frame callback owns the current position.
+// Neither takes STATE, which can itself call shoprooms::set_extras.
+struct ShipSpot {
+    boat: [u64; 2],
+    local: [f32; 3],
+    selected: Instant,
+    projected: Option<([f32; 3], Instant)>,
+}
+
+impl ShipSpot {
+    fn project(&mut self, boat: [u64; 2], now: Instant, world: impl FnOnce([f32; 3]) -> [f32; 3]) {
+        if self.boat != boat {
+            self.projected = None;
+            return;
+        }
+        let at = world(self.local);
+        self.projected = at.iter().all(|x| x.is_finite()).then_some((at, now));
+    }
+
+    fn position(&self, now: Instant) -> Option<[f32; 3]> {
+        let (at, frame) = self.projected?;
+        // At cruise speed the ship crosses the entire 2 m reach in 167 ms.
+        // A fresh projection must not keep a stale deck selection alive.
+        (now.duration_since(self.selected) < Duration::from_millis(600)
+            && now.duration_since(frame) < Duration::from_millis(150)).then_some(at)
+    }
+}
+
+static SHIP_SPOT: Mutex<Option<ShipSpot>> = Mutex::new(None);
+static SHIP_TIER: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn ship_spot(target: Option<([u64; 2], [f32; 3])>) {
+    let mut active = SHIP_SPOT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((boat, local)) = target else { *active = None; return };
+    let now = Instant::now();
+    if let Some(s) = active.as_mut().filter(|s| s.boat == boat && s.local == local) {
+        s.selected = now;
+    } else {
+        *active = Some(ShipSpot { boat, local, selected: now, projected: None });
+    }
+}
+
+pub(crate) fn project_ship_spot(boat: [u64; 2], world: impl FnOnce([f32; 3]) -> [f32; 3]) {
+    if let Some(s) = SHIP_SPOT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        s.project(boat, Instant::now(), world);
+    }
+}
+
+fn current_ship_spot() -> Option<[f32; 3]> {
+    SHIP_SPOT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.position(Instant::now())
+}
+
+// The broad Go below area overlaps the helm stash. Reserve the spot
+// until the player steps away, including the release after a transfer.
+pub(crate) fn at_ship_stash(pos: [f32; 3]) -> bool {
+    let ship = current_ship_spot().filter(|p| same_ship_deck(pos, *p));
+    nearby_spot(pos, None, ship).is_some()
+}
+
+fn ship_hold_blocked(screen: menu::Screen, vehicle_app: bool, held: bool, previous: Option<u64>) -> bool {
+    screen != menu::Screen::Away || vehicle_app || (held && previous.is_none())
+}
+
+fn same_ship_deck(pos: [f32; 3], spot: [f32; 3]) -> bool {
+    // Match the maker's feet-to-floor check, including when a lift starts.
+    (pos[2] - 1.02 - spot[2]).abs() < 0.75
+}
+
+fn empty_ship_hint(pos: [f32; 3], spot: [f32; 3]) -> Option<(f32, String)> {
+    let d = (pos[0] - spot[0]).hypot(pos[1] - spot[1]);
+    // Never take priority over a lift, captain, or other actionable prompt.
+    ((NEAR..6.).contains(&d) && same_ship_deck(pos, spot))
+        .then(|| (f32::MAX, format!("Cash stash nearby ({:.0} m)", d.ceil())))
+}
+
+fn nearby_spot(pos: [f32; 3], home: Option<[f32; 3]>, ship: Option<[f32; 3]>) -> Option<([f32; 3], f32)> {
+    [home, ship].into_iter().flatten().filter_map(|at| {
+        let d = ((pos[0] - at[0]).powi(2) + (pos[1] - at[1]).powi(2)).sqrt();
+        (d < NEAR && (pos[2] - at[2]).abs() < 2.2).then_some((at, d))
+    }).min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+impl State {
+    fn balance_changed(&mut self) {
+        self.tier = None;
+        // Only the visual tier crosses to the ship. STATE owns all the money.
+        SHIP_TIER.store(tier_of(self.amount), Ordering::Relaxed);
+    }
 }
 
 static STATE: Mutex<State> = Mutex::new(State { main: None, amount: 0, job: None, since: None, shown: Vec::new(), notice: None, tier: None, shown_props: 0 });
@@ -162,7 +256,7 @@ pub(crate) fn stash_add(amount: i64) {
     if amount > 0 {
         let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
         s.amount += amount;
-        s.tier = None;
+        s.balance_changed();
         tracing::info!("stash: {} paid in from elsewhere; {} now", money(amount), money(s.amount));
     }
 }
@@ -243,7 +337,11 @@ pub(crate) fn restore(lines: &[String]) {
     s.main = None;
     s.amount = 0;
     s.job = None;
-    s.tier = None;
+    s.since = None;
+    s.shown.clear();
+    s.notice = None;
+    ship_spot(None);
+    *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     for w in crate::modsave::tagged(lines, "s") {
         match (w.first().copied(), w.get(1)) {
             (Some("amount"), Some(v)) => s.amount = v.parse().unwrap_or(0),
@@ -251,6 +349,7 @@ pub(crate) fn restore(lines: &[String]) {
             _ => {}
         }
     }
+    s.balance_changed();
     tracing::info!("stash: state restored: main {:x?}, {}", s.main, money(s.amount));
 }
 
@@ -331,6 +430,38 @@ const TIER_FROM: [i64; 10] = [1, 25_000, 100_000, 250_000, 500_000, 1_000_000, 5
 /// The tier of an amount (0: no pile).
 fn tier_of(amount: i64) -> usize {
     TIER_FROM.iter().filter(|&&f| amount >= f).count()
+}
+
+/// A compact stack in ship axes [forward, right, height] with yaw in degrees.
+/// The bundle height and stack/roll origins are from the run 178 model boxes.
+/// Each tier adds one prop without moving the others or adding any pickups.
+const SHIP_PILE: [(&str, [f32; 3], f32); TIER_FROM.len()] = [
+    (BUNDLE, [ 0.000,  0.000, 0.000],   0.0),
+    (STACK,  [-0.175, -0.110, 0.0043], 81.0),
+    (BUNDLE, [ 0.000, -0.104, 0.000],  -2.0),
+    (BUNDLE, [ 0.000,  0.104, 0.000],   1.5),
+    (ROLL,   [-0.167,  0.109, 0.0068], 99.0),
+    (BUNDLE, [-0.050,  0.000, 0.118],  90.0),
+    (BUNDLE, [ 0.050,  0.000, 0.118],  89.0),
+    (BUNDLE, [ 0.197, -0.052, 0.000],   2.0),
+    (BUNDLE, [ 0.197,  0.052, 0.000],  -1.0),
+    (BUNDLE, [ 0.000,  0.000, 0.236],   3.0),
+];
+
+pub(crate) fn ship_piles() -> Vec<(u64, [f32; 3], f32)> {
+    ship_pile_for_tier(SHIP_TIER.load(Ordering::Relaxed))
+}
+
+fn ship_pile_for_tier(tier: usize) -> Vec<(u64, [f32; 3], f32)> {
+    SHIP_PILE.iter().take(tier).map(|&(name, at, yaw)| (mm3(name), at, yaw)).collect()
+}
+
+/// Both entrances settle the same outstanding ticket, even after walking away.
+/// Leave any amount refused by a full account in the stash.
+fn settle(amount: &mut i64, stash: bool, outcome: &crate::shopmoney::Outcome) -> i64 {
+    let moved = if stash { (-outcome.delta()).max(0) } else { outcome.paid_in() };
+    *amount += if stash { moved } else { -moved };
+    moved
 }
 
 /// A small fixed jitter per piece (no randomness: the same pile every visit).
@@ -623,7 +754,7 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
                 tracing::info!("stash test: {kind} {}", money(i64::from(n)));
                 if kind == "add" {
                     s.amount += i64::from(n);
-                    s.tier = None;
+                    s.balance_changed();
                 } else {
                     let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
                     let stash = kind == "stash";
@@ -697,14 +828,8 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
         // A request's outcome: the amount changes in the same tick.
         if let Some((ticket, stash, asked)) = s.job {
             if let Some(o) = crate::shopmoney::take(ticket) {
-                let moved = if stash { -o.delta() } else { o.paid_in() };
-                let moved = moved.max(0);
-                if stash {
-                    s.amount += moved;
-                } else {
-                    s.amount -= moved;
-                }
-                s.tier = None;
+                let moved = settle(&mut s.amount, stash, &o);
+                s.balance_changed();
                 let text = match (stash, moved) {
                     (true, 0) => format!("Not stashed: {}.", o.why()),
                     (true, m) => format!("{} stashed. Stash: {}.", money(m), money(s.amount)),
@@ -717,21 +842,37 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
                 s.job = None;
             }
         }
-        // The line at the spot, in the main home the player came into.
+        // Both entrances offer exactly one line, with the same hold and limits.
         let here = crate::shopentry::inside_home().filter(|k| s.main == Some(*k));
-        let spot = here.and_then(|k| spot_of(k).map(|x| x.at));
+        let home = here.and_then(|k| spot_of(k).map(|x| x.at));
         let r = call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]);
         let pos = [f32::from_bits(r[0] as u32), f32::from_bits((r[0] >> 32) as u32), f32::from_bits(r[1] as u32)];
-        let d = spot.map(|at| ((pos[0] - at[0]).powi(2) + (pos[1] - at[1]).powi(2)).sqrt()).filter(|d| *d < NEAR && spot.is_some_and(|at| (pos[2] - at[2]).abs() < 2.2));
-        *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = d.and(spot);
+        let ship = current_ship_spot().filter(|p| same_ship_deck(pos, *p));
+        let nearby = nearby_spot(pos, home, ship);
+        let at_ship = ship.is_some() && nearby.is_none_or(|(at, _)| Some(at) == ship);
+        // Settlements above still complete while the phone is up. Discard a
+        // queued hold, then wait for Y to be released before offering a new one.
+        if at_ship && ship_hold_blocked(menu::screen(), menu::phone(), menu::y_down(), s.since) {
+            s.since = None;
+            s.shown.clear();
+            *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            crate::shopprompt::offer(Source::Stash, None);
+            let _ = crate::shopprompt::pressed(Source::Stash);
+            return;
+        }
+        let d = nearby.map(|(_, distance)| distance);
+        *PROMPT_AT.lock().unwrap_or_else(|e| e.into_inner()) = nearby.map(|(at, _)| at);
         if let Some(n) = s.notice.clone().filter(|n| now < n.1) {
+            s.since = None;
+            s.shown.clear();
             crate::shopprompt::offer(Source::Stash, Some((d.unwrap_or(0.0), n.0)));
             return;
         }
         let Some(d) = d else {
             s.since = None;
             s.shown.clear();
-            crate::shopprompt::offer(Source::Stash, None);
+            let hint = ship.filter(|_| s.amount == 0).and_then(|at| empty_ship_hint(pos, at));
+            crate::shopprompt::offer(Source::Stash, hint);
             return;
         };
         if s.job.is_some() {
@@ -750,7 +891,9 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
         s.shown.retain(|x| now < x.0 + 1500);
         let line = if option.0 { format!("Hold Y   Stash {}", money(i64::from(option.1))) } else { format!("Hold Y   Take {}", money(i64::from(option.1))) };
         crate::shopprompt::offer(Source::Stash, Some((d, line)));
-        if crate::shopprompt::pressed(Source::Stash) {
+        // Consume a queued press on arrival, but never apply a hold from a
+        // previous location or the transfer notice to a newly offered option.
+        if crate::shopprompt::pressed(Source::Stash) && now > since {
             // The option that showed when the hold began (0.6 s ago).
             let chosen = s.shown.iter().find(|x| now.saturating_sub(x.0) <= 700).and_then(|x| x.1).unwrap_or(option);
             let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
@@ -770,6 +913,101 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ship_prompt_tracks_frames_between_maker_ticks_and_expires() {
+        let boat = [4, 8];
+        let start = Instant::now();
+        let mut spot = ShipSpot { boat, local: [1., 0., 9.53], selected: start, projected: None };
+        assert_eq!(spot.position(start), None);
+        // 12 m/s for a quarter second is already outside the original reach.
+        let mut player = [0., 1., 10.55];
+        for frame in 0..=15 {
+            let now = start + Duration::from_millis(frame * 1000 / 60);
+            let east = frame as f32 * 0.2;
+            spot.project(boat, now, |[f, r, z]| [east + r, f, z]);
+            player[0] = east;
+            assert_eq!(nearby_spot(player, None, spot.position(now)).unwrap().1, 0.);
+        }
+        let turn = start + Duration::from_millis(275);
+        spot.project(boat, turn, |[f, r, z]| [3. + f, -r, z]);
+        assert_eq!(spot.position(turn), Some([4., 0., 9.53]));
+        assert_eq!(spot.position(turn + Duration::from_millis(150)), None);
+        let stale = start + Duration::from_millis(600);
+        spot.project(boat, stale, |v| v);
+        assert_eq!(spot.position(stale), None);
+        spot.selected = stale;
+        spot.project([4, 9], stale, |v| v);
+        assert_eq!(spot.position(stale), None);
+    }
+
+    #[test]
+    fn ship_hold_waits_for_phone_close_and_a_fresh_press() {
+        use menu::Screen::{App, Away, Home};
+        assert!(ship_hold_blocked(Home, false, true, Some(1)));
+        assert!(ship_hold_blocked(App(1), false, false, Some(1)));
+        assert!(ship_hold_blocked(Away, true, false, Some(1)));
+        assert!(ship_hold_blocked(Away, false, true, None));
+        assert!(!ship_hold_blocked(Away, false, false, None));
+        assert!(!ship_hold_blocked(Away, false, true, Some(2)));
+    }
+
+    #[test]
+    fn empty_ship_hint_is_local_and_yields_to_actions() {
+        let spot = [0., 0., 9.53];
+        let (priority, text) = empty_ship_hint([3.5, 0., 10.55], spot).unwrap();
+        assert_eq!(priority, f32::MAX);
+        assert!(text.contains("4 m") && !text.contains("Hold Y"));
+        assert!(empty_ship_hint([1., 0., 10.55], spot).is_none());
+        assert!(empty_ship_hint([6., 0., 10.55], spot).is_none());
+        assert!(empty_ship_hint([3.5, 0., 7.55], spot).is_none());
+        assert!(empty_ship_hint([3.5, 0., 13.55], spot).is_none());
+    }
+
+    #[test]
+    fn stash_prompt_follows_the_ship_and_keeps_the_home_spot() {
+        let home = [8., 4., 1.];
+        let ship = [72., 4., 1.];
+        let moved = [75., 4., 1.];
+        assert_eq!(nearby_spot(ship, None, Some(ship)), Some((ship, 0.)));
+        assert_eq!(nearby_spot(ship, Some(home), Some(moved)), None);
+        assert_eq!(nearby_spot([74., 4., 2.], Some(home), Some(moved)), Some((moved, 1.)));
+        assert_eq!(nearby_spot([75., 4., 4.], None, Some(moved)), None);
+        assert_eq!(nearby_spot(moved, None, None), None);
+        assert_eq!(nearby_spot(home, Some(home), None), Some((home, 0.)));
+    }
+
+    #[test]
+    fn ship_pile_grows_one_non_pickup_per_balance_tier() {
+        let mut previous = ship_pile_for_tier(tier_of(0));
+        assert!(previous.is_empty());
+        for (i, &amount) in TIER_FROM.iter().enumerate() {
+            assert_eq!(ship_pile_for_tier(tier_of(amount - 1)), previous);
+            let pile = ship_pile_for_tier(tier_of(amount));
+            assert!(pile.starts_with(&previous));
+            assert_eq!(pile.len(), i + 1);
+            let (model, [f, r, z], yaw) = pile[i];
+            assert!(!LOOT.iter().any(|name| mm3(name) == model));
+            assert!(f.abs() < 0.21 && r.abs() < 0.15 && (0.0..0.25).contains(&z) && yaw.is_finite());
+            previous = pile;
+        }
+        assert_eq!(ship_pile_for_tier(tier_of(i64::MAX)), previous);
+    }
+
+    #[test]
+    fn shared_stash_credits_only_actual_transfers() {
+        let mut amount = 15_000;
+        let charge = crate::shopmoney::Outcome { ask: Ask::Charge(10_000), state: Some(5), code: 0, before: 12_000, after: 2_000 };
+        let refused = crate::shopmoney::Outcome { state: Some(6), after: charge.before, ..charge };
+        assert_eq!(settle(&mut amount, true, &refused), 0);
+        assert_eq!(amount, 15_000);
+        assert_eq!(settle(&mut amount, true, &charge), 10_000);
+        assert_eq!(tier_of(amount), 2);
+        let partial = crate::shopmoney::Outcome { ask: Ask::Income(10_000), before: 999_998_000, after: 1_000_000_000, ..charge };
+        assert_eq!(settle(&mut amount, false, &partial), 2_000);
+        assert_eq!(amount, 23_000);
+        assert_eq!(tier_of(amount), 1);
+    }
 
     /// Key Lento House's box (revision 6, 1.0 x 1.5 m) with the census sizes:
     /// tier 6's heap (nine bundles across, 0.94 m) fits, tier 7's (twelve,

@@ -173,6 +173,8 @@ pub struct Live {
     pub disabled: bool,
     /// The price shown in place of the cost table's.
     pub price: Option<String>,
+    /// Other listings to open from this page, without submitting a purchase.
+    pub links: Vec<(u32, String)>,
 }
 
 static LIVE: Mutex<Vec<(u32, Live)>> = Mutex::new(Vec::new());
@@ -490,6 +492,14 @@ pub fn world_ms() -> Option<u64> {
     larp_gpu::frametimes::world_began_at().map(|t| t.elapsed().as_millis() as u64)
 }
 
+pub fn showing_item(key: u32) -> bool {
+    super::phoneapp::showing_item(key)
+}
+
+pub fn focus_first_action(key: u32) {
+    super::phoneapp::focus_first_action(key);
+}
+
 /// The phone app: open, its level (Home, List, Item) and the row the
 /// cursor is on (for the application's tests).
 pub fn phone_app() -> (bool, String, String) {
@@ -525,6 +535,33 @@ pub fn home_focus(slot: u8) {
 
 // Track the actual native tile, including a fill after another mod's tile.
 static GRID_SLOT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+// VISE assigns an app id, not a fixed grid position. Its tile may be
+// off-page while another mod's tile is at our previous position.
+static VISE_APP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn vise_app() -> Option<u32> {
+    let id = VISE_APP.load(std::sync::atomic::Ordering::Acquire);
+    (id != 0).then_some(id)
+}
+
+pub fn set_vise_app(id: Option<u32>) {
+    let id = id.unwrap_or(0);
+    if VISE_APP.swap(id, std::sync::atomic::Ordering::AcqRel) != id {
+        set_grid_slot(None);
+        super::phoneapp::grid_changed();
+    }
+}
+
+/// Only a launch reported by VISE for this registration opens the shop.
+/// A delayed notification after a call or a close must not open it again.
+pub fn launch_vise_app(id: u32) {
+    use super::phoneapp;
+    if vise_app() == Some(id) && screen() == Screen::Home && phoneapp::usable()
+        && !phoneapp::is_open() && !catalog().is_empty()
+    {
+        phoneapp::open();
+    }
+}
 
 pub fn set_grid_slot(slot: Option<u8>) {
     let slot = slot.filter(|s| *s < 16).unwrap_or(u8::MAX);

@@ -1,5 +1,5 @@
 //! The extended balance is held by the existing BuckMe cash item. Keep
-//! native requests for everyday amounts. Native adds clamp at $400,000,
+//! native requests for everyday purchases. Native adds clamp at $400,000,
 //! and an overfull account may also refuse debits (run 117).
 use super::{Ask, CASH, Item, Purse, cell_for_cash, money};
 
@@ -19,6 +19,13 @@ pub(super) fn account(p: &Purse) -> Option<Item> {
     });
     let c = *found.next()?;
     (found.next().is_none() && c.count > 0 && c.parent != [0; 4]).then_some(c)
+}
+
+/// A day's receipts may span several businesses. Never let their sum
+/// overflow a single request or spill from BuckMe to another account.
+pub(super) fn daily_amount(balance: i64, due: u64) -> u32 {
+    if !(1..LIMIT).contains(&balance) { return 0; }
+    due.min((LIMIT - balance) as u64) as u32
 }
 
 /// Only the part the title cannot handle. The last dollar keeps a live
@@ -138,6 +145,14 @@ pub(crate) unsafe fn sample(image: usize, inventory: u32, all: &[Item]) -> Optio
     out
 }
 
+/// # Safety
+/// As sample, with the proposed balance substituted on the same stack.
+pub(super) unsafe fn can_save(image: usize, inventory: u32, expected: &[Item], c: Item) -> bool {
+    let record = Snapshot { account: c.parent, stack: c.guid, balance: c.count };
+    // SAFETY: only parent IDs from the just-sampled inventory are read.
+    c.count <= NATIVE || unsafe { sample(image, inventory, expected) } == Some(record.line())
+}
+
 #[cfg(test)]
 mod save_tests {
     use super::*;
@@ -173,6 +188,17 @@ mod tests {
         assert_eq!(change(LIMIT + 10, Ask::Income(1)), Some(0));
         assert_eq!(change(LIMIT, Ask::Charge(2_100_000)), Some(-2_100_000));
         assert_eq!(change(500_000, Ask::Charge(1_000_000)), Some(-499_999));
+    }
+
+    #[test]
+    fn daily_receipts_fit_only_in_an_existing_account() {
+        assert_eq!(daily_amount(0, 5_400), 0);
+        assert_eq!(daily_amount(1, 5_400), 5_400);
+        assert_eq!(daily_amount(NATIVE - 2, 4_050), 4_050);
+        assert_eq!(daily_amount(1, u64::MAX), 999_999_999);
+        assert_eq!(daily_amount(LIMIT - 7, 4_050), 7);
+        assert_eq!(daily_amount(LIMIT, 1), 0);
+        assert_eq!(daily_amount(LIMIT + 1, 1), 0);
     }
 
     #[test]

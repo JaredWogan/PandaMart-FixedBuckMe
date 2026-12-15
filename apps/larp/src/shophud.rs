@@ -460,6 +460,12 @@ pub(crate) fn short(action: &str) -> String {
     out
 }
 
+// A point prompt cannot be moved by changing its caption. Doors on
+// opposite sides of a wall can be closer than the jump threshold.
+fn reanchor_door(src: Source, previous: &str, next: &str) -> bool {
+    matches!(src, Source::Door) && previous != next
+}
+
 /// # Safety
 /// As `shop::call`.
 unsafe fn remove(h: &mut Hud) {
@@ -528,6 +534,9 @@ unsafe fn step(h: &mut Hud) {
                     tracing::info!("hud: prompt {:#x} is gone; made again", h.shown.as_ref().map_or(0, |s| s.prompt));
                     h.shown = None;
                 }
+                if h.shown.as_ref().is_some_and(|s| reanchor_door(src, &s.text, text)) {
+                    remove(h);
+                }
                 // After a jump the title's blank comes ~2 s later and lasts
                 // ~2 s (runs 308, 310: one draw a frame w7.8-w10 after a move
                 // at w6); run 310's prompt made at w8.1, inside it. So: wait
@@ -540,6 +549,9 @@ unsafe fn step(h: &mut Hud) {
                         Some(b) if b > jump => b.elapsed() >= SETTLE,
                         _ => jump.elapsed() >= NO_BLANK,
                     });
+                // A new exit must not consume the trailing hold that opened
+                // the entrance. The next press starts with a fresh action.
+                let settled = settled && !(matches!(src, Source::Door) && menu::y_down());
                 if h.shown.is_none() && settled {
                     // At the place (the door, the counter, the buyer: the spot
                     // the source's table gives, at chest height): a point
@@ -769,7 +781,21 @@ pub(crate) unsafe fn name_blip(image: usize, handle: u32, name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{Source, place, reanchor_door, short};
+
+    #[test]
+    fn east_grace_recreates_the_prompt_inside_even_after_a_short_move() {
+        let front = [-1419.24, 2987.90, 14.88];
+        let inside = [-1419.24, 2991.40, 14.89];
+        let enter = "Enter East Grace House";
+        let leave = "Leave East Grace House";
+        assert!(reanchor_door(Source::Door, enter, leave));
+        assert!(reanchor_door(Source::Door, leave, enter));
+        assert!(!reanchor_door(Source::Door, leave, leave));
+        assert!(!reanchor_door(Source::Business, "Collect $5", "Collect $6"));
+        assert_eq!(place(Source::Door, front).unwrap()[1], front[1]);
+        assert_eq!(place(Source::Door, inside).unwrap()[1], inside[1]);
+    }
 
     /// Every action line the sources offer (phone-mod, the interiors branch's
     /// home and stash lines) and its prompt words.

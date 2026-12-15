@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // +0x24 byte is independent and must never change on an existing purchase.
 pub(super) const PARKED: u32 = 0x60;
 const PERSONAL: u32 = 0x860;
-const IS_PERSONAL: Addr = Addr(0x3e8_a6a0);
+pub(super) const IS_PERSONAL: Addr = Addr(0x3e8_a6a0);
 const IS_STOLEN: Addr = Addr(0x4a8_a8a0);
 const SET_OWNED: Addr = Addr(0x4a9_35a0);
 const SET_STOLEN: Addr = Addr(0x4a9_3af0);
@@ -47,6 +47,11 @@ struct Purchase {
     legacy: bool,
 }
 
+// The stock Pumper has a different world model from its inventory spec.
+pub(super) fn same_model(spec: u32, expected: u64, model: u64) -> bool {
+    expected == model || (spec == 0xf6e3_5ff6 && model == 0x9f17_4535_f077_6a5b)
+}
+
 impl Purchase {
     /// Verify the exact item and its own serial, not just the spec. A player
     /// can own two of the same model and drive a third off the street.
@@ -61,7 +66,7 @@ impl Purchase {
     // The inventory names the fire truck "firetruk". The stock Pumper
     // observed in the world is firetruk2. Still require both GUID words.
     fn has_model(&self, model: u64) -> bool {
-        self.model == model || (self.item.id == 0xf6e3_5ff6 && model == 0x9f17_4535_f077_6a5b)
+        same_model(self.item.id, self.model, model)
     }
 
     // Some game handles have different leading words than script GUIDs.
@@ -78,6 +83,14 @@ impl Purchase {
             self.matches(item, &data).then_some(data)
         }
     }
+}
+
+/// For irreversible operations accept only a confirmed parked purchase.
+/// An old item becomes eligible after the normal registration pass.
+pub(super) fn parked_purchase(item: Item, property: u32, data: &Data) -> bool {
+    let Some(model) = crate::shopvalet::vehicle_model(item.id) else { return false };
+    let car = Purchase { item, model, property, legacy: false };
+    property != 0 && data[0] != 0 && data[4] >> 32 == u64::from(PARKED) && car.matches(item, data)
 }
 
 // Only the old empty record or its observed active/loaded states qualify.

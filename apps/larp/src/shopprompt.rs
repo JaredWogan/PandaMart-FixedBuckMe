@@ -74,8 +74,26 @@ fn take_press(s: &mut State) {
     }
 }
 
+// Producers run on different ticks. Withdrawing the stash offer can
+// expose a cached deck action for one frame while the phone already
+// owns Y. Drop those actions and their presses at selection time.
+fn clear_phone_actions(s: &mut State) {
+    for src in [Source::Stash, Source::Yacht] {
+        let i = src as usize;
+        s.presses[i] = None;
+        if s.offers[i].as_ref().is_some_and(|o| o.line.starts_with("Hold Y")) {
+            s.offers[i] = None;
+        }
+    }
+}
+
+fn phone_active() -> bool {
+    menu::phone() || menu::screen() != menu::Screen::Away
+}
+
 /// The nearest fresh offer becomes the line.
 fn resolve(s: &mut State) {
+    if phone_active() { clear_phone_actions(s); }
     let paused = crate::shopclock::standing();
     let winner = SOURCES
         .iter()
@@ -123,5 +141,29 @@ pub(crate) fn offer(src: Source, what: Option<(f32, String)>) {
 pub(crate) fn pressed(src: Source) -> bool {
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     take_press(&mut s);
-    s.presses[src as usize].take().is_some_and(|t| t.elapsed() < PRESS_KEPT)
+    let fresh = s.presses[src as usize].take().is_some_and(|t| t.elapsed() < PRESS_KEPT);
+    fresh && !(matches!(src, Source::Yacht | Source::Stash) && phone_active())
+}
+
+#[test]
+fn opening_phone_drops_cached_ship_actions_without_hiding_the_exit_or_receipt() {
+    let mut s = State {
+        offers: [const { None }; SOURCES.len()],
+        presses: [Some(Instant::now()); SOURCES.len()],
+        shown: Some(Source::Stash),
+    };
+    let line = |text: &str| Some(Offer { line: text.into(), dist: 0., at: Instant::now() });
+    let (stash, deck, door) = (Source::Stash as usize, Source::Yacht as usize, Source::Door as usize);
+    s.offers[stash] = line("Hold Y   Stash $10,000");
+    s.offers[deck] = line("Hold Y   Go below");
+    s.offers[door] = line("Hold Y   Leave");
+    clear_phone_actions(&mut s);
+    for i in [stash, deck] {
+        assert!(s.offers[i].is_none() && s.presses[i].is_none());
+    }
+    assert!(s.offers[door].is_some() && s.presses[door].is_some());
+    s.offers[stash] = line("$10,000 stashed.");
+    s.offers[deck] = line("We have arrived.");
+    clear_phone_actions(&mut s);
+    assert!(s.offers[stash].is_some() && s.offers[deck].is_some());
 }

@@ -802,6 +802,15 @@ fn same_cash(a: Item, b: Item) -> bool {
     a.guid == b.guid && a.parent == b.parent && a.id == b.id && a.slot == b.slot && a.count == b.count
 }
 
+// Verify every cash stack, including both characters' bank accounts.
+fn exact_cash(mut expected: Vec<Item>, after: &[Item]) -> bool {
+    if expected.len() != after.len() { return false; }
+    let mut got = after.to_vec();
+    expected.sort_unstable_by_key(|c| c.guid);
+    got.sort_unstable_by_key(|c| c.guid);
+    expected.into_iter().zip(got).all(|(a, b)| same_cash(a, b))
+}
+
 // A receipt may only reverse this exact purchase, on this save and inventory.
 #[derive(Clone, Copy)]
 struct WalletChange {
@@ -836,16 +845,11 @@ impl WalletChange {
             && source.next().is_none()
     }
 
-    // Verify every cash stack, including both characters' bank accounts.
     fn exact(self, before: &[Item], after: &[Item]) -> bool {
-        if before.len() != after.len() { return false; }
         let mut expected = before.to_vec();
         let Some(w) = expected.iter_mut().find(|c| same_cash(**c, self.cash)) else { return false };
         w.count = self.after;
-        let mut got = after.to_vec();
-        expected.sort_unstable_by_key(|c| c.guid);
-        got.sort_unstable_by_key(|c| c.guid);
-        expected.into_iter().zip(got).all(|(a, b)| same_cash(a, b))
+        exact_cash(expected, after)
     }
 
     /// # Safety
@@ -868,6 +872,43 @@ impl WalletChange {
 static REFUND: Mutex<Option<WalletChange>> = Mutex::new(None);
 static UNCERTAIN: Mutex<Option<u64>> = Mutex::new(None);
 const CHECK_CASH: &str = "Check your cash before continuing. Reload your save.";
+
+/// The ordinary income request can spill into other accounts and the
+/// wallet. Daily legal takings have exactly one permitted destination.
+///
+/// # Safety
+/// As start. Called between requests in modsave's idle sample with its
+/// write guard held, on the script thread with the current inventory.
+pub(crate) unsafe fn deposit_business(image: usize, inventory: u32, all: &[Item], due: u64) -> Option<(u32, Vec<Item>)> {
+    let job = JOB.try_lock().ok()?;
+    let save = crate::modsave::generation();
+    if job.is_some() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) { return None; }
+    // SAFETY: the idle script thread owns this inventory and money guard.
+    let p = unsafe { purse(image, inventory, all) };
+    let c = buckme::account(&p)?;
+    let paid = buckme::daily_amount(c.count, due);
+    if paid == 0 || c.guid[0] != 0x8000_0000 || c.parent[0] != 0x8000_0000
+        || all.iter().filter(|a| a.guid == c.guid || a.parent == c.parent).count() != 1 {
+        return None;
+    }
+    let mut expected = all.to_vec();
+    let updated = c.count + i64::from(paid);
+    expected.iter_mut().find(|a| same_cash(**a, c))?.count = updated;
+    // SAFETY: apply rechecks the account, stack and count at the write.
+    // A balance above the native limit needs a unique save record too.
+    unsafe {
+        if !buckme::can_save(image, inventory, &expected, Item { count: updated, ..c })
+            || !buckme::apply(image, inventory, c, i64::from(paid)) { return None; }
+        let after = stacks(image, inventory);
+        if !exact_cash(expected, &after) || crate::modsave::generation() != save {
+            *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(save);
+            tracing::error!("money: BuckMe daily deposit readback failed, payments stopped");
+            larp_hle::settings::shop::status(CHECK_CASH);
+            return None;
+        }
+        Some((paid, after))
+    }
+}
 
 /// # Safety
 /// As start. The caller holds JOB. A failed readback after a write must
