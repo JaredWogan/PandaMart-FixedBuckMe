@@ -1,4 +1,4 @@
-PandaMart v5.1
+PandaMart v5.2
 Offline story mode only
 For stock VODKA 0.7.0 and game build 1794606036
 
@@ -9,9 +9,9 @@ New players
 
 1. Close the game and back up your saves. Enable Native mods in stock
    VODKA. You need your own copy of the game and VODKA.
-2. Extract PandaMart-v5.1.zip. Copy its mods folder into the folder
+2. Extract PandaMart-v5.2.zip. Copy its mods folder into the folder
    containing vodka.exe. Merge the folders if asked.
-3. Enable phonemod-v5.1.dll in Mods. Start story mode. Open your phone,
+3. Enable phonemod-v5.2.dll in Mods. Start story mode. Open your phone,
    highlight PandaMart and press A. Without VISE, you can also press Y
    on the phone home screen.
 
@@ -24,22 +24,39 @@ Updating PandaMart
    mods\pandamart.ini. Keep both sets of saves in place.
 2. Move old PandaMart plugins (phonemod*.dll or phonemod.asi) out of
    your mods folders. Leave other mods alone.
-3. Updating from v5 or earlier? Extract PandaMart-v5.1.zip for the new
-   property photos. Merge its mods folder beside vodka.exe. Replace old
+3. Updating from v5.1 or earlier? Extract PandaMart-v5.2.zip for the
+   four new home photos. Merge its mods folder beside vodka.exe. Replace old
    photos and choose Skip for pandamart.ini to keep your settings.
-   You can copy new settings from the ZIP later.
-   If you already have the v5.1 catalog and settings, you can copy just
-   phonemod-v5.1.dll into the mods folder.
-4. Enable only phonemod-v5.1.dll for PandaMart. Check these paths in the
+   Missing settings use their defaults. To change the new home prices,
+   copy star_point_house and little_cuba_upstairs from the ZIP into
+   the [homes] section of your pandamart.ini.
+   If you already have the v5.2 catalog and settings, you can copy just
+   phonemod-v5.2.dll into the mods folder.
+4. Enable only phonemod-v5.2.dll for PandaMart. Check these paths in the
    folder containing vodka.exe before starting story mode.
 
-    mods\phonemod-v5.1.dll
+    mods\phonemod-v5.2.dll
     mods\pandamart.ini
     mods\catalog\
 
-Keep the v5.1 catalog folder beside the DLL so property photos load.
+Keep the v5.2 catalog folder beside the DLL so property photos load.
 
-New in v5.1
+New in v5.2
+
+Open Homes in PandaMart to browse all 15 properties. Both new homes
+have map markers, inside and outside photos, a cash stash and options
+for a wardrobe and housekeeper. Open Customize after buying a home.
+
+Star Point House ($1,650,000)
+Hold Y at the front doors to enter. Take the stairs to the rooftop gym.
+The glass door opens as you approach it. You can buy two kettlebells,
+a treadmill and a bench press with a barbell.
+
+Little Cuba Upstairs ($65,000)
+Take the courtyard stairs to the south apartment. Hold Y on the upper
+balcony. The computer stays, and you can add a 35 lb kettlebell.
+
+Included from v5.1
 
 Westline Warehouse ($2,400,000) and Northwood Sawmill ($3,000,000)
 are available in Empire. Each has six upgrades. Go to the yard marker
@@ -359,12 +376,12 @@ changes. Keep both the state and lot files for each slot.
 Source, licences and checksums
 
 The full ZIP includes source.zip for this build. You can also browse it at
-https://github.com/Leering/PandaMart/tree/v5.1
+https://github.com/Leering/PandaMart/tree/v5.2
 
-Earlier source for v4.1
-https://github.com/Leering/PandaMart/tree/v4.1
+Previous source for v5.1
+https://github.com/Leering/PandaMart/tree/v5.1
 
 See NOTICE.txt and the license files for credits. SHA256SUMS.txt lists
 checksums of the files in the package. Check the downloaded ZIP or DLL
-against its SHA-256 digest on the v5.1 release page.
-https://github.com/Leering/PandaMart/releases/tag/v5.1
+against its SHA-256 digest on the v5.2 release page.
+https://github.com/Leering/PandaMart/releases/tag/v5.2

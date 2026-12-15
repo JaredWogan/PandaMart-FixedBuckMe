@@ -1,16 +1,16 @@
-# PandaMart v5.1
+# PandaMart v5.2
 
-[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip) · [**DLL only (v5.1 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.1) · [View the showcase](https://Leering.github.io/PandaMart/)
+[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v5.2/PandaMart-v5.2.zip) · [**DLL only (v5.2 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v5.2/phonemod-v5.2.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.2) · [View the showcase](https://Leering.github.io/PandaMart/)
 
 PandaMart adds a shopping app to your phone in offline story mode. **Enable only one PandaMart DLL.**
 
 ## New players
 
 1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
-2. Extract [PandaMart-v5.1.zip](https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
-3. Check that `mods\phonemod-v5.1.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
+2. Extract [PandaMart-v5.2.zip](https://github.com/Leering/PandaMart/releases/download/v5.2/PandaMart-v5.2.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
+3. Check that `mods\phonemod-v5.2.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
 
-The full ZIP includes the DLL, settings and 227 catalog photos. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
+The full ZIP includes the DLL, settings and 231 catalog photos. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
 
 On NVIDIA systems, stock VODKA checks its driver profile at startup and writes the shader heap setting if needed.
 
@@ -18,15 +18,24 @@ On NVIDIA systems, stock VODKA checks its driver profile at startup and writes t
 
 1. Close the game. Back up your game saves, `phonemod-saves` and `mods\pandamart.ini`. Keep both sets of saves in place.
 2. Move older PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
-3. **Updating from v5 or earlier?** Use the [full v5.1 ZIP](https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip). The v5 catalog lacks the two new yard photos. Merge the extracted `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep custom settings.
-   - **Already have the v5.1 catalog?** You can copy just [phonemod-v5.1.dll](https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll) into `mods`.
-4. Check that `phonemod-v5.1.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
+3. **Updating from v5.1 or earlier?** Use the [full v5.2 ZIP](https://github.com/Leering/PandaMart/releases/download/v5.2/PandaMart-v5.2.zip). It includes the four new home photos. Merge the extracted `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep custom settings.
+   - **Already have the v5.2 catalog?** You can copy just [phonemod-v5.2.dll](https://github.com/Leering/PandaMart/releases/download/v5.2/phonemod-v5.2.dll) into `mods`.
+4. Check that `phonemod-v5.2.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
 
-**Custom settings** work across the update. PandaMart uses defaults for missing entries. To customize the new yards, copy the `westline_warehouse_` and `northwood_sawmill_` entries from the ZIP's `pandamart.ini` into the matching `[operations]` and `[operation_upgrades]` sections of your file while the game is closed.
+**Custom settings** work across the update. PandaMart uses defaults for missing entries. To set your own home prices, copy `star_point_house = 1650000` and `little_cuba_upstairs = 65000` into the `[homes]` section of `mods\pandamart.ini` while the game is closed.
 
 [Installation help](PandaMartDLL/README.txt) covers older saves, VISE, ViceHook and the target game build.
 
-## What's new in v5.1
+## What's new in v5.2
+
+**Homes** now has 15 listings. Both new properties include a map marker and two photos. Choose **Customize** for a wardrobe, housekeeper and gym equipment. Set a property as your main home to use its cash stash.
+
+| Home | Price | Getting inside |
+| --- | ---: | --- |
+| [Star Point House](img/504d4805.png) | $1,650,000 | Hold **Y** at the villa's front doors. Take the stairs to the roof. The glass door opens for the owner. |
+| [Little Cuba Upstairs](img/504d4806.png) | $65,000 | Take the courtyard stairs and hold **Y** at the south apartment on the upper balcony. The previous tenant left the computer. |
+
+## Included from v5.1
 
 - **Two new Empire yards** — Once you own a business, open **Drugs → Empire** to find Westline Warehouse ($2,400,000) and Northwood Sawmill ($3,000,000). When stock is ready, walk to the outdoor marker without carrying any stock and hold **Y** at the **Load** prompt. Each site has six upgrades. Buy equipment, staff and security on the listing, then open **Upgrades** for Bulk supplier, Premium product and Bigger stockroom.
 - **Business income while you sleep** — Time spent sleeping now counts toward each legal business's daily BuckMe deposit. If a full day of earnings comes due overnight, PandaMart processes the deposit before the bed saves your game.
@@ -50,9 +59,9 @@ Select a home you own and open **Customize**. You keep gym equipment you paid fo
 
 | Home tier | Available equipment |
 | --- | --- |
-| Budget, including Gellhorn Motor Lodge | One 35 lb kettlebell |
+| Budget, including Little Cuba Upstairs and Gellhorn Motor Lodge | One 35 lb kettlebell |
 | Mid-range, including East Grace House | 35 lb kettlebell and treadmill |
-| High-end, including Vice Seven Sky Loft | 35 lb and 53 lb kettlebells, treadmill and bench press with barbell |
+| High-end, including Star Point House and Vice Seven Sky Loft | 35 lb and 53 lb kettlebells, treadmill and bench press with barbell |
 
 Pegassi Penthouse includes its original gym. You can add the bench press separately. At Vice Seven Condo and Key Lento Beach House, the bench takes the place of the dining set. The condo now fits both kettlebells alongside the treadmill.
 
@@ -72,6 +81,8 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 ## Earlier versions
 
+**v5.1** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.1) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.1.zip)
+
 **v5** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v5/PandaMart-v5.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v5/phonemod-v5.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.zip)
 
 **v4.1** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v4.1) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v4.1.zip)
@@ -88,14 +99,14 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 | File | SHA-256 |
 | --- | --- |
-| `phonemod-v5.1.dll` | `83A91FF5965DC03054FF9146C87427FB2EA433180C4327E8E1065F4DAFFFB439` |
-| `PandaMart-v5.1.zip` | `58780cec74f1e0461e5ec43d41813e5a89eb75fbf959409656ed9c4d1bddffbb` |
+| `phonemod-v5.2.dll` | `40237F4E7780F371169558E929D2DD57CC2EB8F6FE43A3E6F2C615EA339FC28C` |
+| `PandaMart-v5.2.zip` | `a7c2ba3d68896709c553d4a069c9ef898b35d34d13abd4b41a26d70cc9b3c3cd` |
 
 [SHA256SUMS.txt](PandaMartDLL/SHA256SUMS.txt) lists the files inside the full ZIP.
 
 ## Source and licences
 
-[Browse the source](https://github.com/Leering/PandaMart/tree/source) or [download the v5.1 source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.1.zip), including build scripts and shaders.
+[Browse the source](https://github.com/Leering/PandaMart/tree/source) or [download the v5.2 source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.2.zip), including build scripts and shaders.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.
