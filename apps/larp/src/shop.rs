@@ -932,6 +932,8 @@ pub(crate) fn install(image: usize) {
     }
     PROBE.store(probe, Ordering::Relaxed);
     if shop {
+        // The game's exercise prompts are live as soon as their props appear.
+        crate::shoprooms::install_gym(image);
         // PandaMart's numbers (pandamart.ini) before any row names a price.
         crate::shopconfig::init();
         let mut list: Vec<Entry> = include_str!("vehicles.tsv")

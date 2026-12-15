@@ -133,13 +133,21 @@ fn bay(k: usize) -> [f32; 4] {
 
 /// Whether `p` is on the lot: within the bays' rectangle (all 100) and 4 m.
 pub(in crate::shoprooms) fn on_lot(p: [f32; 3]) -> bool {
+    near_lot(p, 0.)
+}
+
+// Only the owner's approach expands. Keep parking interactions, pedestrians
+// and guards inside the existing lot and on the same level as its bays.
+pub(in crate::shoprooms) fn near_lot(p: [f32; 3], approach: f32) -> bool {
+    let edge = 4.0 + approach;
     let u = dir(ROW_DIR);
     let w = dir(ROW_DIR - 90.0);
     let (dx, dy) = (p[0] - ORIGIN[0], p[1] - ORIGIN[1]);
     let a = dx * u[0] + dy * u[1];
     let b = dx * w[0] + dy * w[1];
     let rows = MOST.div_ceil(PER_ROW);
-    a > -4.0 && a < STEP * (PER_ROW - 1) as f32 + 4.0 && b > -4.0 && b < ROW_STEP * (rows - 1) as f32 + 4.0 && (p[2] - ORIGIN[2]).abs() < 6.0
+    a > -edge && a < STEP * (PER_ROW - 1) as f32 + edge
+        && b > -edge && b < ROW_STEP * (rows - 1) as f32 + edge && (p[2] - ORIGIN[2]).abs() < 6.0
 }
 
 fn middle() -> [f32; 3] {

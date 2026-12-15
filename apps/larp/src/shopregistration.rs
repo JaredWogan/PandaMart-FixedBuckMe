@@ -120,6 +120,7 @@ impl Tracker {
 
 #[derive(Default)]
 pub(crate) struct Watch {
+    pub(crate) boats: crate::shoprooms::yacht::water::Watch,
     inventory: u32,
     revision: u64,
     next_scan: u64,
@@ -193,6 +194,9 @@ impl Watch {
             if self.cars.len() < old {
                 self.next_scan = 0;
             }
+            // Only purchases whose item, model, garage slot and serial match
+            // can arm a newly requested delivery. Never infer one at load.
+            self.boats.refresh(now, self.cars.iter().map(|p| (p.item.guid, p.item.id, p.property == 0)));
             self.live.retain(|&(_, guid, property, _)| self.cars.iter().any(|c| c.item.guid == guid && c.property == property));
             if let Some((car, sent, start)) = self.pending {
                 if sent != 0 && now < start + 10_000 && crate::shopmoney::request_end(image, inv, sent).is_some_and(|(state, _)| !matches!(state, 5 | 6)) {
@@ -229,6 +233,22 @@ impl Watch {
                 break;
             }
         }
+    }
+
+    /// # Safety
+    /// On the maker thread after reading the live handle's inventory tie.
+    pub(crate) unsafe fn delivered_boat(&self, image: usize, inv: u32, item: Guid, model: u64) -> Option<(Guid, u32)> {
+        if inv != self.inventory || !self.boats.pending() {
+            return None;
+        }
+        let mut matches = self.cars.iter().filter(|p| p.tied(item, model));
+        let car = matches.next()?;
+        if matches.next().is_some() || car.property != 0 || !self.boats.expects(car.item.guid, car.item.id) {
+            return None;
+        }
+        // SAFETY: as live(), including a fresh read of parent, item and serial.
+        let d = unsafe { car.current(image, inv)? };
+        matches!((d[4] >> 32) as u32, 0x800 | 0x820 | PERSONAL).then_some((car.item.guid, car.item.id))
     }
 
     /// # Safety

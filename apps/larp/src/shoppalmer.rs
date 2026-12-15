@@ -8,6 +8,10 @@ use std::sync::OnceLock;
 
 const PALMER: usize = 4;
 const WATSON: u32 = 0x398a_64a7;
+// The front drive faces southeast. GuardGateBare put the player
+// beside the pickup at (-4566, -2961, 3.2), 42 m from the back porch.
+// Use the same Watson deed at both ends of the property.
+const WATSON_DRIVE: [f32; 3] = [-4565., -2956., 3.2];
 const ALLY: u32 = joaat(b"rel_player_ally");
 const COUNT_WITH_ITEMID: Addr = Addr(0x3e8_a820);
 const ENTITY_SCRIPT: Addr = Addr(0x3c0_a820);
@@ -23,6 +27,21 @@ const GUARDS: [(u64, u32); 5] = [
 ];
 // GuardCheck, The Vault. Its bouncers normally left the owner alone.
 const BOUNCER: (u64, u32) = (0xf634_49a8_e51d_b6a3, joaat(b"rel_bouncer"));
+
+// Private security models from shopguards::TIERS. These are also used
+// by hired staff. Require the guard group and a released ambient ped.
+// Do not extend this to story characters or every member of rel_guard.
+const SECURITY: [u64; 5] = [
+    0x4c52_6f3b_ba2d_8444, 0x416b_e529_f932_4d33, 0x0f02_0235_cf8c_75c3,
+    0x338c_29cb_996d_7d58, 0xb665_2b39_f971_b7f6,
+];
+const GUARD_GROUP: u32 = joaat(b"rel_guard");
+const LOW_BOUNCER: u64 = 0x3b0b_6383_38d4_0714;
+
+fn guard_model(model: u64) -> bool {
+    GUARDS.iter().any(|g| g.0 == model) || SECURITY.contains(&model)
+        || model == BOUNCER.0 || model == LOW_BOUNCER
+}
 
 // The same resolved calls used by shopguards, shopcruise and shopbribes.
 pub(super) const GET_REL: Addr = Addr(0x4bc_d6a0);
@@ -75,8 +94,11 @@ impl Site {
 
     fn accepts(self, model: u64, group: u32, attacking: bool) -> bool {
         let pair = (model, group);
-        if pair == BOUNCER {
+        if pair == BOUNCER || pair == (LOW_BOUNCER, BOUNCER.1) {
             return attacking && matches!(self, Self::Business(_));
+        }
+        if group == GUARD_GROUP {
+            return SECURITY.contains(&model) || GUARDS.iter().any(|g| g.0 == model);
         }
         let Some(faction) = GUARDS.iter().position(|&g| g == pair) else { return false };
         // Only preempt a location's own guard. Elsewhere there must be
@@ -90,6 +112,42 @@ struct Area {
     site: Site,
     at: [f32; 3],
     radius: f32,
+    exterior: bool,
+}
+
+impl Area {
+    // Exterior guard limits in metres. The second number adds distance
+    // only for the arriving player. The guard must still be on the site.
+    // These are conservative estimates around existing entrance points,
+    // not measured parcel outlines. Never grow a remote interior.
+    fn perimeter(self) -> Option<(f32, f32)> {
+        if !self.exterior { return None; }
+        Some(match self.site {
+            // The driveway gets its own short reach. Extending the
+            // porch to the road would include part of the river.
+            Site::Way(WATSON) if self.at == WATSON_DRIVE => (17., 12.),
+            Site::Way(WATSON) => (32., 14.),
+            Site::Way(0x16aa_abe0 | 0x85e7_36e9) => (6., 3.), // neighbouring motel doors
+            Site::Way(_) if self.radius > 9. => (20., 12.),
+            Site::Way(_) | Site::UnmappedPair => (14., 10.),
+            Site::Business(_) => (24., 12.),
+            Site::Operation(PALMER) => (65., 6.), // away check is at 72 m
+            Site::Operation(_) => (30., 12.),
+            Site::Parking => return None, // rotated rectangle
+        })
+    }
+
+    // Search from the player across the whole site. The nearest interior
+    // anchor can be much smaller than its yard. Always check the guard's
+    // location separately, including the vertical separation.
+    fn search(self) -> f32 {
+        match self.site {
+            Site::Operation(PALMER) => 140.,
+            Site::Parking => 96.,
+            Site::Way(WATSON) => 104.,
+            _ => 76.,
+        }
+    }
 }
 
 fn point([x, y, z, _]: [f32; 4]) -> [f32; 3] {
@@ -104,7 +162,10 @@ fn areas() -> &'static [Area] {
         let mut areas = Vec::new();
         for w in &shopentry::WAYS {
             if business::is_business(w.key) {
-                continue; // Delights is already covered by its business record.
+                // The Delights collection point is inside, over 18 m
+                // from its street entrance. Both use the business deed.
+                areas.push(Area { site: Site::Business(w.key), at: point(w.door()), radius: 12., exterior: true });
+                continue;
             }
             let site = Site::Way(w.key);
             let at = point(w.door());
@@ -114,19 +175,22 @@ fn areas() -> &'static [Area] {
                 _ if w.made.is_none() => 9.0,
                 _ => 12.0,
             };
-            areas.push(Area { site, at, radius });
+            areas.push(Area { site, at, radius, exterior: true });
         }
+        // Resolve the driveway only for local security checks. Normal
+        // entry, interaction prompts and map pins remain at the door.
+        areas.push(Area { site: Site::Way(WATSON), at: WATSON_DRIVE, radius: 9., exterior: true });
         // Three garage markers without a shopentry::Way. CptnTrainer map
         // data (CC BY 4.0), as in shopphotos::LOOSE_GARAGES.
-        areas.push(Area { site: Site::Way(0x846a_e545), at: [-1709.16, 2633.99, 14.01], radius: 9.0 });
+        areas.push(Area { site: Site::Way(0x846a_e545), at: [-1709.16, 2633.99, 14.01], radius: 9.0, exterior: true });
         for at in [[-1364.96, -378.16, 4.17], [-2.88, -1002.5, 5.33]] {
-            areas.push(Area { site: Site::UnmappedPair, at, radius: 9.0 });
+            areas.push(Area { site: Site::UnmappedPair, at, radius: 9.0, exterior: true });
         }
         for b in &business::BUSINESSES {
-            areas.push(Area { site: Site::Business(b.key), at: point(b.spot), radius: 16.0 });
+            areas.push(Area { site: Site::Business(b.key), at: point(b.spot), radius: 16.0, exterior: true });
         }
         for (i, op) in shopempire::OPS.iter().enumerate() {
-            areas.push(Area { site: Site::Operation(i), at: point(op.spot), radius: if i == PALMER { 65.0 } else { 20.0 } });
+            areas.push(Area { site: Site::Operation(i), at: point(op.spot), radius: if i == PALMER { 65.0 } else { 20.0 }, exterior: true });
         }
         // Some homes have a separate furnished interior, including Vice
         // Seven's remote shell. Do not include transient ship rooms.
@@ -138,7 +202,7 @@ fn areas() -> &'static [Area] {
             } else {
                 continue;
             };
-            areas.push(Area { site, at: room.at, radius: room.radius.min(28.0) });
+            areas.push(Area { site, at: room.at, radius: room.radius.min(28.0), exterior: false });
         }
         areas
     })
@@ -158,13 +222,49 @@ fn locate(pos: [f32; 3]) -> Option<Area> {
         }
     }
     // The lot is a rotated rectangle. Its diameter is under 80 metres.
-    found.or_else(|| super::lot::on_lot(pos).then_some(Area { site: Site::Parking, at: pos, radius: 40.0 }))
+    found.or_else(|| super::lot::on_lot(pos).then_some(lot_area(pos)))
+}
+
+fn lot_area(pos: [f32; 3]) -> Area {
+    Area { site: Site::Parking, at: pos, radius: 40., exterior: true }
+}
+
+// Resolve entrances before checking a deed. An unowned door, yard or
+// lot takes precedence over the approach to an owned neighbour.
+fn perimeter(pos: [f32; 3], approach: bool) -> Option<Area> {
+    if !pos.iter().all(|c| c.is_finite()) { return None; }
+    let mut best = f32::INFINITY;
+    let mut result = None;
+    for &a in areas() {
+        let Some((gate, margin)) = a.perimeter() else { continue };
+        if (pos[2] - a.at[2]).abs() > 7. { continue; }
+        let limit = if approach { gate + margin } else { gate };
+        let d = (pos[0] - a.at[0]).hypot(pos[1] - a.at[1]);
+        if d <= limit && d < best {
+            result = Some(a);
+            best = d;
+        }
+    }
+    result.or_else(|| (approach && super::lot::near_lot(pos, 10.)).then_some(lot_area(pos)))
+}
+
+fn guard_area(pos: [f32; 3]) -> Option<Area> {
+    locate(pos).or_else(|| perimeter(pos, false))
+}
+
+fn approach_area(pos: [f32; 3]) -> Option<Area> {
+    guard_area(pos).or_else(|| perimeter(pos, true))
+}
+
+fn local(area: Area, player: [f32; 3], guard: [f32; 3]) -> bool {
+    (player[2] - guard[2]).abs() <= 12. && dist(player, guard) <= area.search()
+        && guard_area(guard).is_some_and(|a| a.site == area.site)
 }
 
 // SAFETY: live player on the maker thread, as in shopentry::step. Do not
 // reuse the four-second door cache across a save or character switch.
 unsafe fn owner_area(image: usize, me: Ped, pos: [f32; 3]) -> Option<Area> {
-    let area = locate(pos)?;
+    let area = approach_area(pos)?;
     let owns = area.site.owns_with(|key| {
         if image + INVENTORY_ID_FROM_PED == 0 || image + COUNT_WITH_ITEMID == 0 {
             return false;
@@ -202,6 +302,12 @@ impl Change {
     fn applies(&self, site: Site, current: u32) -> bool {
         self.site == site && current == ALLY
     }
+
+    // Ambient AI can return to its original faction while the owner
+    // is still on site. Leave a new, unrelated group entirely alone.
+    fn reset(&self, site: Site, current: u32) -> bool {
+        self.site == site && current == self.group
+    }
 }
 
 // SAFETY: only on the maker thread, with a handle from the current world.
@@ -234,9 +340,12 @@ impl Dock {
         if !self.current(crate::modsave::generation(), crate::modsave::ready()) || now < self.next_scan {
             return;
         }
-        self.next_scan = now + 350;
-        // SAFETY: the current player's inventory is read only at a nearby site.
+        // The room maker normally ticks every 100 ms. Rescan on each
+        // such tick near an owned site, including while standing still.
+        // A guard may stream in or become ambient well after arrival.
+        // SAFETY: read the live deed at this player's nearest site.
         let owned = unsafe { owner_area(image, me, pos) };
+        self.next_scan = now + if owned.is_some() { 95 } else { 200 };
         if owned.is_none() && self.changed.is_empty() {
             return;
         }
@@ -257,19 +366,29 @@ impl Dock {
             if let Some(area) = active {
                 let site = area.site;
                 let label = site.label();
-                for (ped, model, at) in people_within(image, pos, 2.0 * area.radius) {
-                    if ped == me || (model != BOUNCER.0 && !GUARDS.iter().any(|g| g.0 == model))
-                        || locate(at).is_none_or(|a| a.site != site)
+                for (ped, model, at) in people_within(image, pos, area.search()) {
+                    if ped == me || !guard_model(model) || !local(area, pos, at)
                         || !ambient(image, ped, model) {
                         continue;
                     }
                     let group = call(image + GET_REL, &ped)[0] as u32;
                     let key = (ped, model);
                     let fighting = call(image + IN_COMBAT, &[ped[0], ped[1], me[0], me[1]])[0] & 255 != 0;
-                    let mut change = if let Some(old) = previous.remove(&key) {
-                        if !old.applies(site, group) {
+                    let mut change = if let Some(mut old) = previous.remove(&key) {
+                        if old.reset(site, group) {
+                            call(image + SET_REL, &[ped[0], ped[1], u64::from(ALLY)]);
+                            if call(image + GET_REL, &ped)[0] as u32 != ALLY {
+                                previous.insert(key, old);
+                                continue;
+                            }
+                            old.fighting = false;
+                            tracing::info!("{label}: local {model:#018x} restored owner recognition");
+                        } else if !old.applies(site, group) {
                             previous.insert(key, old);
                             continue;
+                        }
+                        if old.blocked_by_us && call(image + EVENTS_BLOCKED, &ped)[0] & 255 == 0 {
+                            call(image + BLOCK_EVENTS, &[ped[0], ped[1], 1]);
                         }
                         old
                     } else {
@@ -285,7 +404,7 @@ impl Dock {
                             call(image + BLOCK_EVENTS, &[ped[0], ped[1], 1]);
                         }
                         let after = call(image + EVENTS_BLOCKED, &ped)[0] & 255 != 0;
-                        tracing::info!("{label}: local {model:#018x} group {group:08x} now friendly to owner, events blocked {blocked} -> {after}");
+                        tracing::info!("{label}: local {model:#018x} group {group:08x} now friendly to owner, events blocked {blocked} -> {after}, owner {pos:.2?} guard {at:.2?}");
                         Change { site, group, blocked_by_us: !blocked && after, fighting: false }
                     };
                     if change.started_attack(fighting) {
@@ -368,6 +487,86 @@ mod tests {
     }
 
     #[test]
+    fn arrive_before_the_watson_gate_and_keep_the_same_guard_from_inside() {
+        let approach = [-4630.25, -2926.61, 2.6];
+        let guard = [-4610.25, -2926.61, 2.5];
+        let room = [-4580.72, -2932.11, 5.9];
+        assert!(locate(guard).is_none()); // beyond the old 18 m porch check
+        assert!(guard_area(approach).is_none());
+        let at_gate = approach_area(approach).unwrap();
+        assert_eq!(at_gate.site, Site::Way(WATSON));
+        assert!(at_gate.site.owns_with(|key| key == WATSON));
+        assert!(!at_gate.site.owns_with(|key| key != WATSON));
+        assert!(local(at_gate, approach, guard));
+        assert!(local(approach_area(room).unwrap(), room, guard));
+        assert!(!local(at_gate, approach, [-4624., -2926.61, 2.5]));
+        assert!(!local(at_gate, approach, [-4610.25, -2926.61, 22.]));
+        assert!(approach_area([-4638., -2926.61, 2.6]).is_none());
+        assert!(approach_area([-5428., -3132., 4.53]).is_none());
+        assert!(approach_area([f32::NAN; 3]).is_none());
+    }
+
+    #[test]
+    fn driveway_covers_the_truck_and_the_bend_without_owning_the_road() {
+        let truck = [-4566.15, -2961.18, 3.2];
+        let gate = [-4557., -2967., 3.];
+        let yard = [-4592.70, -2925.13, 2.4];
+        let outside = [-4554., -2975., 3.];
+        let a = approach_area(outside).unwrap();
+        assert_eq!(a.site, Site::Way(WATSON));
+        assert!(!a.site.owns_with(|_| false));
+        assert!(local(a, outside, gate));
+        assert!(local(a, outside, truck));
+        assert!(local(approach_area(yard).unwrap(), yard, gate));
+        assert!(guard_area(outside).is_none());
+        assert!(approach_area([-4550., -2985., 3.]).is_none());
+        assert!(guard_area([-4557., -2967., 14.]).is_none());
+    }
+
+    #[test]
+    fn gates_keep_their_deeds_and_interiors_do_not_gain_an_approach() {
+        for &a in areas() {
+            if let Some((guard, owner)) = a.perimeter() {
+                assert!(guard >= a.radius && owner > 0.);
+                assert!(a.search() >= 2. * guard + owner);
+                assert_eq!(approach_area(a.at).map(|v| v.site), Some(a.site));
+            } else {
+                assert!(!a.exterior);
+            }
+        }
+        let room = [-5374.71, 3483.87, 66.17];
+        let suite = [-5369.45, 3474.41, 66.18];
+        assert!(!local(approach_area(room).unwrap(), room, suite));
+        assert!(!local(approach_area(suite).unwrap(), suite, room));
+        assert!(approach_area([-28.6, -939.3, 65.]).is_none());
+        // Walk up to the first parking bay, still outside its rectangle.
+        let approach = [-65., 9., 1.95];
+        assert!(guard_area(approach).is_none());
+        assert_eq!(approach_area(approach).map(|v| v.site), Some(Site::Parking));
+        assert!(approach_area([-65., 9., 12.]).is_none());
+    }
+
+    #[test]
+    fn private_security_needs_both_the_model_and_the_guard_role() {
+        assert_eq!(GUARD_GROUP, 0xb85c_6736);
+        let roles = ["s_m_x_privatesecuritybodyguard_00", "s_m_x_aa_privatesecurityhigh_00",
+            "s_m_x_aa_securityguard_00", "s_m_x_aa_privatesecurityhighend_00", "s_m_x_di_privatesecurity_00"];
+        for (model, name) in SECURITY.into_iter().zip(roles) {
+            assert_eq!(model, crate::shoprooms::mm3(name));
+            assert!(guard_model(model));
+            for area in areas() {
+                assert!(area.site.accepts(model, GUARD_GROUP, false));
+                assert!(!area.site.accepts(model, ALLY, true));
+                assert!(!area.site.accepts(model, 0, true));
+                assert!(!area.site.accepts(0, GUARD_GROUP, true));
+            }
+        }
+        assert_eq!(LOW_BOUNCER, crate::shoprooms::mm3("s_m_x_aa_bouncerlow_00"));
+        assert!(!Site::Way(WATSON).accepts(LOW_BOUNCER, BOUNCER.1, true));
+        assert!(Site::Way(WATSON).accepts(GUARDS[PALMER].0, GUARD_GROUP, false));
+    }
+
+    #[test]
     fn model_and_group_both_required() {
         assert_eq!(ALLY, 0xa448_ef1c);
         assert_eq!(BOUNCER, (crate::shoprooms::mm3("s_m_m_aa_bouncerhigh_00"), 0x94a3_15b3));
@@ -400,6 +599,10 @@ mod tests {
         assert!(change.applies(Site::Way(WATSON), ALLY));
         assert!(!change.applies(Site::Operation(PALMER), ALLY));
         assert!(!change.applies(Site::Way(WATSON), change.group));
+        assert!(change.reset(Site::Way(WATSON), change.group));
+        assert!(!change.reset(Site::Way(WATSON), ALLY));
+        assert!(!change.reset(Site::Way(WATSON), 0));
+        assert!(!change.reset(Site::Operation(PALMER), change.group));
         let mut dock = Dock::default();
         dock.changed.insert(([1, 2], GUARDS[PALMER].0), change);
         assert!(dock.current(0, true));

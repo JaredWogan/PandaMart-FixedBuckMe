@@ -762,6 +762,9 @@ pub(crate) fn game_prompts_shown(image: usize) -> (u32, u64, u64) {
     }
     seen.retain(|x| showing_now.contains(&x.0));
     RAW_PROMPTS.store(raw, Ordering::Relaxed);
+    if n != 0 && gym_ready() {
+        GYM.lock().unwrap_or_else(|e| e.into_inner()).controls(first.0);
+    }
     // Actions that come within 3 s of a jump came with the arrival (runs
     // 510-511: three of type 1 for 20 s after every entry into a home, so the
     // fixtures' lines yielded and a Hold Y meant for the fridge went to the
@@ -1019,34 +1022,153 @@ static PIN_ORIGINAL: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 const GYM_PIECES: [&str; 4] = ["prop_am_weight_bell_01b", "prop_am_weight_bell_01d", "prop_am_gym_treadmill_01a", "prop_am_weight_bench_01a"];
 
 fn gym_piece(model: u64) -> bool {
-    GYM_PIECES.iter().any(|n| mm3(n) == model)
+    static MODELS: std::sync::OnceLock<[u64; 4]> = std::sync::OnceLock::new();
+    MODELS.get_or_init(|| GYM_PIECES.map(mm3)).contains(&model)
 }
-/// The pins asked for: id, model, place; and our piece once answered.
-static PINS: Mutex<Vec<(u64, u64, [f32; 3], Option<[u64; 2]>)>> = Mutex::new(Vec::new());
-/// The mod's made props: model, place, entity (the rooms' step, once a second).
-static MADE_PROPS: Mutex<Vec<(u64, [f32; 3], [u64; 2])>> = Mutex::new(Vec::new());
-/// The last piece a pin was answered with: model, place, entity.
-static IN_USE: Mutex<Option<(u64, [f32; 3], [u64; 2])>> = Mutex::new(None);
-/// The player's place (the rooms' step, once a second).
-static PLAYER_AT: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
 
-/// While a set on one of the mod's gym pieces may still be live (a pin was
-/// answered with it, the piece is still made and he is within 2.5 m of it:
-/// the game holds him at the piece for the set; the end-of-set call is not
-/// known yet, so this errs toward refusing), the words that refuse the
-/// mod's own moves (run 836: torn down under the set, the game's display
-/// stayed on screen). None when he is free.
-pub(crate) fn gym_set_live() -> Option<&'static str> {
-    let used = (*IN_USE.lock().unwrap_or_else(|e| e.into_inner()))?;
-    let at = *PLAYER_AT.lock().unwrap_or_else(|e| e.into_inner());
-    let made = MADE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|m| m.2 == used.2);
-    let near = ((at[0] - used.1[0]).powi(2) + (at[1] - used.1[1]).powi(2)).sqrt() < 2.5 && (at[2] - used.1[2]).abs() < 3.0;
-    if !made || !near {
-        return None;
+// Only advertise a mod-created exercise if all three operations are available.
+// A partial install must never tell the gym script that a handle is ready.
+static GYM_READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn gym_ready() -> bool {
+    GYM_READY.get() == Some(&true)
+}
+
+pub(crate) fn gym_unavailable(group: &str) -> bool {
+    matches!(group, "workout:kettlebell" | "workout:kettlebell2" | "workout:treadmill" | "workout:bench" | "ship:gym")
+        && !gym_ready()
+}
+
+// Both loaders call shop::install. The DLL does not run the room diagnostics.
+pub(crate) fn install_gym(image: usize) {
+    let ready = GYM_READY.get_or_init(|| {
+        if switch("LARP_GYM_PIN").as_deref() == Some("0") {
+            return false;
+        }
+        let hooks: [(Addr, extern "C" fn(*mut Context), &str); 3] = [
+            (PIN_CLOSEST_MAP_ENTITY, pin_closest, "PIN_CLOSEST_MAP_ENTITY"),
+            (IS_MAP_ENTITY_PINNED, pin_is_pinned, "IS_MAP_ENTITY_PINNED"),
+            (GET_PINNED_MAP_ENTITY, pin_get, "_GET_PINNED_MAP_ENTITY"),
+        ];
+        if hooks.iter().any(|(key, _, _)| image + *key == 0) {
+            return false;
+        }
+        for (slot, (rva, hook, name)) in hooks.iter().enumerate() {
+            let at = image + *rva;
+            // SAFETY: resolved native with its original ABI. The loader
+            // verifies that the displaced code can be moved.
+            match unsafe { larp_loader::detour_found(at, at + 0x30, *hook as *const () as usize, &PIN_ORIGINAL[slot]) } {
+                Ok(()) => tracing::info!("gym pin: {name} (title+{:#x}) answered for our pieces", rva.0),
+                Err(e) => {
+                    tracing::warn!("gym pin: {name} at title+{:#x} not detoured: {e}", rva.0);
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    if !ready {
+        tracing::warn!("gym pin: unavailable, skipping added exercise equipment for this session");
     }
-    Some(if used.0 == mm3("prop_am_gym_treadmill_01a") {
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct GymPiece {
+    model: u64,
+    at: [f32; 3],
+    entity: [u64; 2],
+}
+
+struct GymPin {
+    id: u32,
+    piece: GymPiece,
+    offered: bool,
+    expires: u64,
+}
+
+#[derive(Default)]
+struct Gym {
+    player: [u64; 2],
+    made: Vec<GymPiece>,
+    pending: Vec<GymPin>,
+    active: Option<GymPiece>,
+    saw_lift: bool,
+}
+
+static GYM: std::sync::LazyLock<Mutex<Gym>> = std::sync::LazyLock::new(Default::default);
+
+fn gym_now() -> u64 {
+    STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+impl Gym {
+    // In the small homes a door can be inside the 2.5 m safety radius.
+    // Only release our movement guard after the native lift controls have
+    // given way to the normal interaction prompt. A blank frame during
+    // the animation, including the put-down, is not an end signal.
+    fn controls(&mut self, kind: u64) {
+        let Some(piece) = self.active else { return };
+        if self.saw_lift && kind == 1 {
+            self.active = None;
+            tracing::info!("gym handoff: normal interactions restored");
+        } else if kind == 3 && (piece.model == mm3(GYM_PIECES[0]) || piece.model == mm3(GYM_PIECES[1])) {
+            self.saw_lift = true;
+        }
+    }
+
+    fn refresh(&mut self, player: [u64; 2], at: [f32; 3], made: Vec<GymPiece>, now: u64) {
+        if player != self.player {
+            self.pending.clear();
+            self.active = None;
+        }
+        self.player = player;
+        self.pending.retain(|p| now < p.expires && made.contains(&p.piece));
+        // End a cancelled or finished set permanently on walking away.
+        // Re-entering the corner cannot reactivate an earlier exercise.
+        self.active = self.active.filter(|p| made.contains(p)
+            && (at[0] - p.at[0]).hypot(at[1] - p.at[1]) < 2.5
+            && (at[2] - p.at[2]).abs() < 3.);
+        self.made = made;
+    }
+
+    fn request(&mut self, id: u32, model: u64, at: [f32; 3], now: u64) {
+        // The game reuses small integer ids, including for unrelated props.
+        self.pending.retain(|p| p.id != id && now < p.expires);
+        if id == u32::MAX { return; }
+        if let Some(&piece) = self.made.iter().filter(|p| p.model == model && dist(p.at, at) < 3.)
+            .min_by(|a, b| dist(a.at, at).total_cmp(&dist(b.at, at))) {
+            if self.pending.len() >= 32 { self.pending.remove(0); }
+            self.pending.push(GymPin { id, piece, offered: false, expires: now + 5000 });
+        }
+    }
+
+    fn offer(&mut self, id: u32, native: bool, now: u64) -> bool {
+        self.pending.retain(|p| now < p.expires && !(p.id == id && native));
+        let Some(p) = self.pending.iter_mut().find(|p| p.id == id) else { return false };
+        p.offered = true;
+        true
+    }
+
+    fn take(&mut self, id: u32, native: [u64; 2], now: u64) -> Option<[u64; 2]> {
+        let i = self.pending.iter().position(|p| p.id == id)?;
+        let p = self.pending.swap_remove(i);
+        if native != [0; 2] || !p.offered || now >= p.expires { return None; }
+        // A pin check alone is not a workout. Run 835 also shows the game
+        // unpins immediately after this handoff, before the first swing.
+        self.saw_lift = false;
+        self.active = Some(p.piece);
+        tracing::info!("gym handoff: model {:#018x} at {:.2?}", p.piece.model, p.piece.at);
+        Some(p.piece.entity)
+    }
+}
+
+/// Keep the room in place while exercising (run 836). Only the game owns
+/// the exercise, its controls and the normal cancel action.
+pub(crate) fn gym_set_live() -> Option<&'static str> {
+    let used = GYM.lock().unwrap_or_else(|e| e.into_inner()).active?;
+    Some(if used.model == mm3("prop_am_gym_treadmill_01a") {
         "Get off the treadmill first (hold B)."
-    } else if used.0 == mm3("prop_am_weight_bench_01a") {
+    } else if used.model == mm3("prop_am_weight_bench_01a") {
         "Get up first (hold B)."
     } else {
         "Put the weight down first (hold B)."
@@ -1057,61 +1179,43 @@ extern "C" fn pin_closest(c: *mut Context) {
     // SAFETY: the original handler (the detour's trampoline) and its context.
     unsafe {
         let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[0].load(Ordering::Acquire));
-        let cells: Vec<u64> = if (*c).args.is_null() || (*c).argc < 3 { Vec::new() } else { std::slice::from_raw_parts((*c).args, 3).to_vec() };
+        let args = (gym_ready() && !(*c).args.is_null() && (*c).argc >= 3).then(|| {
+            let cells = std::slice::from_raw_parts((*c).args, 3);
+            (cells[0], unplace(&cells[1..3]))
+        });
         original(c);
-        if cells.len() == 3 && !(*c).results.is_null() {
-            let id = *(*c).results;
-            let at = unplace(&cells[1..3]);
-            let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
-            pins.retain(|p| p.0 != id);
-            pins.push((id, cells[0], at, None));
-            if pins.len() > 32 {
-                pins.remove(0);
-            }
+        if let Some((model, at)) = args && !(*c).results.is_null() {
+            GYM.lock().unwrap_or_else(|e| e.into_inner()).request(*(*c).results as u32, model, at, gym_now());
         }
     }
 }
 
 extern "C" fn pin_is_pinned(c: *mut Context) {
-    // SAFETY: as pin_closest.
+    // SAFETY: as pin_closest. A pin id occupies the low 32 bits of a cell.
     unsafe {
         let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[1].load(Ordering::Acquire));
-        let id = if (*c).args.is_null() || (*c).argc < 1 { u64::MAX } else { *(*c).args };
+        let id = if (*c).args.is_null() || (*c).argc < 1 { u32::MAX } else { *(*c).args as u32 };
         original(c);
-        if (*c).results.is_null() || *(*c).results & 0xff != 0 {
-            return;
-        }
-        let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(p) = pins.iter_mut().find(|p| p.0 == id) else { return };
-        if p.3.is_none() && gym_piece(p.1) {
-            let made = MADE_PROPS.lock().unwrap_or_else(|e| e.into_inner());
-            p.3 = made.iter().filter(|m| m.0 == p.1 && dist(m.1, p.2) < 3.0).min_by(|a, b| dist(a.1, p.2).total_cmp(&dist(b.1, p.2))).map(|m| m.2);
-            tracing::info!("gym pin: pin {id} for model {:#018x} at ({:.2} {:.2} {:.2}) not filled by the game; ours: {:x?}", p.1, p.2[0], p.2[1], p.2[2], p.3);
-        }
-        if let Some(e) = p.3 {
+        if !gym_ready() || (*c).results.is_null() { return; }
+        let native = *(*c).results & 0xff != 0;
+        if GYM.lock().unwrap_or_else(|e| e.into_inner()).offer(id, native, gym_now()) {
             *(*c).results = 1;
-            *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = Some((p.1, p.2, e));
         }
     }
 }
 
 extern "C" fn pin_get(c: *mut Context) {
-    // SAFETY: as pin_closest; an entity result is two cells.
+    // SAFETY: as pin_closest. An entity result is two cells.
     unsafe {
         let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[2].load(Ordering::Acquire));
-        let id = if (*c).args.is_null() || (*c).argc < 1 { u64::MAX } else { *(*c).args };
+        let id = if (*c).args.is_null() || (*c).argc < 1 { u32::MAX } else { *(*c).args as u32 };
         original(c);
-        if (*c).results.is_null() {
-            return;
-        }
-        let ours = PINS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.0 == id).and_then(|p| p.3);
-        if let Some(e) = ours {
-            let r = std::slice::from_raw_parts_mut((*c).results, 2);
-            if r[0] == 0 && r[1] == 0 {
-                r[0] = e[0];
-                r[1] = e[1];
-                tracing::info!("gym pin: pin {id} answered with our piece {e:x?}");
-            }
+        if !gym_ready() || (*c).results.is_null() { return; }
+        let r = std::slice::from_raw_parts_mut((*c).results, 2);
+        let piece = GYM.lock().unwrap_or_else(|e| e.into_inner()).take(id, [r[0], r[1]], gym_now());
+        if let Some(e) = piece {
+            r.copy_from_slice(&e);
+            tracing::info!("gym pin: pin {id} answered with our piece {e:x?}");
         }
     }
 }
@@ -1317,19 +1421,6 @@ pub(crate) fn install(image: usize) {
         match unsafe { larp_loader::detour_found(at, at + 0x30, TRACE_HOOKS[slot] as *const () as usize, &TRACE_ORIGINAL[slot]) } {
             Ok(()) => tracing::info!("rooms trace: {name} (title+{rva:#x}) watched"),
             Err(e) => tracing::warn!("rooms trace: {name} at title+{rva:#x} not detoured: {e}"),
-        }
-    }
-    // (Only with the mod on: run 838's no-mod load still placed them.)
-    if switch("LARP_GYM_PIN").as_deref() != Some("0") && std::env::var("LARP_SHOP").as_deref() == Ok("1") {
-        let hooks: [(Addr, extern "C" fn(*mut Context), &str); 3] = [(PIN_CLOSEST_MAP_ENTITY, pin_closest, "PIN_CLOSEST_MAP_ENTITY"), (IS_MAP_ENTITY_PINNED, pin_is_pinned, "IS_MAP_ENTITY_PINNED"), (GET_PINNED_MAP_ENTITY, pin_get, "_GET_PINNED_MAP_ENTITY")];
-        for (slot, (rva, hook, name)) in hooks.iter().enumerate() {
-            let at = image + *rva;
-            // SAFETY: a native handler of this exact image; displaced bytes
-            // decoded and checked by detour_found; no title code runs yet.
-            match unsafe { larp_loader::detour_found(at, at + 0x30, *hook as *const () as usize, &PIN_ORIGINAL[slot]) } {
-                Ok(()) => tracing::info!("gym pin: {name} (title+{:#x}) answered for our pieces", rva.0),
-                Err(e) => tracing::warn!("gym pin: {name} at title+{:#x} not detoured: {e}", rva.0),
-            }
         }
     }
     if switch("LARP_ROOMS_WATCH").as_deref() != Some("1") {
@@ -2196,6 +2287,7 @@ pub(crate) fn fixture_save_lines() -> Vec<String> {
 
 /// The flags of a save read (no line: the default for every home).
 pub(crate) fn fixture_restore(lines: &[String]) {
+    *GYM.lock().unwrap_or_else(|e| e.into_inner()) = Gym::default();
     {
         let mut f = FIXTURE_FLAGS.lock().unwrap_or_else(|e| e.into_inner());
         f.clear();
@@ -2244,7 +2336,13 @@ fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
     active.extend(cruise::extras_home());
     let near: Vec<u32> = SITES.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|x| ((x.1[0] - pos[0]).powi(2) + (x.1[1] - pos[1]).powi(2)).sqrt() < x.2).map(|x| x.0).collect();
     active.extend(near.iter().copied().filter(|k| Some(*k) != home));
-    let want: Vec<(u32, Extra, u8)> = EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|x| active.contains(&x.0)).flat_map(|x| x.2.iter().map(move |e| (x.0, *e, x.1))).collect();
+    // An unsupported gym prop still exposes the game's interact prompt,
+    // which can leave the script waiting for a map entity indefinitely.
+    let want: Vec<(u32, Extra, u8)> = EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .filter(|x| active.contains(&x.0))
+        .flat_map(|x| x.2.iter().map(move |e| (x.0, *e, x.1)))
+        .filter(|(_, e, channel)| *channel != 1 || gym_ready() || !gym_piece(e.model))
+        .collect();
     let live = |p: &Prop| matches!(p.state, PropState::Asked | PropState::Making | PropState::Made | PropState::Late) && p.until > now;
     let mut gone = 0;
     for p in s.props.iter_mut().filter(|p| p.extra.is_some()) {
@@ -3409,29 +3507,11 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
     unsafe {
         let me = call(handler, &[]);
         if me[0] == 0 && me[1] == 0 {
+            *GYM.lock().unwrap_or_else(|e| e.into_inner()) = Gym::default();
             return false;
         }
         let me = [me[0], me[1]];
         WORLD.store(true, Ordering::Relaxed);
-        // The made props for the gym pins (LARP_GYM_PIN), once a second.
-        {
-            static NEXT_MADE: AtomicU64 = AtomicU64::new(0);
-            if now >= NEXT_MADE.load(Ordering::Relaxed) {
-                NEXT_MADE.store(now + 1000, Ordering::Relaxed);
-                let list: Vec<(u64, [f32; 3], [u64; 2])> = s.props.iter().filter(|p| p.state == PropState::Made && p.entity != [0; 2] && gym_piece(p.model)).map(|p| (p.model, p.at, p.entity)).collect();
-                // A pin answered with a piece that is gone is let go (its room
-                // torn down, the piece deleted).
-                PINS.lock().unwrap_or_else(|e| e.into_inner()).retain(|pin| pin.3.is_none_or(|e| list.iter().any(|m| m.2 == e)));
-                {
-                    let mut used = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-                    if used.is_some_and(|u| !list.iter().any(|m| m.2 == u.2)) {
-                        *used = None;
-                    }
-                }
-                *MADE_PROPS.lock().unwrap_or_else(|e| e.into_inner()) = list;
-                *PLAYER_AT.lock().unwrap_or_else(|e| e.into_inner()) = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
-            }
-        }
         let thread = call(image + THREAD_ID, &[])[0] as u32;
         if !s.threads_at.is_empty() {
             CENSUS.store(true, Ordering::Relaxed);
@@ -4331,10 +4411,31 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 tracing::info!("rooms: {n} props taken over by thread {thread:#x}");
             }
         }
-        if !mine {
-            return pending;
+        let made_before = s.made;
+        if mine {
+            props(image, thread, s, now);
         }
-        props(image, thread, s, now);
+
+        // Publish newly made pieces in the same step as placement. A prompt
+        // can arrive well before the old one-second cache was refreshed.
+        static NEXT_GYM: AtomicU64 = AtomicU64::new(0);
+        if gym_ready() && (s.made != made_before || now >= NEXT_GYM.load(Ordering::Relaxed)) {
+            NEXT_GYM.store(now + 100, Ordering::Relaxed);
+            let mut pieces = Vec::new();
+            for p in &s.props {
+                if p.state != PropState::Made || p.entity == [0; 2] || gone(p, s.room, now) || !gym_piece(p.model) {
+                    continue;
+                }
+                if call(image + DOES_ENTITY_EXIST, &p.entity)[0] & 0xff != 0
+                    && call(image + GET_ENTITY_MODEL, &p.entity)[0] == p.model {
+                    pieces.push(GymPiece { model: p.model, at: p.at, entity: p.entity });
+                }
+            }
+            if !pieces.is_empty() && call(image + Addr(0x4bd_0030), &[me[0], me[1], 1])[0] & 0xff != 0 {
+                pieces.clear();
+            }
+            GYM.lock().unwrap_or_else(|e| e.into_inner()).refresh(me, pos, pieces, now);
+        }
         pending
     }
 }
@@ -5180,6 +5281,101 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kettlebells_cover_both_weights_in_every_upgradable_home() {
+        let mut home = 0;
+        let mut bells = Vec::new();
+        for line in BUILT_IN.lines() {
+            let cols: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
+            if cols.first() == Some(&"room") {
+                home = cols.windows(2).find(|x| x[0] == "home")
+                    .map_or(0, |x| u32::from_str_radix(x[1], 16).unwrap());
+            }
+            if cols.first() != Some(&"prop") || !cols[1].starts_with("prop_am_weight_bell_") { continue; }
+            assert!(gym_piece(mm3(cols[1])));
+            let heavy = cols[1] == "prop_am_weight_bell_01d";
+            let group = if home == 0x4352_5553 { "ship:gym" }
+                else if heavy { "workout:kettlebell2" } else { "workout:kettlebell" };
+            assert!(cols.windows(2).any(|x| x == ["group", group]));
+            bells.push((home, heavy));
+        }
+        for key in [0x5c9c_70e7, 0x16aa_abe0, 0x85e7_36e9, 0x242f_09fb, crate::shopentry::BELVILLE, 0x4352_5553] {
+            assert!(bells.contains(&(key, false)) && bells.contains(&(key, true)));
+        }
+        for key in [0x3bbf_01dd, 0x2bfc_1c7d, 0x398a_64a7, 0xcb30_8c9e] {
+            assert!(bells.contains(&(key, false)));
+        }
+        assert_eq!(bells.len(), 16);
+    }
+
+    #[test]
+    fn gym_handoff_only_guards_the_piece_actually_delivered() {
+        let mut gym = Gym::default();
+        let p = GymPiece { model: mm3(GYM_PIECES[0]), at: [1., 0., 0.], entity: [10, 20] };
+        let q = GymPiece { model: mm3(GYM_PIECES[1]), entity: [10, 21], ..p };
+        let me = [1, 2];
+        let empty = [0; 2];
+        assert_eq!(p.model, 0x97e3_6ecf_6715_b6d0);
+        gym.refresh(me, p.at, vec![p, q], 0);
+        gym.request(1, p.model, p.at, 1);
+        assert!(!gym.offer(1, true, 2));
+        assert_eq!(gym.take(1, empty, 3), None);
+        gym.request(1, p.model, p.at, 4);
+        assert!(gym.offer(1, false, 5));
+        assert_eq!(gym.take(1, [77, 33], 6), None);
+        assert_eq!(gym.active, None);
+        gym.request(1, q.model, q.at, 7);
+        assert!(gym.offer(1, false, 8));
+        assert_eq!(gym.active, None);
+        assert_eq!(gym.take(1, empty, 9), Some(q.entity));
+        assert_eq!(gym.take(1, empty, 10), None);
+        assert_eq!(gym.active, Some(q));
+        gym.refresh(me, [10., 0., 0.], vec![p, q], 11);
+        gym.refresh(me, p.at, vec![p, q], 12);
+        assert_eq!(gym.active, None);
+    }
+
+    #[test]
+    fn a_finished_set_releases_a_door_beside_the_weight() {
+        let mut gym = Gym::default();
+        gym.active = Some(GymPiece { model: mm3(GYM_PIECES[0]), at: [0.; 3], entity: [1, 2] });
+        for kind in [1, 0, 3, 3, 0] {
+            gym.controls(kind);
+            assert!(gym.active.is_some());
+        }
+        gym.controls(1);
+        assert!(gym.active.is_none());
+    }
+
+    #[test]
+    fn gym_cancellation_replacement_and_switch_clear_state() {
+        let mut gym = Gym::default();
+        let p = GymPiece { model: mm3(GYM_PIECES[0]), at: [0.; 3], entity: [11, 22] };
+        let me = [1, 2];
+        gym.refresh(me, p.at, vec![p], 0);
+        gym.request(1, p.model, [5., 0., 0.], 1);
+        assert!(!gym.offer(1, false, 2));
+        gym.request(1, p.model, p.at, 3);
+        assert!(gym.offer(1, false, 4));
+        gym.request(1, 0, p.at, 5);
+        assert_eq!(gym.take(1, [0; 2], 6), None);
+        gym.request(1, p.model, p.at, 7);
+        assert!(gym.offer(1, false, 8));
+        assert_eq!(gym.take(1, [0; 2], 5100), None);
+        assert_eq!(gym.active, None);
+        for (next, pieces) in [(me, vec![]), ([5, 6], vec![p]), (me, vec![GymPiece { entity: [1, 3], ..p }])] {
+            gym.refresh(me, p.at, vec![p], 5200);
+            gym.request(1, p.model, p.at, 5201);
+            assert!(gym.offer(1, false, 5202));
+            assert_eq!(gym.take(1, [0; 2], 5203), Some(p.entity));
+            gym.request(2, p.model, p.at, 5204);
+            assert!(gym.offer(2, false, 5205));
+            gym.refresh(next, p.at, pieces, 5206);
+            assert_eq!(gym.active, None);
+            assert_eq!(gym.take(2, [0; 2], 5207), None);
+        }
+    }
 
     /// The built-in table (the designer's revision 6 since 2026-12-12): nine
     /// homes, each a room bound to its home, and the club's room bound to its

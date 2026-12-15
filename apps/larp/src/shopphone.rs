@@ -51,14 +51,13 @@ fn class_of(model: &str) -> usize {
         "forklift", "hauler", "journey", "mule", "packer", "rhino", "riot", "ripley", "rubble", "rumpo", "speedo", "stockade", "tiptruck",
         "towtruck", "youga2",
     ];
-    const BOATS: &[&str] = &["dinghy", "marquis", "seashark", "squalo", "submersible", "yakuruna", "dibnah"];
     const HELIS: &[&str] = &["buzzard", "cargobob", "maverick", "polmav", "seasparrow", "supervolito", "swift", "valkyrie", "volatus"];
     const PLANES: &[&str] = &["dodo", "duster", "jet", "lazer", "mammatus", "nimbus", "shamal"];
     if BIKES.contains(&model) {
         1
     } else if SERVICE.contains(&model) {
         2
-    } else if BOATS.contains(&model) {
+    } else if crate::shoprooms::yacht::water::catalogue_boat(model) {
         3
     } else if HELIS.contains(&model) {
         4

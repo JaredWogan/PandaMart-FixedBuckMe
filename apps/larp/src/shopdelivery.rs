@@ -87,7 +87,10 @@ pub(in crate::shoprooms) unsafe fn tick(image: usize, me: [u64; 2], now: u64) {
             .vehicles
             .retain(|v| call(image + DOES_EXIST, &v.handle)[0] & 0xff != 0);
         let at = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
-        for (model, _, entry) in super::super::vehicles_near(image, at, 100.0) {
+        watch.registration.boats.phone(crate::shop::now_ms(), at);
+        let range = if watch.registration.boats.pending() { 250.0 } else { 100.0 };
+        let near = super::super::vehicles_near(image, at, range);
+        for &(model, pos, entry) in &near {
             if !(d10 && model == D10_MODEL) && !watch.registration.tracks(model) {
                 continue;
             }
@@ -97,6 +100,15 @@ pub(in crate::shoprooms) unsafe fn tick(image: usize, me: [u64; 2], now: u64) {
             }
             let (owner, item) = copy::tie_of(image, h);
             if owner != inv || item == [0; 4] {
+                continue;
+            }
+            if let Some(order) = watch.registration.delivered_boat(image, inv, item, model) {
+                if generation == crate::modsave::generation() && crate::modsave::ready() {
+                    watch.registration.boats.poll(image, generation, now, order, h, at, pos, &near);
+                }
+            }
+            // Keep ordinary registration and D10 fixes at their original range.
+            if (at[0] - pos[0]).hypot(at[1] - pos[1]) >= 100.0 {
                 continue;
             }
             watch.registration.live(image, generation, inv, h, item, model);

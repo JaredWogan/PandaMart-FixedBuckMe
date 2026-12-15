@@ -1,7 +1,7 @@
 //! Yachts (handoffmod.md 20.2; STRETCH.md section 2): the Calder Yakuruna and
 //! the Calder Dibnah sold in PandaMart as vehicle rows (bought into a garage
-//! spot as any vehicle, at the prices in [`YACHTS`]), taken to a berth when
-//! the phone's My Vehicles delivers one, and a crew for an owned yacht
+//! spot as any vehicle, at the prices in [`YACHTS`]), with delivery handled
+//! by shopwater.rs after a personal inventory transfer, and a crew
 //! (deckhand, bartender, steward) hired from the yacht's page.
 //!
 //! A child of shoprooms: the crew are people made on the rooms' maker thread
@@ -21,6 +21,9 @@ use larp_hle::settings::shop as menu;
 use std::sync::Mutex;
 
 use crate::shopmoney::{Ask, money};
+
+#[path = "shopwater.rs"]
+pub(crate) mod water;
 
 const GET_COORDS: Addr = Addr(0x3c0_9d00);
 /// GET_ENTITY_HEADING (entity 2): radians, 0 north, counter-clockwise.
@@ -95,7 +98,7 @@ pub(crate) const YACHTS: [Yacht; 2] = [
         key: 0xd7be_a08e,
         name: "Yakuruna yacht",
         price: crate::shopconfig::K::YACHT_YAKURUNA,
-        about: "A motor yacht, 28 m long, with decks you can walk on. Open My Vehicles on the phone and choose Request: it waits at the nearest berth, and you with it. Once it is yours, a crew and deck furniture can be bought from this page.",
+        about: "A motor yacht, 28 m long, with decks you can walk on. Open My Vehicles on the phone and choose Request: pick it up at its marker in the water. Once it is yours, a crew and deck furniture can be bought from this page.",
         // The designer's posts (design\yacht-decks.txt, on run 653's deck maps):
         // the foredeck, the cockpit's aft end, the aft deck's port side.
         spots: [[11.6, 0.0, 2.97, 180.0], [-7.5, 0.0, 3.12, 0.0], [-7.8, -1.75, 3.12, 270.0]],
@@ -106,7 +109,7 @@ pub(crate) const YACHTS: [Yacht; 2] = [
         key: 0x20be_ddd0,
         name: "Dibnah yacht",
         price: crate::shopconfig::K::YACHT_DIBNAH,
-        about: "A motor yacht, 26 m long, with a flybridge and decks you can walk on. Open My Vehicles on the phone and choose Request: it waits at the nearest berth, and you with it. Once it is yours, a crew and deck furniture can be bought from this page.",
+        about: "A motor yacht, 26 m long, with a flybridge and decks you can walk on. Open My Vehicles on the phone and choose Request: pick it up at its marker in the water. Once it is yours, a crew and deck furniture can be bought from this page.",
         // The designer's posts: the foredeck, the after deck, the swim platform.
         spots: [[10.25, 0.0, 2.77, 180.0], [-7.4, 1.25, 2.42, 180.0], [-11.75, 0.0, 1.52, 180.0]],
         board: [-6.4, -0.5, 2.5],
@@ -156,8 +159,7 @@ const BOARD_AFTER_MS: u64 = 4000;
 /// His yacht's crew are made within this distance and let go beyond FAR.
 const CREW_NEAR: f32 = 80.0;
 const CREW_FAR: f32 = 160.0;
-/// A yacht standing on land within this distance of him is taken as a
-/// delivery and moved to a berth.
+/// Search radius for the live yacht and fresh personal deliveries.
 const DELIVERY_NEAR: f32 = 250.0;
 /// A yacht held at a far berth is let go within this of it (m).
 const HOLD_NEAR: f32 = 200.0;
@@ -354,6 +356,7 @@ pub(crate) fn save_lines() -> Vec<String> {
 /// The crew and packs from a save's state lines (none without a line).
 pub(crate) fn restore(lines: &[String]) {
     let mut h = HIRED.lock().unwrap_or_else(|e| e.into_inner());
+    h.owned.clear();
     h.bits = [0; 2];
     h.decks = [0; 2];
     for l in lines {
@@ -563,7 +566,9 @@ struct Decor {
     attached: bool,
 }
 
+#[derive(Default)]
 struct World {
+    generation: u64,
     /// His yacht: its handle, its index in YACHTS.
     his: Option<([u64; 2], usize)>,
     /// A yacht just moved to a berth: handle, index, when, the next check,
@@ -575,7 +580,7 @@ struct World {
     /// beside the marina.)
     held: Option<([u64; 2], [f32; 2])>,
     decor: Vec<Decor>,
-    /// Pool entries of yachts already looked at (a delivery is moved once).
+    /// Pool entries already logged in this scan area.
     seen: Vec<usize>,
     crew: Vec<Mate>,
     next_scan: u64,
@@ -583,7 +588,15 @@ struct World {
     notice: Option<(String, u64)>,
 }
 
-static WORLD: Mutex<World> = Mutex::new(World { his: None, settle: None, held: None, decor: Vec::new(), seen: Vec::new(), crew: Vec::new(), next_scan: 0, notice: None });
+static WORLD: Mutex<World> = Mutex::new(World { generation: 0, his: None, settle: None, held: None, decor: Vec::new(), seen: Vec::new(), crew: Vec::new(), next_scan: 0, notice: None });
+
+impl World {
+    fn for_save(&mut self, generation: u64) {
+        if self.generation != generation {
+            *self = Self { generation, ..Self::default() };
+        }
+    }
+}
 
 /// His yacht's handle while it is in the world (the bodyguards stay ashore
 /// while he is aboard it; guard engineer, 2026-12-12).
@@ -628,6 +641,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
     }
     let Some(maker) = s.maker else { return };
     let mut w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
+    w.for_save(crate::modsave::generation());
     // SAFETY: by contract, throughout.
     unsafe {
         let pos = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
@@ -837,9 +851,8 @@ unsafe fn tests(image: usize, me: [u64; 2], s: &mut Rooms, w: &mut World, world:
     let _ = now;
 }
 
-/// Once a second: a delivered yacht (one of his models standing out of the
-/// water near him) is moved to the nearest berth, him beside it; his yacht
-/// is looked for if none is known.
+/// Recognize the driver and reacquire a settled berth after streaming.
+/// A matching model by itself must never move a boat or the player.
 ///
 /// # Safety
 /// As `call`.
@@ -980,75 +993,14 @@ unsafe fn scan(image: usize, me: [u64; 2], pos: [f32; 3], w: &mut World) {
             let population = call(image + POPULATION_TYPE, &[h[0], h[1]])[0] as u32;
             let script = call(image + ENTITY_SCRIPT, &[h[0], h[1]])[0] as u32;
             tracing::info!("yacht: a {} seen at ({:.1} {:.1} {:.1}), {:.0} m away, in water {wet}, at a berth {at_berth}; mission {mission}, population {population:#x}, script {script:#010x}", YACHTS[y].name, at[0], at[1], at[2], flat(at, pos));
-            // (Ambient yachts of the same model float at marinas: run 663 saw
-            // six. A delivery stands on land, or lies sunk under the ground
-            // where he stood: run 671, a beach, z -18.3, "in water".)
-            // Run 672: delivered beside him on a beach, z 2.2, "in water":
-            // beached (more than 1 m above the sea) counts as delivered. An
-            // ambient one floats at about z 0 and is never taken (run 680: a
-            // "within 20 m" rule took one beside the condo and moved him to it).
-            // Run 804: asked for from a speedboat at sea, the game made it
-            // in the water 3 m from him, like an ambient one, and it was not
-            // taken. A new one within 12 m of him while he is in a boat or in
-            // the water, away from the berths, a minute after the load and
-            // not just after one of our moves, is the game's delivery: the
-            // population makes its boats farther off.
-            // (Run 805: the on-foot test alone did not say he was in the
-            // speedboat; in any vehicle is asked too.)
-            let on_foot = call(image + IS_PED_ON_FOOT, &[me[0], me[1]])[0] & 0xff != 0;
-            let seated = call(image + IN_ANY_VEHICLE, &[me[0], me[1], 0, 0, 0])[0] & 0xff != 0;
-            let swims = call(image + IN_WATER, &[me[0], me[1]])[0] & 0xff != 0;
-            // Run 809: the game's delivery at sea put him on the yacht's deck,
-            // on foot (2 m from its middle). Within its hull (2.5 m of its
-            // centre line, 14 m of its middle) counts; beside it on a quay he
-            // is farther out.
-            let on_board = {
-                let hd = f32::from_bits(call(image + GET_HEADING, &[h[0], h[1]])[0] as u32);
-                let (dx, dy) = (pos[0] - at[0], pos[1] - at[1]);
-                let fwd = -hd.sin() * dx + hd.cos() * dy;
-                let right = hd.cos() * dx + hd.sin() * dy;
-                // (Run 812: made on top of his speedboat, it pushed the boat
-                // and him down: 0.85 m above its origin a second before the
-                // scan, -1.3 just after. Any height from 3 m below.)
-                right.abs() < 2.5 && fwd.abs() < 14.0 && (-3.0..9.0).contains(&(pos[2] - at[2]))
-            };
-            let afloat = !on_foot || seated || swims || on_board;
-            let off_berths = !BERTHS.iter().any(|b| flat(pos, [b.boat[0], b.boat[1], 0.0]) < 100.0);
-            let settled = menu::world_ms().is_some_and(|t| t > 60_000);
-            let no_jump = crate::shophud::since_jump().is_none_or(|d| d.as_secs() >= 10);
-            let beside_him = flat(at, pos) < 14.0 && afloat && off_berths && settled && no_jump;
-            if flat(at, pos) < 30.0 {
-                tracing::info!("yacht: {:.0} m from him: on foot {on_foot}, in a vehicle {seated}, in water {swims}, on board {on_board}, away from the berths {off_berths}, a minute after the load {settled}, not just after a move {no_jump}: {}", flat(at, pos), if beside_him { "the game's delivery" } else { "not taken as a delivery" });
-            }
-            if ((wet && (-3.0..=1.0).contains(&at[2])) && !beside_him) || at_berth {
-                continue;
-            }
-            if beside_him && w.his.is_none() {
-                // Afloat beside him in open water: his where it is (no berth
-                // move); he is put aboard once it has settled (809: the game
-                // made it on top of his speedboat and knocked him out of its
-                // seat).
-                call(image + SET_ENTITY_AS_MISSION_ENTITY, &[h[0], h[1], 1, 1]);
-                call(image + SET_BOAT_ANCHOR, &[h[0], h[1], 1]);
-                w.his = Some((h, y));
-                w.settle = Some((h, y, crate::shop::now_ms(), 0, true));
-                tracing::info!("yacht: his {} delivered at sea at ({:.1} {:.1}), kept there; he goes aboard once it settles", YACHTS[y].name, at[0], at[1]);
-                w.notice = Some((format!("Your {} is here.", YACHTS[y].name), 0));
-                continue;
-            }
-            // (While his own yacht is out, another of the model is not his:
-            // run 680 moved an ambient one at the Dalton marina twice.)
-            if w.his.is_some_and(|(hh, _)| call(image + DOES_EXIST, &[hh[0], hh[1]])[0] & 0xff != 0) {
-                continue;
-            }
-            // A delivery: to the berth nearest him.
-            let Some(bi) = (0..BERTHS.len()).min_by(|&a, &b| flat(pos, [BERTHS[a].boat[0], BERTHS[a].boat[1], 0.0]).total_cmp(&flat(pos, [BERTHS[b].boat[0], BERTHS[b].boat[1], 0.0]))) else { continue };
-            to_berth(image, me, w, h, y, bi);
+            // My Vehicles also spawns ambient and stored models here. Only
+            // a new, inventory-matched delivery in shopdelivery may move
+            // a boat. A street spawn can project over a player on foot.
         }
     }
 }
 
-/// His yacht `h` (YACHTS[y]) moved to BERTHS[bi] and anchored; he waits on its
+/// Explicit LARP_YACHT_TEST only. His yacht `h` (YACHTS[y]) moved to BERTHS[bi] and anchored; he waits on its
 /// jetty or goes aboard if on foot; settle checks follow (scan).
 ///
 /// # Safety

@@ -31,6 +31,36 @@ static CLOSE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// The screens open, oldest first: (view type, screen hash).
 static STACK: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
 
+// Observed on Request: Home closes underneath My Vehicles, followed
+// immediately by that same vehicle view. Back closes the app first.
+// This is only a hint; delivery must independently verify the new entity.
+#[derive(Default)]
+struct VehicleClose {
+    pending: Option<(u64, u64)>, // time, vehicle view type
+    last: u64,
+}
+
+impl VehicleClose {
+    fn observe(&mut self, now: u64, stack: &[(u64, u32)], closing: Option<usize>) {
+        let previous = self.pending.take();
+        let Some(i) = closing else { return };
+        let Some(&(view, screen)) = stack.get(i) else { return };
+        if screen == HOME && i + 2 == stack.len() && stack[i + 1].1 == MY_VEHICLES {
+            self.pending = Some((now, stack[i + 1].0));
+        } else if screen == MY_VEHICLES && i + 1 == stack.len()
+            && previous.is_some_and(|(t, kind)| view == kind && now.checked_sub(t).is_some_and(|dt| dt <= 100))
+        {
+            self.last = now;
+        }
+    }
+}
+
+static VEHICLE_CLOSE: Mutex<VehicleClose> = Mutex::new(VehicleClose { pending: None, last: 0 });
+
+pub(crate) fn vehicle_request_ms() -> u64 {
+    VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).last
+}
+
 #[repr(C)]
 struct Context {
     args: *mut u64,
@@ -68,6 +98,7 @@ extern "C" fn open_screen(context: *mut Context) {
 }
 
 fn opened(hash: u32, view: u64) {
+    VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
     crate::phonegrid::opened(hash, view);
     if let Some(kind) = word(view) {
         let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,12 +120,16 @@ extern "C" fn close_view(context: *mut Context) {
 
 fn closed(view: u64) {
     crate::phonegrid::closed(view);
-    if let Some(kind) = word(view) {
-        let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = stack.iter().rposition(|s| s.0 == kind) {
-            let (_, hash) = stack.remove(at);
-            tracing::info!("phone page: screen {hash:#010x} closed ({} open)", stack.len());
-        }
+    let kind = word(view);
+    let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
+    let at = kind.and_then(|kind| stack.iter().rposition(|s| s.0 == kind));
+    let now = crate::shop::now_ms();
+    let peek = crate::shop::PHONE_PEEK.load(Ordering::Relaxed);
+    let live = peek != 0 && now < peek + 2000;
+    VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).observe(now, &stack, at.filter(|_| live));
+    if let Some(at) = at {
+        let (_, hash) = stack.remove(at);
+        tracing::info!("phone page: screen {hash:#010x} closed ({} open)", stack.len());
     }
 }
 
@@ -192,6 +227,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vehicle_close_pair_requires_the_same_top_view() {
+        let mut mark = VehicleClose::default();
+        let open = [(1, HOME), (2, MY_VEHICLES)];
+        mark.observe(100, &open, Some(0));
+        assert_eq!(mark.last, 0);
+        mark.observe(101, &open[1..], Some(0));
+        assert_eq!(mark.last, 101);
+        mark.observe(102, &open[1..], Some(0)); // cannot reuse the first half
+        assert_eq!(mark.last, 101);
+    }
+
+    #[test]
+    fn backing_out_interruption_or_timeout_never_counts_as_request() {
+        let open = [(1, HOME), (2, MY_VEHICLES)];
+        let mut mark = VehicleClose::default();
+        mark.observe(100, &open, Some(1));
+        mark.observe(101, &open[..1], Some(0));
+        mark.observe(200, &open, Some(0));
+        mark.observe(201, &[], None);
+        mark.observe(202, &open[1..], Some(0));
+        mark.observe(300, &open, Some(0));
+        mark.observe(401, &open[1..], Some(0));
+        mark.observe(500, &open, Some(0));
+        mark.observe(501, &[(3, MY_VEHICLES)], Some(0));
+        mark.observe(600, &[(1, HOME), (2, MY_VEHICLES), (3, 42)], Some(0));
+        mark.observe(601, &open[1..], Some(0));
+        assert_eq!(mark.last, 0);
+    }
+
+    #[test]
     fn shared_observer_forwards_unrelated_calls_and_short_frames_once() {
         extern "C" fn record(frame: *mut Context) {
             // SAFETY: this test supplies a live frame with one writable result.
@@ -240,6 +305,9 @@ pub(crate) fn tick() {
     let out = peek != 0 && now < peek + 2000;
     let screen = {
         let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
+        if !out {
+            VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
+        }
         if !out && peek != 0 && now > peek + 7000 && !stack.is_empty() {
             stack.clear();
         }

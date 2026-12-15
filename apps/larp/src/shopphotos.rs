@@ -899,7 +899,8 @@ unsafe fn sight(image: usize, a: [f32; 3], b: [f32; 3], ignore: [u64; 2]) -> Opt
 ///
 /// # Safety
 /// As `call`.
-unsafe fn water(image: usize, x: f32, y: f32, z: f32) -> Option<f32> {
+pub(crate) unsafe fn water(image: usize, x: f32, y: f32, z: f32) -> Option<f32> {
+    if image + WATER_HEIGHT == 0 { return None; }
     let q = place([x, y, z]);
     let mut out = [0u64; 2];
     // SAFETY: by contract; the native writes one float.
@@ -992,7 +993,7 @@ unsafe fn vehicles(image: usize, me: [u64; 2], p: &mut Photos, now: u64, native:
                     }
                 }
                 let car = p.cars[p.index].clone();
-                let kind = if call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || ["submersible", "seashark", "dinghy", "marquis", "squalo"].contains(&car.model.as_str()) { Kind::Water } else { Kind::Land };
+                let kind = if call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || crate::shoprooms::yacht::water::catalogue_boat(&car.model) { Kind::Water } else { Kind::Land };
                 let spot = match kind {
                     Kind::Land => p.land,
                     Kind::Water => p.water,
@@ -1098,7 +1099,7 @@ unsafe fn vehicles(image: usize, me: [u64; 2], p: &mut Photos, now: u64, native:
                     return; // arrived next to a known spot: Next makes the vehicle
                 }
                 let car = &p.cars[item];
-                let water_kind = call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || ["submersible", "seashark", "dinghy", "marquis", "squalo"].contains(&car.model.as_str());
+                let water_kind = call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || crate::shoprooms::yacht::water::catalogue_boat(&car.model);
                 let list: Vec<[f32; 3]> = if water_kind {
                     spot_switch("LARP_SHOP_PHOTOS_WATER").into_iter().chain(WATER).collect()
                 } else {
@@ -1296,7 +1297,7 @@ unsafe fn pose(image: usize, me: [u64; 2], p: &mut Photos, now: u64, item: usize
     // SAFETY: by contract, throughout.
     unsafe {
         let car = p.cars[item].clone();
-        let water_kind = call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || ["submersible", "seashark", "dinghy", "marquis", "squalo"].contains(&car.model.as_str());
+        let water_kind = call(image + IS_BOAT, &[car.model_key])[0] & 0xff != 0 || crate::shoprooms::yacht::water::catalogue_boat(&car.model);
         let spot = if water_kind { p.water } else { p.land }.unwrap_or([0.0, 0.0, 0.0]);
         let heli = call(image + IS_HELI, &[car.model_key])[0] & 0xff != 0;
         let plane = call(image + IS_PLANE, &[car.model_key])[0] & 0xff != 0;

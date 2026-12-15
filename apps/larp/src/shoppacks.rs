@@ -232,6 +232,9 @@ pub(crate) fn detail(key: u32) -> Option<(u32, String, String)> {
 /// What blocks buying `group` in `home` now, for the row: none, or the
 /// reason.
 fn blocked(home: u32, p: &Pack) -> Option<String> {
+    if crate::shoprooms::gym_unavailable(p.group) {
+        return Some("Gym equipment unavailable this session".to_owned());
+    }
     if let Some(n) = p.needs
         && !crate::shoprooms::has_fixture(home, n)
     {
@@ -269,7 +272,9 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
             continue;
         }
         let butler = group == "staff:butler";
-        let l = if crate::shoprooms::has_fixture(w.key, group) {
+        let l = if crate::shoprooms::gym_unavailable(group) {
+            menu::Live { button: Some(p.name.to_owned()), tag: Some("Unavailable".into()), disabled: true, ..Default::default() }
+        } else if crate::shoprooms::has_fixture(w.key, group) {
             menu::Live { button: Some(p.name.to_owned()), tag: Some(if butler { "Hired" } else { "Installed" }.into()), disabled: true, ..Default::default() }
         } else if let Some(why) = blocked(w.key, p) {
             menu::Live { button: Some(format!("{}: {why}", p.name)), tag: Some(money(i64::from(price(w.key, p)))), disabled: true, ..Default::default() }

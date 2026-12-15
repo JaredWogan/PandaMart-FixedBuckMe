@@ -301,7 +301,9 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     // it: run 803.)
     let mut live = vec![(KEY, menu::Live { tag: Some("Owned".into()), button: Some(button.into()), lines: vec![line.to_owned()], price: Some("Owned".into()), ..Default::default() })];
     for p in &PACKS {
-        let l = if super::has_fixture(KEY, p.group) {
+        let l = if super::gym_unavailable(p.group) {
+            menu::Live { button: Some(p.name.to_owned()), tag: Some("Unavailable".into()), disabled: true, ..Default::default() }
+        } else if super::has_fixture(KEY, p.group) {
             menu::Live { button: Some(p.name.to_owned()), tag: Some("In place".into()), disabled: true, ..Default::default() }
         } else {
             menu::Live { button: Some(format!("Buy {}", lower(p.name))), price: Some(money(i64::from(crate::shopconfig::money(p.price)))), ..Default::default() }
@@ -374,6 +376,8 @@ pub(crate) fn ask(key: u32) {
         let p = &PACKS[i];
         let text = if !owned() {
             Some("Buy the cruise ship first.".to_owned())
+        } else if super::gym_unavailable(p.group) {
+            Some("Gym equipment unavailable this session.".to_owned())
         } else if super::has_fixture(KEY, p.group) {
             Some(format!("The {} is already on your cruise ship.", lower(p.name)))
         } else {
