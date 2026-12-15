@@ -300,6 +300,18 @@ tunables! {
     OP_DOCK_SUPPLY_CAP: "operations" "palmer_dock_supplies_most" 100 [1, 1000] 0 "units" "Most supplies it holds.";
     OP_DOCK_SUPPLY_COST: "operations" "palmer_dock_supply_price" 330 [0, 1_000_000] 0 "dollars a unit" "Price of one supply.";
     OP_DOCK_UNIT: "operations" "palmer_dock_sell_price" 1_330 [0, 1_000_000] 0 "dollars a unit" "What a buyer pays for one kilo, before the distance bonus.";
+    OP_WESTLINE_PRICE: "operations" "westline_warehouse_price" 2_400_000 [0, MONEY] 0 "dollars" "Westline Warehouse (bottles of cannabis vape oil).";
+    OP_WESTLINE_RATE: "operations" "westline_warehouse_per_hour" 10.0 [0.1, 1000] 1 "units an in-game hour" "Bottles it makes while it has supplies.";
+    OP_WESTLINE_CAP: "operations" "westline_warehouse_stock_most" 80 [1, 1000] 0 "units" "Most bottles it holds.";
+    OP_WESTLINE_SUPPLY_CAP: "operations" "westline_warehouse_supplies_most" 80 [1, 1000] 0 "units" "Most supplies it holds.";
+    OP_WESTLINE_SUPPLY_COST: "operations" "westline_warehouse_supply_price" 500 [0, 1_000_000] 0 "dollars a unit" "Price of one supply.";
+    OP_WESTLINE_UNIT: "operations" "westline_warehouse_sell_price" 2_000 [0, 1_000_000] 0 "dollars a unit" "What a buyer pays for one bottle, before the distance bonus.";
+    OP_NORTHWOOD_PRICE: "operations" "northwood_sawmill_price" 3_000_000 [0, MONEY] 0 "dollars" "Northwood Sawmill (skimmed bricks of cocaine).";
+    OP_NORTHWOOD_RATE: "operations" "northwood_sawmill_per_hour" 12.5 [0.1, 1000] 1 "units an in-game hour" "Skimmed bricks it makes while it has supplies.";
+    OP_NORTHWOOD_CAP: "operations" "northwood_sawmill_stock_most" 80 [1, 1000] 0 "units" "Most skimmed bricks it holds.";
+    OP_NORTHWOOD_SUPPLY_CAP: "operations" "northwood_sawmill_supplies_most" 80 [1, 1000] 0 "units" "Most supplies it holds.";
+    OP_NORTHWOOD_SUPPLY_COST: "operations" "northwood_sawmill_supply_price" 625 [0, 1_000_000] 0 "dollars a unit" "Price of one supply.";
+    OP_NORTHWOOD_UNIT: "operations" "northwood_sawmill_sell_price" 2_500 [0, 1_000_000] 0 "dollars a unit" "What a buyer pays for one skimmed brick, before the distance bonus.";
 
     UP_TRAILER_BULK: "operation_upgrades" "sunrise_trailer_bulk_supplier" 7_000 [0, MONEY] 0 "dollars" "Sunrise RV Park Trailer: Bulk supplier.";
     UP_TRAILER_PREMIUM: "operation_upgrades" "sunrise_trailer_premium_product" 15_000 [0, MONEY] 0 "dollars" "Sunrise RV Park Trailer: Premium product.";
@@ -316,6 +328,12 @@ tunables! {
     UP_DOCK_BULK: "operation_upgrades" "palmer_dock_bulk_supplier" 99_000 [0, MONEY] 0 "dollars" "Palmer Fishing Dock: Bulk supplier.";
     UP_DOCK_PREMIUM: "operation_upgrades" "palmer_dock_premium_product" 200_000 [0, MONEY] 0 "dollars" "Palmer Fishing Dock: Premium product.";
     UP_DOCK_STOCKROOM: "operation_upgrades" "palmer_dock_bigger_stockroom" 375_000 [0, MONEY] 0 "dollars" "Palmer Fishing Dock: Bigger stockroom.";
+    UP_WESTLINE_BULK: "operation_upgrades" "westline_warehouse_bulk_supplier" 120_000 [0, MONEY] 0 "dollars" "Westline Warehouse bulk supplier.";
+    UP_WESTLINE_PREMIUM: "operation_upgrades" "westline_warehouse_premium_product" 240_000 [0, MONEY] 0 "dollars" "Westline Warehouse premium product.";
+    UP_WESTLINE_STOCKROOM: "operation_upgrades" "westline_warehouse_bigger_stockroom" 450_000 [0, MONEY] 0 "dollars" "Westline Warehouse bigger stockroom.";
+    UP_NORTHWOOD_BULK: "operation_upgrades" "northwood_sawmill_bulk_supplier" 150_000 [0, MONEY] 0 "dollars" "Northwood Sawmill bulk supplier.";
+    UP_NORTHWOOD_PREMIUM: "operation_upgrades" "northwood_sawmill_premium_product" 300_000 [0, MONEY] 0 "dollars" "Northwood Sawmill premium product.";
+    UP_NORTHWOOD_STOCKROOM: "operation_upgrades" "northwood_sawmill_bigger_stockroom" 562_500 [0, MONEY] 0 "dollars" "Northwood Sawmill bigger stockroom.";
     BULK_DISCOUNT_PERCENT: "operation_upgrades" "bulk_supplier_discount_percent" 20 [0, 100] 0 "percent" "What the bulk supplier takes off the price of supplies.";
     PREMIUM_PERCENT: "operation_upgrades" "premium_product_percent" 10 [0, 400] 0 "percent" "What premium product adds to a buyer's price.";
     STOCKROOM_PERCENT: "operation_upgrades" "bigger_stockroom_percent" 25 [0, 400] 0 "percent" "What the bigger stockroom adds to the most stock and supplies.";

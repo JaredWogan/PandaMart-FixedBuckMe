@@ -68,7 +68,7 @@ const OBJECTIVE_STYLE: u32 = crate::shop::joaat(b"blip_style_objective");
 const RESERVE: usize = 32;
 // All homes, partnerships, operations, buyers, the airfield and a marked
 // bay can be present together. Keep the title's own reserve unchanged.
-const LIMIT: usize = 40;
+const LIMIT: usize = 42;
 const BATCH: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

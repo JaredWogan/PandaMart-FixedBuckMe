@@ -91,6 +91,13 @@ static POINTS: Mutex<Vec<Point>> = Mutex::new(Vec::new());
 static SAMPLE_NEXT: AtomicU64 = AtomicU64::new(0);
 static SAMPLE_ENDED: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// The home clock has just jumped. Check the new date on the next idle
+/// inventory sample, before the bed requests a native save. The normal
+/// save guard, BuckMe readback and paid-through dates still apply.
+pub(crate) fn woke_up() {
+    SAMPLE_NEXT.store(0, Ordering::Relaxed);
+}
+
 /// Whether the state of the save in play has been read.
 pub(crate) fn ready() -> bool {
     READY.load(Ordering::Acquire)

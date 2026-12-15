@@ -78,9 +78,11 @@ const TOP_ITEM: u32 = 0x48c5_8e62;
 const TOP_SLOT: u32 = 0xa121_2100;
 /// joaat("currency_cash").
 pub(crate) const CASH: u32 = 0x7c40_7083;
-/// Drug items the bag test adds: Pills, Cocaine, Weed (loot, carry max 99:
-/// run 122).
-pub(crate) const BAG_ITEMS: [u32; 7] = [0x8f9d_8cfa, 0xe60d_02f5, 0xbefb_879f, 0xc406_8de5, 0xed5f_ee9f, STASH_BAG, BAG_HOLDER];
+/// The bag test reads the original seven counts in this order.
+pub(crate) const BAG_ITEMS: [u32; 9] = [
+    0x8f9d_8cfa, 0xe60d_02f5, 0xbefb_879f, 0xc406_8de5, 0xed5f_ee9f, STASH_BAG, BAG_HOLDER,
+    0xb090_43fb, 0xd298_fd10,
+];
 /// The "Stash Bag" a character carries drugs in, and the item it sits in
 /// [M run 129: the drugs' default placement is the character item's slot
 /// 5e21b84f, an item add53a2d there, its slot 2a0de6f6 any item with slot

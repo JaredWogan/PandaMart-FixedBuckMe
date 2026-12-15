@@ -238,9 +238,8 @@ pub(crate) fn install() {
             }
             let about = match crate::shopempire::OPS.get(op) {
                 Some(o) if !summary => format!(
-                    "Makes {} from supplies as in-game time passes. Load them here and sell them to a buyer; farther buyers pay more. Supplies cost {} each.",
-                    o.product,
-                    crate::shopmoney::money(o.supply_cost())
+                    "Load {} here. Buyers pay more for longer deliveries.",
+                    o.product
                 ),
                 _ => "Your operations, their stock, your load and the money owed to you.".to_owned(),
             };
@@ -980,6 +979,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
         ));
         for op in &v.ops {
             let mut l = menu::Live::default();
+            let index = (op.key >> 4 & 0xfff) as usize;
             if op.owned {
                 l.tag = Some("Owned".into());
                 l.button = Some("Owned".into());
@@ -989,14 +989,14 @@ fn live_tick(image: usize, handler: usize, now: u64) {
                     ("Supplies".into(), op.supplies, op.supply_cap, format!("{}/{}", op.supplies, op.supply_cap)),
                     ("Stock".into(), op.stock, op.cap, format!("{}/{}  {}", op.stock, op.cap, money(op.value))),
                 ];
-                let product = crate::shopempire::OPS.get((op.key >> 4 & 0xfff) as usize).map_or("units", |o| o.product);
+                let product = crate::shopempire::OPS.get(index).map_or("units", |o| o.product);
                 l.lines = vec![format!("Makes {} {product} per in-game hour while supplies last.", (op.rate * 10.0).round() / 10.0)];
-                l.lines.extend(crate::business::upgrades::op_line((op.key >> 4 & 0xfff) as usize));
             } else if !v.gate_open {
                 l.button = Some("For sale to business owners".into());
                 l.tag = Some("Locked".into());
                 l.disabled = true;
             }
+            l.lines.extend(crate::business::upgrades::op_line(index));
             live.push((op.key, l));
             for (key, what, price, done) in &op.actions {
                 // A live action is a button with its price; anything else a

@@ -1044,6 +1044,9 @@ unsafe fn act(image: usize, me: [u64; 2], kind: Kind) -> String {
                 }
             }
         };
+        if kind == Kind::Bed {
+            crate::modsave::woke_up();
+        }
         let (h1, s1, c1) = (health(), stamina(), clock());
         tracing::info!(
             "home: {kind:?} done: clock {:02}:{:02} -> {:02}:{:02}; health {h0} -> {h1} (max {max}); stamina {s0:.1} -> {s1:.1}",

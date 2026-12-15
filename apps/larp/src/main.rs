@@ -46,6 +46,8 @@ mod shopvoice;
 mod shopvalet;
 mod shopprompt;
 mod shoprooms;
+#[cfg(test)]
+mod shopspacing;
 mod subrender;
 mod translate;
 mod weather;

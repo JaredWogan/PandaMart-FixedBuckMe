@@ -1,0 +1,51 @@
+//! Check new catalogue locations against every existing property and each other.
+//! Measure across the map so different floors of one building count as neighbours.
+
+use crate::{business::BUSINESSES, shopempire::OPS, shopentry::WAYS, shoprooms::hangar};
+
+#[test]
+fn new_listings_are_at_least_500_metres_from_other_properties() {
+    // The v5 catalogue is grandfathered. Append new rows after these saved
+    // indices, keeping the original cutoffs even as the catalogue grows.
+    const OLD_WAYS: usize = 32;
+    const OLD_BUSINESSES: usize = 14;
+    const OLD_OPS: usize = 5;
+
+    // These older locations have no WAYS row. The garage map points come
+    // from shopphotos::LOOSE_GARAGES (CptnTrainer map data, CC BY 4.0).
+    let mut sites = vec![
+        ("Persistence Road Garage", [-1709.16, 2633.99], false),
+        ("Diablo Roofing", [-1364.96, -378.16], false),
+        ("Pegassi Residences Garage", [-2.88, -1002.5], false),
+        ("Northern Airfield", [hangar::PICKUP[0], hangar::PICKUP[1]], false),
+        // Fixed berths, home port, jetty and first bay from shopyacht,
+        // shopcruise and shoplot. A player's actual ships and cars move.
+        ("Dalton Island marina", [-1092.30, -2292.80], false),
+        ("Keys yacht berth", [-2164.20, -5985.00], false),
+        ("Cruise ship", [1500., -2600.], false),
+        ("Port Vice City harbour", [150., -100.], false),
+        ("Dalton Island jetty", [-1104.19, -2297.34], false),
+        ("Vice Dock parking", [-60.85, 17.16], false),
+    ];
+    for (i, way) in WAYS.iter().enumerate() {
+        let [x, y, ..] = way.door();
+        sites.push((way.name, [x, y], i >= OLD_WAYS));
+    }
+    for (i, business) in BUSINESSES.iter().enumerate() {
+        let [x, y, z, _] = business.spot;
+        let [x, y, _] = business.blip.unwrap_or([x, y, z]);
+        sites.push((business.name, [x, y], i >= OLD_BUSINESSES));
+    }
+    for (i, op) in OPS.iter().enumerate() {
+        let [x, y, ..] = op.spot;
+        sites.push((op.name, [x, y], i >= OLD_OPS));
+    }
+
+    for (i, &(name, [x, y], new)) in sites.iter().enumerate() {
+        for &(other, [u, v], other_new) in &sites[..i] {
+            if !new && !other_new { continue; }
+            let metres = (x - u).hypot(y - v);
+            assert!(metres >= 500., "{name} and {other} are only {metres:.1} m apart");
+        }
+    }
+}

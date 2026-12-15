@@ -603,6 +603,10 @@ impl Rig {
             let p = goal(mount.loc);
             let heading = f32::from_bits(unsafe { call(image + GET_HEADING, &e)[0] } as u32);
             let (s,c) = (heading - h - mount.turn.to_radians()).sin_cos();
+            if (p[2] - z).abs() > POST_HEIGHT_TOLERANCE {
+                tracing::info!("cruise height: {} {slot} {} post {:.2?} actual {z:.3} delta {:+.3}",
+                    self.moves, e[1], mount.loc, z - p[2]);
+            }
             if self.moves % 30 == 0 {
                 tracing::info!("cruise post: {} {slot} {} {:.3} {:.3} {:.3} {}", self.moves, e[1],
                     (p[0]-f).hypot(p[1]-r), (p[2]-z).abs(), s.atan2(c).abs().to_degrees(),
@@ -643,9 +647,14 @@ pub(super) const POINT_CAM_AT_ENTITY: Addr = Addr(0x3cd_5560);
 
 // Compare the actor to the last displayed deck, before moving either one
 // again. This excludes motion caused by the ship itself, including turns.
-fn crew_left_post([x, y, h]: [f32; 3], [fw, rt, z]: [f32; 3], actual: [f32; 3]) -> bool {
+const POST_HEIGHT_TOLERANCE: f32 = 0.38;
+fn crew_left_post([x, y, h]: [f32; 3], [fw, rt, z]: [f32; 3], actual: [f32; 3], moving: bool) -> bool {
+    // Stair supports change height even while the ship is anchored.
+    // Allow normal lateral steps of an animation at a stationary point.
+    if (actual[2] - z).abs() > POST_HEIGHT_TOLERANCE { return true; }
+    if !moving { return false; }
     let p = super::cruise::deck::world([x, y, 0.], h, [fw, rt], z);
-    (actual[0] - p[0]).hypot(actual[1] - p[1]) > 0.20 || (actual[2] - z).abs() > 0.38
+    (actual[0] - p[0]).hypot(actual[1] - p[1]) > 0.20
 }
 
 /// On every call of the shop's hook (any script thread, inside a native
@@ -803,9 +812,9 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
                     // where the animation began. Stop that task before it
                     // overwrites the next frame's carriage. The maker will
                     // resume the performance at the moving point.
-                    if let Some(old) = r.fixed_pose.filter(|p| *p != pose_key) {
+                    if let Some(old) = r.fixed_pose {
                         if entity != me && r.captain.as_ref().is_none_or(|c| c.entity != entity)
-                            && crew_left_post(old, [fw, rt, z], unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1]))) {
+                            && crew_left_post(old, [fw, rt, z], unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1])), old != pose_key) {
                             call(image + CLEAR_NOW, &[entity[0], entity[1], 0, 0]);
                         }
                     }
@@ -1702,10 +1711,22 @@ mod tests {
     fn crew_correction_ignores_posture_and_checks_the_rotated_post() {
         let old = [100., -50., std::f32::consts::FRAC_PI_2];
         let post = [8., 2., 37.76];
-        assert!(!super::crew_left_post(old, post, [92., -48., 37.76]));
-        assert!(!super::crew_left_post(old, post, [92.09, -48.1, 37.46]));
-        assert!(super::crew_left_post(old, post, [92.17, -48.16, 37.76]));
-        assert!(super::crew_left_post(old, post, [92., -48., 37.15]));
+        assert!(!super::crew_left_post(old, post, [92., -48., 37.76], true));
+        assert!(!super::crew_left_post(old, post, [92.09, -48.1, 37.46], true));
+        assert!(super::crew_left_post(old, post, [92.17, -48.16, 37.76], true));
+        assert!(super::crew_left_post(old, post, [92., -48., 37.15], true));
+    }
+
+    #[test]
+    fn theatre_stairs_do_not_take_a_bar_guest_down_at_anchor() {
+        let pose = [100., 250., 0.];
+        let bar = [-6.5, 13., 37.76];
+        assert!(!super::crew_left_post(pose, bar, [113.39, 243.5, 37.7], false));
+        for moving in [false, true] {
+            for dz in [-3.38, -2.528, 1.19] {
+                assert!(super::crew_left_post(pose, bar, [113., 243.5, 37.76 + dz], moving));
+            }
+        }
     }
 
     #[test]

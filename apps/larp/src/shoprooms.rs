@@ -3428,7 +3428,7 @@ unsafe fn alone(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, world: u64)
             let (hh, mm) = (call(image + CLOCK_HOURS, &[])[0] as i32, call(image + CLOCK_MINUTES, &[])[0] as i32);
             let health = call(image + GET_ENTITY_HEALTH, &[me[0], me[1]])[0] as i32;
             let at = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
-            // What he carries of the empire's five products and all his cash,
+            // What he carries of the empire's products and all his cash,
             // and whether the prop is still there (a pickup takes it).
             let inventory = call(image + ALONE_INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
             let goods: Vec<i64> = crate::shopbag::PRODUCT_ITEMS.iter().map(|&i| crate::shopbag::carried(image, inventory, i)).collect();
@@ -5066,6 +5066,8 @@ fn interior_sites() -> &'static [InteriorSite] {
                 "June Warehouse" => [-6498.72, 3558.94, 5.20],
                 "Farm Fix Lab" => [-1189.91, 3744.78, 35.45],
                 "Palmer Fishing Dock" => [-5359.35, -3130.31, 4.18],
+                "Westline Warehouse" => [-4400.04, -250.93, 13.12],
+                "Northwood Sawmill" => [-4010.36, 6860.60, 100.83],
                 _ => continue,
             };
             sites.push(InteriorSite { site: Site::Operation(i), at, radius: 23. });

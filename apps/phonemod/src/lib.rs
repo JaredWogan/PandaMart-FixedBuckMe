@@ -55,6 +55,9 @@ mod phonegrid;
 mod memscan;
 #[path = "../../larp/src/shoprooms.rs"]
 mod shoprooms;
+#[cfg(test)]
+#[path = "../../larp/src/shopspacing.rs"]
+mod shopspacing;
 #[path = "../../larp/src/shophome.rs"]
 mod shophome;
 #[path = "../../larp/src/shoppacks.rs"]

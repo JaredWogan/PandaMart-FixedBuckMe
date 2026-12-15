@@ -465,7 +465,7 @@ fn settle(batch: &[Takings], mut credit: u32, last: &mut [i64], unpaid: &mut [u3
 /// the active inventory sampled between money requests.
 pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::shop::Item], now: u64) -> Option<Vec<crate::shop::Item>> {
     if OFF.load(Ordering::Relaxed) || !CHECKED.load(Ordering::Relaxed)
-        || !crate::modsave::ready() || menu::world_ms().is_none() || crate::shopclock::standing() {
+        || !crate::modsave::ready() || menu::world_ms().is_none() {
         return None;
     }
     let mut guard = STATE.try_lock().ok()?;
@@ -473,6 +473,9 @@ pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::sho
     if s.job.is_some() || now < s.retry_at || !s.owned.contains(&true) { return None; }
     // SAFETY: the caller is on the script thread.
     let clock = unsafe { crate::shopclock::epoch(image) };
+    // Refresh the clock before testing for a pause. The first sample
+    // after waking can be the one immediately before an autosave.
+    if crate::shopclock::standing() { return None; }
     let batch: [Takings; N] = std::array::from_fn(|i| balance(s, i, clock));
     let due = batch.iter().map(|t| u64::from(t.due)).sum::<u64>();
     if due == 0 { return None; }
@@ -992,6 +995,26 @@ mod daily_tests {
         assert_eq!(t, Takings { waiting: 2_025, due: 1_350, through: start + DAY });
         assert_eq!(accrued(t.through, 0, half + DAY, 1_350, 4).waiting, 675);
         assert_eq!(accrued(t.through, 0, start + 2 * DAY, 1_350, 4).due, 1_350);
+    }
+
+    #[test]
+    fn sleeping_across_midnight_keeps_partial_days_and_pays_each_day_once() {
+        let start = 18 * DAY + 4 * 3600;
+        let mut last = [start];
+        let mut unpaid = [0];
+        // A short sleep crosses midnight but doesn't complete a day.
+        let midnight = start + 20 * 3600;
+        let before = accrued(start, 0, midnight, 2_400, 2);
+        assert_eq!((before.waiting, before.due), (2_000, 0));
+        // Four more hours to finish the day, three hours into tomorrow.
+        let wake = midnight + 7 * 3600;
+        let t = accrued(start, 0, wake, 2_400, 2);
+        assert_eq!((t.waiting, t.due), (2_700, 2_400));
+        settle(&[t], t.due, &mut last, &mut unpaid);
+        let on_reload = accrued(last[0], unpaid[0], wake, 2_400, 2);
+        assert_eq!((on_reload.waiting, on_reload.due), (300, 0));
+        let next = accrued(last[0], unpaid[0], wake + 21 * 3600, 2_400, 2);
+        assert_eq!(next.due, 2_400);
     }
 
     #[test]

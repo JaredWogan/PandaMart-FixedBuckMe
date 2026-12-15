@@ -32,7 +32,7 @@
 //! the hook's first call, or `w<s>` after the world began):
 //! - `LARP_EMPIRE_ASK=<what>@<t>|...`: as A, A on that empire row. `<what>`:
 //!   `buy:<n>`, `supplies:<n>`, `equipment:<n>`, `staff:<n>`, `security:<n>`,
-//!   `summary` (`<n>` = operation 1..5).
+//!   `summary` (`<n>` = operation 1..7).
 //! - `LARP_EMPIRE_GOTO=<where>@<t>|...`: the player is put at `op:<n>` (its
 //!   spot) or `sell:<n>` (buyer 1..6) or `x,y,z[,h]`.
 //! - `LARP_EMPIRE_SHOTS=<t>|...`: frames asked for then (with `LARP_CAPTURE`).
@@ -97,11 +97,10 @@ const FRONT_LABEL: u32 = 0x42cc_fd62;
 pub(crate) struct Op {
     /// The shop row's name and the prompts'.
     pub(crate) name: &'static str,
-    /// What it makes (plural, for the prompts), named after the game's own
-    /// item (Pills, Weed, Half Brick Cocaine, Ecstasy, Cocaine), and one unit.
+    /// Plural and singular forms of the corresponding game item.
     pub(crate) product: &'static str,
     pub(crate) one: &'static str,
-    /// Where the player stands to load / sell (x, y, z, heading on arrival).
+    /// Where the player stands to load / sell (x, y, z, heading in radians).
     pub(crate) spot: [f32; 4],
     /// Price of the operation, cash. (Each number is shopconfig's; read
     /// with the methods of the same name.)
@@ -139,11 +138,12 @@ impl Op {
     }
 }
 
-/// The five operations, cheapest first. Places: CptnTrainer's map data
-/// (group illegal_operations, CC BY 4.0). Rates are per in-game hour; the
+/// Append only. Saves, inventory, map pins and upgrades use these indices.
+/// The original five sites use CptnTrainer's illegal_operations map points
+/// (CC BY 4.0). The warehouse yards come from a local game survey. The
 /// title runs 5,000 ms per game minute (run 180), so a game hour is 5 real
 /// minutes and a full stock takes 5 to 8 game hours (25 to 40 minutes).
-pub(crate) const OPS: [Op; 5] = [
+pub(crate) const OPS: [Op; 7] = [
     // A trailer: Kingfishers' Sunrise RV Park, the far south-west.
     Op { name: "Sunrise RV Park Trailer", product: "pills", one: "pill", spot: [-3478.90, -4494.40, 3.0, 0.0], price: K::OP_TRAILER_PRICE, rate: K::OP_TRAILER_RATE, cap: K::OP_TRAILER_CAP, supply_cap: K::OP_TRAILER_SUPPLY_CAP, supply_cost: K::OP_TRAILER_SUPPLY_COST, unit: K::OP_TRAILER_UNIT },
     // A grow house: M7's weed grow, the far north. The map point (-1383.70, 7131.30) is on a greenhouse roof (run
@@ -157,6 +157,9 @@ pub(crate) const OPS: [Op; 5] = [
     Op { name: "Farm Fix Lab", product: "bags of ecstasy", one: "bag of ecstasy", spot: [-1200.57, 3728.34, 35.43, 0.0], price: K::OP_LAB_PRICE, rate: K::OP_LAB_RATE, cap: K::OP_LAB_CAP, supply_cap: K::OP_LAB_SUPPLY_CAP, supply_cost: K::OP_LAB_SUPPLY_COST, unit: K::OP_LAB_UNIT },
     // A boat dock: La Polilla Negra's Palmer Fishing Warehouse, the Grassrivers coast.
     Op { name: "Palmer Fishing Dock", product: "kilos of cocaine", one: "kilo of cocaine", spot: [-5355.67, -3131.72, 4.0, 0.0], price: K::OP_DOCK_PRICE, rate: K::OP_DOCK_RATE, cap: K::OP_DOCK_CAP, supply_cap: K::OP_DOCK_SUPPLY_CAP, supply_cost: K::OP_DOCK_SUPPLY_COST, unit: K::OP_DOCK_UNIT },
+    // Open ground by the loading bays, clear of the parked forklifts and heavy machinery.
+    Op { name: "Westline Warehouse", product: "bottles of cannabis vape oil", one: "bottle of cannabis vape oil", spot: [-4381.25, -250.50, 13.12, 0.90], price: K::OP_WESTLINE_PRICE, rate: K::OP_WESTLINE_RATE, cap: K::OP_WESTLINE_CAP, supply_cap: K::OP_WESTLINE_SUPPLY_CAP, supply_cost: K::OP_WESTLINE_SUPPLY_COST, unit: K::OP_WESTLINE_UNIT },
+    Op { name: "Northwood Sawmill", product: "skimmed bricks of cocaine", one: "skimmed brick of cocaine", spot: [-4019.90, 6880.00, 100.40, std::f32::consts::PI], price: K::OP_NORTHWOOD_PRICE, rate: K::OP_NORTHWOOD_RATE, cap: K::OP_NORTHWOOD_CAP, supply_cap: K::OP_NORTHWOOD_SUPPLY_CAP, supply_cost: K::OP_NORTHWOOD_SUPPLY_COST, unit: K::OP_NORTHWOOD_UNIT },
 ];
 
 /// A buyer: where the player sells what he carries.
@@ -218,7 +221,7 @@ fn units(op: usize, n: u32) -> String {
 
 /// Units carried of each operation's product (in the order of OPS), as the
 /// game counts its items.
-type Goods = [u32; 5];
+type Goods = [u32; OPS.len()];
 
 /// The products in `g` that are carried.
 fn kinds(g: &Goods) -> usize {
@@ -348,7 +351,7 @@ enum Pending {
     Buy { i: usize, action: usize, price: i64, units: u32 },
     /// Products sold (`sold` units, `paid` cash each), `value` in all: at
     /// buyer `buyer`, or back at operation `site`; `km` carried each.
-    Sell { sold: Goods, paid: [i64; 5], value: i64, buyer: Option<usize>, site: usize, km: [f64; 5] },
+    Sell { sold: Goods, paid: [i64; OPS.len()], value: i64, buyer: Option<usize>, site: usize, km: [f64; OPS.len()] },
     /// What was owed, paid in.
     Owed { amount: i64 },
 }
@@ -360,7 +363,7 @@ struct Job {
 
 /// The empire's numbers (kept per save) and its run-time state.
 struct Empire {
-    ops: [OpState; 5],
+    ops: [OpState; OPS.len()],
     load: Option<Load>,
     /// The in-game minute production was last counted to (-1 never).
     last_minute: i64,
@@ -403,7 +406,7 @@ struct Empire {
     restored: Option<(Load, u64)>,
     /// The product items the player held when last near each operation's
     /// pile (none while away): a rise there is a pickup from the pile.
-    pile_seen: [Option<i64>; 5],
+    pile_seen: [Option<i64>; OPS.len()],
     /// Whether he had a Stash Bag at the last look (the piles' pickups need
     /// it).
     pile_bag: bool,
@@ -416,7 +419,7 @@ enum BagJob {
     /// Every carried product sold, one remove request after another (the
     /// bag takes one item kind per job): `asked` units each, `sold` so far,
     /// `values` for all of `asked`, the product now out (`now`).
-    Sell { asked: Goods, sold: Goods, values: [i64; 5], km: [f64; 5], buyer: Option<usize>, site: usize, now: usize },
+    Sell { asked: Goods, sold: Goods, values: [i64; OPS.len()], km: [f64; OPS.len()], buyer: Option<usize>, site: usize, now: usize },
     /// Carried stock taken away after a death or an arrest, the same way.
     Lose { asked: Goods, lost: Goods, dead: bool, now: usize },
     /// A load from a state file of a build before the bag, put in the bag.
@@ -443,7 +446,7 @@ fn timed(var: &str) -> Vec<(String, u64, bool)> {
 impl Empire {
     fn new() -> Self {
         Self {
-            ops: [OpState::default(); 5],
+            ops: [OpState::default(); OPS.len()],
             load: None,
             last_minute: -1,
             earned: 0,
@@ -452,7 +455,7 @@ impl Empire {
             owed: 0,
             scaled_carry: 0.0,
             job: None,
-            goods: [0; 5],
+            goods: [0; OPS.len()],
             shown: Vec::new(),
             hidden: None,
             at: None,
@@ -475,16 +478,18 @@ impl Empire {
             bag: None,
             lost: None,
             restored: None,
-            pile_seen: [None; 5],
+            pile_seen: [None; OPS.len()],
             pile_bag: false,
         }
     }
 
     /// The numbers kept per save back to a new game's.
     fn clear(&mut self) {
-        self.ops = [OpState::default(); 5];
+        self.ops = [OpState::default(); OPS.len()];
         self.load = None;
-        self.goods = [0; 5];
+        self.restored = None;
+        self.lost = None;
+        self.goods = [0; OPS.len()];
         self.last_minute = -1;
         self.earned = 0;
         self.spent = 0;
@@ -495,6 +500,28 @@ impl Empire {
         self.at = None;
         self.said = None;
         self.next_rows_ms = 0;
+    }
+
+    /// Watch for the game stowing a bag just after a save loads. Expiry
+    /// and loss must be checked even when the bag is already empty.
+    fn restore_candidate(&mut self, now: u64, lost: bool) -> Option<Load> {
+        let (load, until) = self.restored?;
+        if lost || (until != 0 && now >= until) {
+            self.restored = None;
+            return None;
+        }
+        if until == 0 {
+            self.restored = Some((load, now + 20_000));
+        }
+        self.bag.is_none().then_some(load)
+    }
+
+    /// Once the bag has released a product for sale, its old saved count
+    /// is invalid even if payment is still pending.
+    fn sold_from_bag(&mut self, op: usize, moved: u32) {
+        if moved > 0 && self.restored.is_some_and(|(load, _)| load.op == op) {
+            self.restored = None;
+        }
     }
 
     /// What the operation's stock would fetch at a buyer (no bonus).
@@ -783,12 +810,16 @@ struct Pile {
 /// warehouse and the lab have free ground 3.5 m east; the dock has bins there
 /// (free floor 3 m north); the weed grow's yard is free 3.5 m west (IBC tanks
 /// stand north-east of its spot).
-const PILES: [Pile; 5] = [
+const PILES: [Pile; OPS.len()] = [
     Pile { pickup: Some("prop_am_com_drugs_pharma_bagged_01a"), show: "prop_am_pill_bag_01a", offset: [3.5, 0.0] },
     Pile { pickup: Some("prop_am_com_drugs_weed_bagged_01a"), show: "prop_am_weed_bag_01a", offset: [-3.5, 0.0] },
     Pile { pickup: Some("prop_am_com_drugs_coke_bagged_01b"), show: "prop_am_brick_01a", offset: [3.5, 0.0] },
     Pile { pickup: Some("prop_am_com_drugs_ecstacy_bagged_01a"), show: "prop_am_drugs_bag_crystals_01a", offset: [3.5, 0.0] },
     Pile { pickup: Some("prop_am_com_drugs_coke_bagged_07a"), show: "prop_am_coke_bag_01a", offset: [0.0, 3.0] },
+    // The verified pickups give other items. Keep these as display props
+    // and let the operation's Hold Y prompt load its own item into the bag.
+    Pile { pickup: None, show: "prop_am_weed_bag_01a", offset: [-3.5, 0.0] },
+    Pile { pickup: None, show: "prop_am_brick_01a", offset: [3.5, 0.0] },
 ];
 /// The most objects one pile shows (the script entity table: 400 entries, 120
 /// kept for the game; one pile at a time is near).
@@ -964,14 +995,10 @@ unsafe fn step(image: usize, handler: usize, e: &mut Empire, now: u64) {
                 || call(image + PED_BEING_ARRESTED, &[me[0], me[1]])[0] & 0xff != 0
                 || call(image + PED_CUFFED, &[me[0], me[1]])[0] & 0xff != 0;
             // The carried stock is the game's own items: read it from them.
-            if let Some((l, until)) = e.restored {
+            if let Some(l) = e.restore_candidate(now, dead || arrested) {
                 let item = crate::shopbag::PRODUCT_ITEMS[l.op];
                 let have = crate::shopbag::carried(image, inventory, item);
-                if have > 0 || e.bag.is_some() {
-                    // Still on him (the game moves the bag a few seconds into
-                    // the world), or a job is out: look again next second.
-                    e.restored = if until == 0 { Some((l, now + 20_000)) } else if now < until { Some((l, until)) } else { None };
-                } else {
+                if have <= 0 {
                     e.restored = None;
                     // LARP_BAG_NOFETCH=1 (a probe): leave the bag where the game put it.
                     let fetch_on = std::env::var("LARP_BAG_NOFETCH").as_deref() != Ok("1");
@@ -1006,19 +1033,19 @@ unsafe fn step(image: usize, handler: usize, e: &mut Empire, now: u64) {
                 if over && e.bag.is_none() {
                     e.lost = None;
                     let had = e.goods;
-                    let mut left: Goods = [0; 5];
+                    let mut left: Goods = [0; OPS.len()];
                     for (k, n) in left.iter_mut().enumerate() {
                         *n = crate::shopbag::carried(image, inventory, crate::shopbag::PRODUCT_ITEMS[k]).clamp(0, i64::from(u32::MAX)) as u32;
                     }
                     tracing::info!("empire: after the {}, the game had left {} of the {} carried", if was_dead { "death" } else { "arrest" }, goods_text(&left), goods_text(&had));
                     if let Some(first) = (0..OPS.len()).find(|&k| left[k] > 0) {
                         match crate::shopbag::sell(image, inventory, crate::shopbag::PRODUCT_ITEMS[first], left[first]) {
-                            Ok(t) => e.bag = Some((t, BagJob::Lose { asked: left, lost: [0; 5], dead: was_dead, now: first })),
+                            Ok(t) => e.bag = Some((t, BagJob::Lose { asked: left, lost: [0; OPS.len()], dead: was_dead, now: first })),
                             Err(why) => tracing::warn!("empire: the carried stock could not be taken away: {why}"),
                         }
                     } else {
                         e.load = None;
-                        e.goods = [0; 5];
+                        e.goods = [0; OPS.len()];
                         crate::shopmap::refresh();
                         let text = format!("{}. You lost the {} you carried.", if was_dead { "Wasted" } else { "Busted" }, goods_text(&had));
                         tracing::info!("empire: {text} (the game took them)");
@@ -1344,6 +1371,7 @@ unsafe fn bag_done(image: usize, inventory: u32, e: &mut Empire, what: BagJob, d
         }
         BagJob::Sell { asked, mut sold, values, km, buyer, site, now: k } => {
             sold[k] = d.moved.min(asked[k]);
+            e.sold_from_bag(k, sold[k]);
             tracing::info!("empire: sale: {} of {} out of the bag", sold[k], units(k, asked[k]));
             // The next product carried, then the money for all of them.
             if let Some(next) = (k + 1..OPS.len()).find(|&j| asked[j] > 0) {
@@ -1358,7 +1386,7 @@ unsafe fn bag_done(image: usize, inventory: u32, e: &mut Empire, what: BagJob, d
             }
             // SAFETY: by contract.
             unsafe { carried_check(image, inventory, e) };
-            let mut paid = [0i64; 5];
+            let mut paid = [0i64; OPS.len()];
             for j in 0..OPS.len() {
                 paid[j] = values[j] * i64::from(sold[j]) / i64::from(asked[j].max(1));
             }
@@ -1430,7 +1458,7 @@ unsafe fn carried_check(image: usize, inventory: u32, e: &mut Empire) {
     }).collect();
     let now = e.load.map(|l| (l.op, counts[l.op])).filter(|x| x.1 > 0).or_else(|| counts.iter().position(|&c| c > 0).map(|i| (i, counts[i])));
     let new = now.map(|(op, c)| Load { op, units: c.min(i64::from(u32::MAX)) as u32 });
-    let mut goods: Goods = [0; 5];
+    let mut goods: Goods = [0; OPS.len()];
     for (g, c) in goods.iter_mut().zip(&counts) {
         *g = (*c).clamp(0, i64::from(u32::MAX)) as u32;
     }
@@ -1596,8 +1624,8 @@ unsafe fn start_sale(image: usize, inventory: u32, e: &mut Empire, buyer: Option
         }
     }
     let Some(first) = (0..OPS.len()).find(|&k| g[k] > 0) else { return "Not sold: you carry nothing.".to_owned() };
-    let mut values = [0i64; 5];
-    let mut km = [0f64; 5];
+    let mut values = [0i64; OPS.len()];
+    let mut km = [0f64; OPS.len()];
     for k in (0..OPS.len()).filter(|&k| g[k] > 0) {
         let l = Load { op: k, units: g[k] };
         (values[k], km[k]) = buyer.map_or_else(|| (site_value(l), 0.0), |j| sale_value(l, j));
@@ -1606,7 +1634,7 @@ unsafe fn start_sale(image: usize, inventory: u32, e: &mut Empire, buyer: Option
     // SAFETY: by contract.
     match unsafe { crate::shopbag::sell(image, inventory, crate::shopbag::PRODUCT_ITEMS[first], g[first]) } {
         Ok(ticket) => {
-            e.bag = Some((ticket, BagJob::Sell { asked: g, sold: [0; 5], values, km, buyer, site, now: first }));
+            e.bag = Some((ticket, BagJob::Sell { asked: g, sold: [0; OPS.len()], values, km, buyer, site, now: first }));
             let place = buyer.map_or_else(|| format!("at {}", OPS[site].name), |j| format!("to the {}", SELL_POINTS[j].name));
             format!("Selling {} {place} for {}.", goods_text(&g), money(value))
         }
@@ -1701,7 +1729,9 @@ mod tests {
         let mut e = Empire::new();
         e.ops[0] = OpState { owned: true, supplies: 12, stock: 28, progress: 345, equipment: true, staff: false, security: true, full_since: 26_118_000 };
         e.ops[3] = OpState { owned: true, ..OpState::default() };
-        e.load = Some(Load { op: 3, units: 80 });
+        e.ops[5] = OpState { owned: true, stock: 27, progress: 425, equipment: true, ..OpState::default() };
+        e.ops[6] = OpState { owned: true, supplies: 41, staff: true, security: true, ..OpState::default() };
+        e.load = Some(Load { op: 6, units: 18 });
         e.last_minute = 26_118_123;
         e.earned = 13_393;
         e.spent = 152_400;
@@ -1710,6 +1740,9 @@ mod tests {
         let before = (e.ops, e.load);
         *STATE.lock().unwrap() = Some(e);
         let lines = save_lines();
+        assert!(lines.iter().any(|s| s.starts_with("e op 6 owned 1 supplies 0 stock 27 ")));
+        assert!(lines.iter().any(|s| s.starts_with("e op 7 owned 1 supplies 41 stock 0 ")));
+        assert!(lines.iter().any(|s| s.starts_with("e load op 7 units 18 ")));
         // Unknown lines and names are ignored.
         let mut more = lines.clone();
         more.push("e future thing 1".to_owned());
@@ -1719,6 +1752,76 @@ mod tests {
         let r = g.as_ref().unwrap();
         assert_eq!((r.ops, r.load), before);
         assert_eq!((r.last_minute, r.earned, r.spent, r.sales, r.owed), (26_118_123, 13_393, 152_400, 1, 777));
+        drop(g);
+
+        // A save from the original five operations still addresses the dock
+        // as op 5. Neither new property nor the previous load carries over.
+        restore(&["e op 5 owned 1 stock 17 # Palmer Fishing Dock".into()]);
+        let g = STATE.lock().unwrap();
+        let r = g.as_ref().unwrap();
+        assert_eq!(r.ops[4].stock, 17);
+        assert!(r.ops[4].owned);
+        assert!(r.ops[5..].iter().all(|s| *s == OpState::default()));
+        assert!(r.load.is_none());
+        assert!(r.restored.is_none());
+    }
+
+    #[test]
+    fn bag_recovery_stops_after_a_sale_loss_or_timeout() {
+        let mut e = Empire::new();
+        let load = Load { op: 6, units: 18 };
+        e.restored = Some((load, 0));
+        assert_eq!(e.restore_candidate(50_000, false), Some(load));
+        e.sold_from_bag(5, 9);
+        e.sold_from_bag(6, 0);
+        assert_eq!(e.restore_candidate(51_000, false), Some(load));
+        e.sold_from_bag(6, 18);
+        assert_eq!(e.restore_candidate(52_000, false), None);
+
+        e.restored = Some((load, 0));
+        assert_eq!(e.restore_candidate(53_000, true), None);
+        assert_eq!(e.restore_candidate(54_000, false), None);
+
+        e.restored = Some((load, 0));
+        e.bag = Some((1, BagJob::Fetch { load }));
+        assert_eq!(e.restore_candidate(60_000, false), None);
+        e.bag = None;
+        assert_eq!(e.restore_candidate(79_999, false), Some(load));
+        assert_eq!(e.restore_candidate(80_000, false), None);
+        assert!(e.restored.is_none());
+    }
+
+    #[test]
+    fn new_operations_keep_distinct_goods_and_catalogue_keys() {
+        let items = crate::shopbag::PRODUCT_ITEMS;
+        for (i, item) in items.iter().enumerate() {
+            assert!(!items[..i].contains(item));
+            assert!(crate::shopmoney::BAG_ITEMS.contains(item));
+        }
+        let mut e = Empire::new();
+        for (i, base, item, fill) in [(5, 0xe3e0_0050, 0xb090_43fb, 40_000), (6, 0xe3e0_0060, 0xd298_fd10, 50_000)] {
+            let op = &OPS[i];
+            assert_eq!(items[i], item);
+            assert_eq!(goto_place(&format!("op:{}", i + 1)), Some(op.spot));
+            for (a, name) in ACTIONS.iter().enumerate() {
+                assert_eq!(ask_key(&format!("{name}:{}", i + 1)), Some(base | a as u32));
+                apply(&mut e, i, a, op.supply_cap(), "paid");
+            }
+            let state = &e.ops[i];
+            assert!(state.owned && state.equipment && state.staff && state.security);
+            assert_eq!(state.rate(op), op.rate() * 1.5);
+            assert_eq!(state.cap(op), 120);
+            assert_eq!(i64::from(state.supplies) * op.supply_cost(), fill);
+            assert_eq!(op.price(), 20 * i64::from(op.cap()) * (op.unit() - op.supply_cost()));
+        }
+        assert!(e.ops[..5].iter().all(|s| *s == OpState::default()));
+        let mixed: Goods = [0, 0, 0, 0, 0, 2, 1];
+        assert_eq!(goods_value(&mixed, None), 3_900);
+        for buyer in 0..SELL_POINTS.len() {
+            let west = sale_value(Load { op: 5, units: 2 }, buyer).0;
+            let east = sale_value(Load { op: 6, units: 1 }, buyer).0;
+            assert_eq!(goods_value(&mixed, Some(buyer)), west + east);
+        }
     }
 
     #[test]
@@ -1730,14 +1833,14 @@ mod tests {
         // Half came in (an account at its limit): sold, the rest owed.
         let half = crate::shopmoney::Outcome { ask: Ask::Income(value as u32), state: Some(5), code: 0, before: 1_000, after: 1_000 + value / 2 };
         // SAFETY: a sale back at an operation calls no native (no heat).
-        unsafe { finish(0, [0, 0], &mut e, Pending::Sell { sold: [24, 0, 0, 0, 0], paid: [value, 0, 0, 0, 0], value, buyer: None, site: 0, km: [0.0; 5] }, &half, 0) };
+        unsafe { finish(0, [0, 0], &mut e, Pending::Sell { sold: [24, 0, 0, 0, 0, 0, 0], paid: [value, 0, 0, 0, 0, 0, 0], value, buyer: None, site: 0, km: [0.0; OPS.len()] }, &half, 0) };
         assert_eq!((e.owed, e.earned, e.sales), (value - value / 2, value, 1));
         // Nothing came in: the items already left the bag (shopbag), so the
         // sale stands and the whole value is owed; nothing is lost.
         let none = crate::shopmoney::Outcome { ask: Ask::Income(value as u32), state: Some(5), code: 0, before: 1_000, after: 1_000 };
         let before = e.owed;
         // SAFETY: as above.
-        unsafe { finish(0, [0, 0], &mut e, Pending::Sell { sold: [24, 0, 0, 0, 0], paid: [value, 0, 0, 0, 0], value, buyer: None, site: 0, km: [0.0; 5] }, &none, 0) };
+        unsafe { finish(0, [0, 0], &mut e, Pending::Sell { sold: [24, 0, 0, 0, 0, 0, 0], paid: [value, 0, 0, 0, 0, 0, 0], value, buyer: None, site: 0, km: [0.0; OPS.len()] }, &none, 0) };
         assert_eq!((e.owed - before, e.sales), (value, 2));
         // The owed money paid in later, in part.
         let owed = e.owed;
@@ -1749,10 +1852,10 @@ mod tests {
 
     #[test]
     fn two_products_are_named_and_valued_together() {
-        let g: Goods = [3, 0, 0, 0, 1];
+        let g: Goods = [3, 0, 0, 0, 1, 0, 0];
         assert_eq!(kinds(&g), 2);
         assert_eq!(goods_text(&g), "3 pills and 1 kilo of cocaine");
-        assert_eq!(goods_text(&[1, 2, 0, 3, 0]), "1 pill, 2 bags of weed and 3 bags of ecstasy");
+        assert_eq!(goods_text(&[1, 2, 0, 3, 0, 0, 0]), "1 pill, 2 bags of weed and 3 bags of ecstasy");
         // Each product keeps its own operation's distance bonus: 3 pills at
         // the Pawn Stash fetched $1,004 alone (run 524).
         assert_eq!(goods_value(&g, Some(5)), 1_004 + sale_value(Load { op: 4, units: 1 }, 5).0);

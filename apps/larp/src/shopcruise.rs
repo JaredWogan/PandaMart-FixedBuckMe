@@ -189,6 +189,13 @@ const VEHICLE_MAX_SPEED: Addr = Addr(0x4a9_3d30);
 /// Its top speed at the helm, m/s (about 23 knots).
 const MAX_SPEED_MS: f32 = 12.0;
 
+// At 12 m/s the deck moves over 20 cm per frame below 60 fps. A
+// performer can miss the start of a new routine even with the point
+// correctly attached. Give Party Boat a steady pace through restarts.
+fn sailing_speed(party: bool) -> f32 {
+    if party { 7.5 } else { MAX_SPEED_MS }
+}
+
 fn f(v: f32) -> u64 {
     u64::from(v.to_bits())
 }
@@ -1234,7 +1241,9 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         if (jump && !keep_walk) || (leaving && !lifting && !keep_walk) {
             deck::release(&mut w);
         }
-        voyage(image, me, &mut w, boat, b, h, now);
+        let party_installed = super::has_fixture(KEY, "ship:party");
+        let cruise_speed = sailing_speed(party_installed);
+        voyage(image, me, &mut w, boat, b, h, now, cruise_speed);
         let on_lift_deck = w.levels.as_ref().is_some_and(|l| l.at.on_lift_deck());
         let walking_route = walkway::enabled() && w.mode == Mode::Deck
             && w.levels.as_ref().is_some_and(|l| l.support().is_some());
@@ -1250,7 +1259,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             && !w.walk_failed && w.levels.as_ref().is_some_and(|l| l.support().is_some())
             && !w.walk.as_ref().is_some_and(|walk| walk.ride.moving());
         let security = ready && super::has_fixture(KEY, "ship:security");
-        let party = ready && super::has_fixture(KEY, "ship:party");
+        let party = ready && party_installed;
         let stash = ready && w.mode == Mode::Deck && super::has_fixture(KEY, "ship:stash");
         let [fwd, right, _] = deck::local(pos, visible, yaw);
         // At the wheel the player's physical seat is down at the water.
@@ -1460,8 +1469,8 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     call(image + ENGINE_ON, &[boat[0], boat[1], 1, 1, 0]);
                     // A ship's pace, and a smaller wake (run 673: 35.8 m/s
                     // made a foam field several ship-widths wide).
-                    call(image + MAX_SPEED, &[boat[0], boat[1], f(MAX_SPEED_MS)]);
-                    call(image + VEHICLE_MAX_SPEED, &[boat[0], boat[1], f(MAX_SPEED_MS)]);
+                    call(image + MAX_SPEED, &[boat[0], boat[1], f(cruise_speed)]);
+                    call(image + VEHICLE_MAX_SPEED, &[boat[0], boat[1], f(cruise_speed)]);
                     call(image + SET_VISIBLE, &[me[0], me[1], 0]);
                     let ok = super::cam_point(image, s, [b[0], b[1] - 260.0, b[2] + 70.0], b, 55.0);
                     if ok && s.cam != 0 {
@@ -1485,8 +1494,8 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 // whenever it is above it (the max-speed calls did not hold the
                 // boat: 678, 27.2 m/s; play launch 8, 28.0 m/s).
                 let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
-                if speed > MAX_SPEED_MS {
-                    call(image + FORWARD_SPEED, &[boat[0], boat[1], f(MAX_SPEED_MS), 0]);
+                if speed > cruise_speed {
+                    call(image + FORWARD_SPEED, &[boat[0], boat[1], f(cruise_speed), 0]);
                 }
                 if now >= w.helm_log {
                     w.helm_log = now + 5000;
@@ -1813,7 +1822,7 @@ fn waypoint_course(from: [f32; 2], mark: Option<[f32; 2]>) -> Result<(Vec<[f32; 
 ///
 /// # Safety
 /// As `call`, on the maker thread.
-unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [f32; 3], h: f32, now: u64) {
+unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [f32; 3], h: f32, now: u64, cruise_speed: f32) {
     // SAFETY: by contract, throughout.
     unsafe {
         // The ship put elsewhere at once (a skip, a test): he goes with her if
@@ -2032,7 +2041,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             diff += 2.0 * std::f32::consts::PI;
         }
         // (LARP_CRUISE_SURVEY_SPEED=<m/s>: a faster run along new routes, tests.)
-        let pace = super::switch("LARP_CRUISE_SURVEY_SPEED").and_then(|v| v.parse::<f32>().ok()).unwrap_or(MAX_SPEED_MS);
+        let pace = super::switch("LARP_CRUISE_SURVEY_SPEED").and_then(|v| v.parse::<f32>().ok()).unwrap_or(cruise_speed);
         // Slow while she turns hard (run 692: a 176-degree turn at full speed
         // carried her 280 m the wrong way first).
         // A marker can be very close and directly astern. Limit the
@@ -2386,6 +2395,14 @@ pub(super) unsafe fn tests(world: u64) {
 #[cfg(test)]
 mod voyage_tests {
     use super::{plan, waypoint_course, waypoint_speed, WAYPOINT_KEY, DESTS};
+
+    #[test]
+    fn only_party_boats_use_a_lower_speed_for_moving_routines() {
+        assert_eq!(super::sailing_speed(false), 12.);
+        let speed = super::sailing_speed(true);
+        assert!(speed / 40. < 0.2);
+        assert_eq!(waypoint_speed(speed, 360., 0.), speed);
+    }
 
     #[test]
     fn captain_stays_at_the_helm_independently_of_passenger_support() {
