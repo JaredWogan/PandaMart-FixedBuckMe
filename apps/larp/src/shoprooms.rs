@@ -106,6 +106,20 @@ pub(crate) mod doors;
 
 /// The stretch goals' feasibility tests (vehicles, peds, attaching; off
 /// unless LARP_STRETCH is set).
+#[path = "shopislandclear.rs"]
+pub(crate) mod islandclear;
+#[path = "shopislandcouriers.rs"]
+pub(crate) mod islandcouriers;
+#[path = "shopislandcollect.rs"]
+pub(crate) mod islandcollect;
+#[path = "shopislandpiles.rs"]
+mod islandpiles;
+#[path = "shopislandvault.rs"]
+mod islandvault;
+#[path = "shopislandsecurity.rs"]
+mod islandsecurity;
+#[path = "shopislandgym.rs"]
+pub(crate) mod islandgym;
 #[path = "shopstretch.rs"]
 mod stretch;
 #[path = "shoppalmer.rs"]
@@ -123,6 +137,8 @@ pub(crate) mod staff;
 /// Stamina from working out: the title's attribute ranks (shopfitness.rs).
 #[path = "shopfitness.rs"]
 pub(crate) mod fitness;
+#[path = "shopgymmotion.rs"]
+mod gymmotion;
 /// Bribes: the wanted level cleared, the police look away (shopbribes.rs).
 #[path = "shopair.rs"]
 mod air;
@@ -1095,6 +1111,7 @@ struct Gym {
     made: Vec<GymPiece>,
     pending: Vec<GymPin>,
     active: Option<GymPiece>,
+    started: u64,
     saw_lift: bool,
 }
 
@@ -1114,7 +1131,7 @@ impl Gym {
         if self.saw_lift && kind == 1 {
             self.active = None;
             tracing::info!("gym handoff: normal interactions restored");
-        } else if kind == 3 && (piece.model == mm3(GYM_PIECES[0]) || piece.model == mm3(GYM_PIECES[1])) {
+        } else if kind == 3 && gymmotion::is_lift(piece.model) {
             self.saw_lift = true;
         }
     }
@@ -1159,6 +1176,7 @@ impl Gym {
         // A pin check alone is not a workout. Run 835 also shows the game
         // unpins immediately after this handoff, before the first swing.
         self.saw_lift = false;
+        self.started = now;
         self.active = Some(p.piece);
         tracing::info!("gym handoff: model {:#018x} at {:.2?}", p.piece.model, p.piece.at);
         Some(p.piece.entity)
@@ -1218,6 +1236,7 @@ extern "win64" fn pin_get(c: *mut Context) {
         let piece = GYM.lock().unwrap_or_else(|e| e.into_inner()).take(id, [r[0], r[1]], gym_now());
         if let Some(e) = piece {
             r.copy_from_slice(&e);
+            gymmotion::wake();
             tracing::info!("gym pin: pin {id} answered with our piece {e:x?}");
         }
     }
@@ -1304,6 +1323,8 @@ extern "win64" fn script_native(context: *mut Context, handler: usize) {
     let call: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(handler) };
     if !SCRIPT_TRACE_ON.load(Ordering::Relaxed) {
         call(context);
+        // SAFETY: on this game's script, after the original native.
+        unsafe { ship_poll(handler) };
         return;
     }
     let world = larp_hle::settings::shop::world_ms().unwrap_or(0);
@@ -1368,13 +1389,13 @@ fn script_stub(callback: usize) -> Vec<u8> {
     v
 }
 
-/// Use the existing interpreter observer only for the five phone events.
+/// One interpreter observer shared by the VISE phone and deck motion.
 /// Never replace an active script tracer or a different game build.
 ///
 /// # Safety
 /// During DLL startup. The callback has script_native's ABI and forwards
 /// each call exactly once on the calling script thread.
-pub(crate) unsafe fn observe_phone(image: usize, callback: usize) -> Result<(), String> {
+pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<(), String> {
     let site = image + SCRIPT_CALL_SITE;
     if !crate::modaddr::resolving() || site == 0 || site != image + SCRIPT_CALL_SITE.0 {
         return Err("unknown game build".into());
@@ -1383,7 +1404,20 @@ pub(crate) unsafe fn observe_phone(image: usize, callback: usize) -> Result<(), 
         return Err("unexpected script dispatch".into());
     }
     // SAFETY: same adapter and call convention as the script observer.
-    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, &script_stub(callback)) }.map_err(|e| e.to_string())
+    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, &script_stub(callback)) }.map_err(|e| e.to_string())?;
+    let _ = SHIP_READS.set((image, stretch::movement_reads(image), stretch::stop_reads(image)));
+    Ok(())
+}
+
+// The shared phone path already owns this observer when VISE is present.
+// Otherwise use the existing script callback, only on a supported build.
+pub(crate) fn observe_voyages(image: usize) {
+    if SCRIPT_TRACE_ON.load(Ordering::Relaxed) || switch("LARP_SCRIPT_TRACE").is_some() { return; }
+    // SAFETY: called during the shop's startup, before scripts run.
+    match unsafe { observe_scripts(image, script_native as *const () as usize) } {
+        Ok(()) => tracing::info!("cruise: extra script updates available"),
+        Err(e) => tracing::info!("cruise: using ordinary script updates ({e})"),
+    }
 }
 
 /// Places the watch (`LARP_ROOMS_WATCH=1`). Call before the title runs.
@@ -2218,11 +2252,11 @@ pub(crate) const FIXTURES_SOLD: bool = true;
 
 /// The groups (bit = place in the list; new groups only at the end, the
 /// saved flags keep their bits). "bed" is never switched off.
-pub(crate) const FIXTURE_GROUPS: [&str; 23] = ["bed", "fridge", "shower", "workout:kettlebell", "workout:bench", "workout:treadmill", "snacks", "workout:kettlebell2", "tv", "wardrobe", "decor", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash"];
+pub(crate) const FIXTURE_GROUPS: [&str; 27] = ["bed", "fridge", "shower", "workout:kettlebell", "workout:bench", "workout:treadmill", "snacks", "workout:kettlebell2", "tv", "wardrobe", "decor", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash", "pet:macaw", "pet:cat", "pet:dog", "pet:iguana"];
 
 /// Packs no home had before they were sold: off by default, also in a home
 /// (or garage) owned before this version.
-const LOOK_GROUPS: [&str; 14] = ["tv", "wardrobe", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash"];
+const LOOK_GROUPS: [&str; 18] = ["tv", "wardrobe", "garage:storage", "garage:tools", "garage:bench", "staff", "ship:suite", "ship:gym", "ship:crew", "staff:cook", "staff:butler", "ship:security", "ship:party", "ship:stash", "pet:macaw", "pet:cat", "pet:dog", "pet:iguana"];
 
 /// `unless` swaps out base furniture only while its replacement is
 /// installed. Both halves use the same bit and the normal live extras diff.
@@ -2475,7 +2509,10 @@ fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
         .flat_map(|x| x.2.iter().map(move |e| (x.0, *e, x.1)))
         .filter(|(_, e, channel)| *channel != 1 || gym_ready() || !gym_piece(e.model))
         .collect();
-    let live = |p: &Prop| matches!(p.state, PropState::Asked | PropState::Making | PropState::Made | PropState::Late) && p.until > now;
+    // A failed island piece stays failed until the next visit. Do not submit
+    // it every frame and starve the remaining structure of creation slots.
+    let live = |p: &Prop| (matches!(p.state, PropState::Asked | PropState::Making | PropState::Made | PropState::Late)
+        || (p.state == PropState::Failed && p.extra.is_some_and(islandclear::installation))) && p.until > now;
     let mut gone = 0;
     for p in s.props.iter_mut().filter(|p| p.extra.is_some()) {
         if live(p) && !want.iter().any(|(k, w, _)| p.extra == Some(*k) && w.model == p.model && w.at == p.at) {
@@ -2501,6 +2538,9 @@ fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
         for k in &near {
             m.push((*k, s.props.iter().filter(|p| p.extra == Some(*k) && p.state == PropState::Made && p.until > now).count()));
         }
+    }
+    if gone > 0 {
+        s.props.retain(|p| p.state != PropState::Failed || p.until > now || !p.extra.is_some_and(islandclear::installation));
     }
     if gone + added > 0 {
         tracing::info!("rooms extras: home {home:x?}, sites {near:x?}: {added} asked, {gone} sent away ({} wanted)", want.len());
@@ -2537,7 +2577,10 @@ struct Maker {
 struct Rooms {
     maker: Option<Maker>,
     palmer: palmer::Dock,
+    pet_search: staff::PetSearch,
+    island: islandclear::Clearing,
     props: Vec<Prop>,
+    moving_weight: Option<gymmotion::Lift>,
     /// The room the props are for (index into the table), and its interior.
     room: Option<usize>,
     /// Counters over the run: made, failed, deleted, delete refused.
@@ -2914,6 +2957,40 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static OFF: AtomicBool = AtomicBool::new(false);
 static NEXT_MS: AtomicU64 = AtomicU64::new(0);
 
+// The title can skip PLAYER_PED_ID while still reading world entities.
+// Cover active voyages and island walks only. Never tick the shop or
+// create entities from this path. Both callers use the same frame ID.
+static SHIP_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+static STOP_READS_UNTIL: AtomicU64 = AtomicU64::new(0);
+static SHIP_READS: std::sync::OnceLock<(usize, [usize; 8], [usize; 7])> = std::sync::OnceLock::new();
+
+/// # Safety
+/// On the original game script thread, after its native handler returns.
+pub(crate) unsafe fn ship_poll(handler: usize) {
+    let until = SHIP_UNTIL.load(Ordering::Relaxed);
+    let courier = islandcouriers::active();
+    if until == 0 && !courier { return; }
+    let Some(&(image, ref reads, ref stops)) = SHIP_READS.get() else { return };
+    if handler == 0 || OFF.load(Ordering::Relaxed) { return; }
+    let regular = reads.contains(&handler);
+    let stop_until = STOP_READS_UNTIL.load(Ordering::Relaxed);
+    if !regular && (until == 0 || stop_until == 0 || !stops.contains(&handler)) { return; }
+    let Some(start) = STARTED.get() else { return };
+    let now = start.elapsed().as_millis() as u64;
+    if !regular && now > stop_until { return; }
+    if courier && regular {
+        unsafe { islandcouriers::frame(image, now) };
+        if until == 0 { return; }
+    }
+    if now <= until {
+        unsafe { stretch::rig_frame(image, now, true) };
+    } else {
+        // A new voyage may already have refreshed the deadline.
+        let _ = SHIP_UNTIL.compare_exchange(until, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 /// On every call of the shop's PLAYER_PED_ID hook (a script thread, inside
 /// a native call); `handler` is PLAYER_PED_ID's own.
 pub(crate) fn tick(image: usize, handler: usize) {
@@ -2937,7 +3014,11 @@ pub(crate) fn tick(image: usize, handler: usize) {
     }
     // The cruise ship rig's ship follows its boat on every call (shopstretch.rs).
     // SAFETY: on the hook's script thread inside a native call.
-    unsafe { stretch::rig_frame(image, now) };
+    unsafe { stretch::rig_frame(image, now, false) };
+    // The hands animate faster than the 100 ms room scan.
+    // SAFETY: the same live script callback as the ship rig.
+    unsafe { gymmotion::frame(image, now) };
+    unsafe { islandcouriers::frame(image, now) };
     // The lot test's walk (shoplottest.rs; nothing without LARP_LOT_TEST).
     // SAFETY: as above.
     unsafe { lottest::frame(image, now) };
@@ -2950,7 +3031,10 @@ pub(crate) fn tick(image: usize, handler: usize) {
         let s = Rooms {
             maker: None,
             palmer: palmer::Dock::default(),
+            pet_search: staff::PetSearch::default(),
+            island: islandclear::Clearing::default(),
             props: Vec::new(),
+            moving_weight: None,
             room: None,
             made: 0,
             failed: 0,
@@ -3071,7 +3155,17 @@ fn table() -> &'static [Room] {
             }),
             None => parse(BUILT_IN),
         };
-        // The switchable fixtures as the flags have them (all on by default).
+        // A macaw and its side table share one purchase bit and one position.
+        // Register it here so normal fixture swaps and room exits handle it.
+        if let Some(bit) = group_bit("pet:macaw") {
+            let mut props = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner());
+            for (home, stand) in staff::macaw_stands() {
+                if rooms.iter().any(|room| room.home == Some(home)) {
+                    props.push((home, FixtureRule { bit, installed: true }, stand));
+                }
+            }
+        }
+        // Apply the saved fixture flags.
         let homes: Vec<u32> = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|x| x.0).collect();
         let mut seen = Vec::new();
         for h in homes {
@@ -4511,6 +4605,13 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 alone(image, me, s, now, world);
                 shots(image, me, s, world);
                 stretch::tick(image, me, s, now, world);
+                s.island.tick(image, pos, now);
+                if crate::shopisland::listed() {
+                    islandcouriers::tick(image, me, pos, s, now);
+                    islandsecurity::tick(image, me, pos, s, now);
+                    islandgym::tick(image, pos, s, now);
+                    islandpiles::tick(image, pos, s, now);
+                }
                 s.palmer.tick(image, me, pos, now);
                 lottest::tick(image, me, s, now, world);
                 lottest::delivery::tick(image, me, now);
@@ -5315,7 +5416,8 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
                 tracing::info!("rooms: {n} props asked to go (DELETE_OBJECT on thread {thread:#x}); handles {:?}", handles(image));
             }
             // What is still being made stays (its result is deleted when it lands).
-            s.props.retain(|p| !matches!(p.state, PropState::Deleted | PropState::Failed));
+            s.props.retain(|p| !matches!(p.state, PropState::Deleted | PropState::Failed)
+                || (p.state == PropState::Failed && p.until > now && p.extra.is_some_and(islandclear::installation)));
         }
         if refused_here {
             if let Some(m) = s.maker.take() {
@@ -5341,6 +5443,12 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
         // (the stash pile), so a pile shrinks first.
         let pending = s.props.iter().filter(|p| matches!(p.state, PropState::Making | PropState::Late)).count() as i32;
         let room_first = s.props.iter().position(|p| p.state == PropState::Asked && (p.extra.is_none() || p.channel == 1)).or_else(|| s.props.iter().position(|p| p.state == PropState::Asked));
+        // An owned island streams several buildings together. A single burst
+        // of 260 left the last ten task results unconfirmed (IslandBuy 110541).
+        // Bound outstanding creations independently of the entity reserve.
+        if pending >= 20 && room_first.is_some_and(|i| s.props[i].extra.is_some_and(islandclear::installation)) {
+            return;
+        }
         let guard_on = switch("LARP_ROOMS_GUARD").as_deref() != Some("0");
         if let (true, Some(_), Some((in_use, capacity))) = (guard_on, room_first, script_pool(image)) {
             // The entries in use already count our requests still out: a
@@ -5533,18 +5641,28 @@ mod tests {
         let lines = lines.split("\nroom ").next().unwrap();
         let bit = group_bit("workout:bench").unwrap();
         let mut rules = Vec::new();
+        let mut chairs = Vec::new();
         for line in lines.lines() {
             let words: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
-            if words.first() == Some(&"prop")
-                && let Some(rule) = FixtureRule::parse(&words[6..])
-                && rule.bit == bit {
+            if words.first() != Some(&"prop") {
+                continue;
+            }
+            assert!(!matches!(words[1], "prop_am_table_dining_01a" | "prop_am_con_bowl_fruit_01a"));
+            if words[1] == "prop_am_chair_wood_01a" {
+                chairs.push([words[2], words[3], words[4], words[5], words[6]]);
+            }
+            if let Some(rule) = FixtureRule::parse(&words[6..]) && rule.bit == bit {
                 rules.push((words[1], rule));
             }
         }
+        assert_eq!(chairs, [
+            ["1359.20", "1383.50", "11.34", "270", "nosnap"],
+            ["1359.20", "1384.40", "11.34", "270", "nosnap"],
+        ]);
         let visible = |flags, gym| rules.iter()
             .filter(|(_, rule)| rule.visible(display_flags(flags, gym)))
             .map(|(name, _)| *name).collect::<Vec<_>>();
-        let dining = ["prop_am_table_dining_01a", "prop_am_chair_wood_01a", "prop_am_chair_wood_01a", "prop_am_con_bowl_fruit_01a"];
+        let dining = ["prop_am_chair_wood_01a", "prop_am_chair_wood_01a"];
         assert_eq!(visible(1, true), dining);
         assert_eq!(visible(u32::MAX, true), ["prop_am_weight_bench_01a", "prop_am_barbell_benchpress_castiron_01a"]);
         assert_eq!(visible(u32::MAX, false), dining);
@@ -5579,14 +5697,16 @@ mod tests {
 
     #[test]
     fn a_finished_set_releases_a_door_beside_the_weight() {
-        let mut gym = Gym::default();
-        gym.active = Some(GymPiece { model: mm3(GYM_PIECES[0]), at: [0.; 3], entity: [1, 2] });
-        for kind in [1, 0, 3, 3, 0] {
-            gym.controls(kind);
-            assert!(gym.active.is_some());
+        for index in [0, 1, 3] {
+            let mut gym = Gym::default();
+            gym.active = Some(GymPiece { model: mm3(GYM_PIECES[index]), at: [0.; 3], entity: [1, 2] });
+            for kind in [1, 0, 3, 3, 0] {
+                gym.controls(kind);
+                assert!(gym.active.is_some());
+            }
+            gym.controls(1);
+            assert!(gym.active.is_none());
         }
-        gym.controls(1);
-        assert!(gym.active.is_none());
     }
 
     #[test]
@@ -5618,6 +5738,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pet_upgrades_are_opt_in_even_with_old_all_ones_fixture_masks() {
+        let home = crate::shopentry::STAR_POINT;
+        let old = (1u32 << 23) - 1;
+        for (i, name) in ["pet:macaw", "pet:cat", "pet:dog", "pet:iguana"].iter().enumerate() {
+            let bit = 1 << (23 + i);
+            assert_eq!(group_bit(name), Some((23 + i) as u8));
+            assert_eq!(fixture_default(home) & bit, 0);
+            for known in [old, legacy_known(home, u32::MAX)] {
+                assert_eq!(fixture_merge(home, u32::MAX, known) & bit, 0);
+            }
+            assert_eq!(fixture_merge(home, bit, fixture_known()) & !old & fixture_known(), bit);
+        }
+    }
+
     /// Every home has its own room, and every fixture group is known.
     #[test]
     fn built_in_table() {
@@ -5636,7 +5771,7 @@ mod tests {
         assert!(rooms.iter().any(|r| r.home == Some(crate::shopentry::SKY_LOFT) && r.private));
         let home = crate::shopentry::BELVILLE;
         assert_eq!(rooms.iter().filter(|r| r.home == Some(home)).count(), 1);
-        assert_eq!(fixture_groups_of(home), ["workout:kettlebell", "workout:treadmill", "workout:kettlebell2", "wardrobe", "decor", "staff"]);
+        assert_eq!(fixture_groups_of(home), ["workout:kettlebell", "workout:treadmill", "workout:kettlebell2", "wardrobe", "decor", "staff", "pet:cat", "pet:dog"]);
         // The cruise ship's sun deck (design\cruise-ship.txt: gym and terrace).
         assert_eq!(rooms.iter().filter(|r| r.home == Some(0x4352_5553)).count(), 1);
         // Domestic Timbers Garage: bound to its way for its groups, no landing

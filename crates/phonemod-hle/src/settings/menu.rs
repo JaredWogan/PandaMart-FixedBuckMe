@@ -98,12 +98,22 @@ impl PhoneReads {
 static PHONE_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn phone_owns_keys() -> bool {
-    PHONE_KEYS.load(std::sync::atomic::Ordering::Acquire) && phoneapp::on_home()
+    PHONE_KEYS.load(std::sync::atomic::Ordering::Acquire) && matches!(shop::screen(), shop::Screen::Home | MY_VEHICLES)
 }
 
+// The vehicle list can also be built in the background. Only its actual
+// screen may offer the legacy shortcut when the phone renderer is unavailable.
+const MY_VEHICLES: shop::Screen = shop::Screen::App(0x824b_06cf);
+const CLOSE: usize = 0;
+const PRICE: usize = 1;
+const FIRST_ITEM: usize = 2;
+
+#[derive(Default)]
 struct Menu {
     phone_reads: PhoneReads,
-    open: bool,
+    panel: Option<shop::Screen>,
+    dismissed: bool,
+    closing: u32,
     held: u32,
     repeat: Option<(u32, Instant)>,
     swallow: bool,
@@ -118,7 +128,9 @@ struct Menu {
 
 static MENU: Mutex<Menu> = Mutex::new(Menu {
     phone_reads: PhoneReads { latest: 0, captured: false, consumed_through: None },
-    open: false,
+    panel: None,
+    dismissed: false,
+    closing: 0,
     held: 0,
     repeat: None,
     swallow: false,
@@ -138,16 +150,60 @@ fn menu() -> std::sync::MutexGuard<'static, Menu> {
 /// Drawn again if the page shows (the purchase's line changed).
 pub fn refresh() {
     let m = menu();
-    if m.open {
+    if m.panel.is_some() {
         show_shop(&m);
     }
 }
 
-/// The phone's vehicle app or a line came or went: the hint with it.
+impl Menu {
+    fn begin(&mut self, screen: shop::Screen) {
+        self.panel = Some(screen);
+        self.swallow = false;
+        self.at = CLOSE;
+        self.top = 0;
+        self.sure = false;
+        self.repeat = None;
+        self.note = None;
+    }
+
+    fn dismiss(&mut self) {
+        self.dismissed |= self.panel.take() == Some(MY_VEHICLES);
+        self.repeat = None;
+        self.sure = false;
+        self.note = None;
+        self.closing = self.held & (BACK | CONFIRM);
+    }
+
+    fn sync(&mut self, screen: shop::Screen, vehicle: bool) {
+        if self.panel.is_some_and(|origin| origin != screen || (origin == MY_VEHICLES && !vehicle)) {
+            // A call, native Back or phone put-away must release gameplay
+            // immediately, including an armed second press on a purchase.
+            self.dismiss();
+            self.closing = 0;
+            self.phone_reads = PhoneReads::default();
+        }
+        if screen != MY_VEHICLES || !vehicle {
+            self.dismissed = false;
+        }
+    }
+
+    fn closing_held(&mut self, held: u32) -> bool {
+        self.closing &= held;
+        self.closing != 0
+    }
+
+    fn fallback(&self, screen: shop::Screen, vehicle: bool, app_ready: bool) -> bool {
+        screen == MY_VEHICLES && vehicle && !app_ready && !self.dismissed
+    }
+}
+
+/// Refresh on actual page changes too, even with no new controller reads.
 pub fn hint() {
-    let m = menu();
-    if !m.open {
-        show_hint();
+    let mut m = menu();
+    m.sync(shop::screen(), shop::phone());
+    if m.panel.is_none() {
+        PHONE_KEYS.store(m.phone_reads.captured, std::sync::atomic::Ordering::Release);
+        show_hint(&m);
     }
 }
 
@@ -158,15 +214,18 @@ fn vise_grid(home: bool, registration: Option<u32>) -> bool {
     home && registration.is_some()
 }
 
-fn show_hint() {
-    let home = phoneapp::on_home();
+fn show_hint(m: &Menu) {
+    let screen = shop::screen();
+    let home = screen == shop::Screen::Home;
     let line = if vise_grid(home, shop::vise_app()) {
         None
     } else if home && !phoneapp::is_open() {
         Some("Y   PandaMart".to_owned())
-    } else if shop::phone() {
-        Some("Y   The full list".to_owned())
-    } else { shop::door().filter(|_| !shop::door_native()) };
+    } else if m.fallback(screen, shop::phone(), phoneapp::usable()) {
+        Some("Y   The full list     B / Backspace   Close".to_owned())
+    } else if screen == shop::Screen::Away {
+        shop::door().filter(|_| !shop::door_native())
+    } else { None };
     match line {
         Some(line) => {
             let columns = (line.chars().count() as u16 + 3).max(30);
@@ -194,8 +253,10 @@ fn phone_stick([x, y]: [f32; 2], previous: u32) -> u32 {
 /// Translate a current pad reading and consume only the controls used by the mod.
 pub fn input(buttons: u32, anything: bool, stamp: u64, [x, y]: [f32; 2]) -> Share {
     let mut m = menu();
-    let home = phoneapp::on_home();
-    if let Some(share) = m.phone_reads.history(home, stamp) {
+    let screen = shop::screen();
+    let home = screen == shop::Screen::Home;
+    let phone = home || screen == MY_VEHICLES;
+    if let Some(share) = m.phone_reads.history(phone, stamp) {
         return share;
     }
     let mut held = buttons;
@@ -209,8 +270,9 @@ pub fn input(buttons: u32, anything: bool, stamp: u64, [x, y]: [f32; 2]) -> Shar
         }
     }
     let share = dispatch(&mut m, held, anything);
-    if home {
-        m.phone_reads.finish(phoneapp::is_open(), anything);
+    if phone {
+        let captured = m.panel.is_some() || phoneapp::is_open();
+        m.phone_reads.finish(captured, anything && share == Share::Nothing);
     }
     PHONE_KEYS.store(m.phone_reads.captured, std::sync::atomic::Ordering::Release);
     share
@@ -219,43 +281,48 @@ pub fn input(buttons: u32, anything: bool, stamp: u64, [x, y]: [f32; 2]) -> Shar
 fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
     let pressed = held & !m.held;
     m.held = held;
-    if let Some(action) = shop::valet::input(held, anything, m.open) {
+    // Swallow only the close button until it is released. A held stick
+    // or trigger must not trap the player in a blank overlay.
+    if m.closing_held(held) {
+        return Share::Nothing;
+    }
+    if let Some(action) = shop::valet::input(held, anything, m.panel.is_some()) {
         m.swallow = true;
         return Share::Pad(action);
     }
     shop::note_y(held & SHOP_KEY != 0);
     shop::note_b(held & BACK != 0);
-    if !m.open && shop::chooser_on() {
+    if m.panel.is_none() && shop::chooser_on() {
         shop::note_chooser(pressed & (LEFT | RIGHT | CONFIRM | BACK));
         m.swallow = true;
         return Share::Nothing;
     }
-    if phoneapp::poll(shop::phone()).is_some() && !m.open {
-        show_hint();
+    if phoneapp::poll(shop::phone()).is_some() && m.panel.is_none() {
+        show_hint(m);
     }
     let home = phoneapp::on_home();
     let hosted = vise_grid(home, shop::vise_app());
-    if !m.open && phoneapp::is_open() {
+    if m.panel.is_none() && phoneapp::is_open() {
         // The script tick can open a hosted app outside dispatch.
         if hosted && !m.phone_reads.captured {
             overlay::hide();
         }
         if phoneapp::input(held) {
-            m.open = true;
+            m.begin(shop::Screen::Home);
             show_shop(m);
         } else if !phoneapp::is_open() {
             m.swallow = true;
-            show_hint();
+            show_hint(m);
         }
         return Share::Nothing;
     }
-    if !m.open && hosted {
+    if m.panel.is_none() && hosted {
         // Finish consuming the Back that closed our app, then leave
         // every button (including Y) to VISE and the other phone apps.
         m.swallow &= anything;
         return if m.swallow { Share::Nothing } else { Share::All };
     }
-    if !m.open && !m.swallow && pressed != 0 && home && phoneapp::usable() && !shop::catalog().is_empty() {
+    if m.panel.is_none() && !m.swallow && pressed != 0 && home && phoneapp::usable() && !shop::catalog().is_empty() {
         if pressed & SHOP_KEY != 0 || phoneapp::home_press(pressed) {
             if !phoneapp::is_open() && pressed & SHOP_KEY != 0 { phoneapp::open(); }
             overlay::start();
@@ -263,16 +330,21 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
             return Share::Nothing;
         }
     }
-    if !m.open && pressed & SHOP_KEY != 0 && shop::phone() && !shop::catalog().is_empty() {
-        m.open = true;
-        m.swallow = false;
-        show_shop(m);
-        return Share::Nothing;
+    if m.panel.is_none() && m.fallback(shop::screen(), shop::phone(), phoneapp::usable()) {
+        if pressed & BACK != 0 {
+            m.dismissed = true;
+            overlay::hide();
+            // The hint is passive. Let native Back leave My Vehicles.
+        } else if !m.swallow && pressed & SHOP_KEY != 0 && !shop::catalog().is_empty() {
+            m.begin(MY_VEHICLES);
+            show_shop(m);
+            return Share::Nothing;
+        }
     }
     let now = Instant::now();
     let y = held & SHOP_KEY != 0;
     let mut share = Share::All;
-    if !m.open && !shop::phone() && pressed & SHOP_KEY != 0 && shop::door_takes_y() {
+    if m.panel.is_none() && !shop::phone() && pressed & SHOP_KEY != 0 && shop::door_takes_y() {
         m.door_since = Some(now);
         m.door_fired = false;
     }
@@ -292,7 +364,7 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
         }
         m.door_fired = false;
     }
-    if !m.open {
+    if m.panel.is_none() {
         if m.swallow && anything {
             return Share::Nothing;
         }
@@ -317,30 +389,31 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
     }
     if act != 0 {
         act_on(m, act);
-        if m.open {
+        if m.panel.is_some() {
             show_shop(m);
         }
     }
     Share::Nothing
 }
 
-fn close(m: &mut Menu) {
-    m.open = false;
-    m.repeat = None;
-    m.note = None;
-    m.swallow = true;
-    show_hint();
+// Back wins over a simultaneous confirmation, even on a pending purchase.
+fn wants_close(at: usize, act: u32) -> bool {
+    act & BACK != 0 || (at == CLOSE && act & CONFIRM != 0)
 }
 
-/// Row 0 is the price; the catalogue's listed rows follow. A twice buys.
 fn act_on(m: &mut Menu, act: u32) {
+    if wants_close(m.at, act) {
+        m.dismiss();
+        show_hint(m);
+        return;
+    }
     let list = shop::listed();
-    let n = list.len() + 1;
+    let n = list.len() + FIRST_ITEM;
     m.at = m.at.min(n - 1);
     if m.sure {
         m.sure = false;
         if act & CONFIRM != 0
-            && let Some(&e) = m.at.checked_sub(1).and_then(|i| list.get(i))
+            && let Some(&e) = m.at.checked_sub(FIRST_ITEM).and_then(|i| list.get(i))
         {
             shop::want(e.key);
             m.note = Some(format!("{}: asked for.", shop::shown(e)));
@@ -352,15 +425,13 @@ fn act_on(m: &mut Menu, act: u32) {
         m.at = (m.at + n - 1) % n;
     } else if act & DOWN != 0 {
         m.at = (m.at + 1) % n;
-    } else if act & CONFIRM != 0 && m.at == 0 {
+    } else if act & CONFIRM != 0 && m.at == PRICE {
         shop::set_free(!shop::free());
     } else if act & CONFIRM != 0 {
         m.sure = true;
-    } else if act & BACK != 0 {
-        close(m);
-        return;
     }
-    tracing::info!("menu shop: at {}", m.at.checked_sub(1).and_then(|i| list.get(i)).map_or("price", |e| e.name.as_str()));
+    let row = if m.at == CLOSE { "close" } else { "price" };
+    tracing::info!("menu shop: at {}", m.at.checked_sub(FIRST_ITEM).and_then(|i| list.get(i)).map_or(row, |e| e.name.as_str()));
     if m.at < m.top {
         m.top = m.at;
     } else if m.at >= m.top + VISIBLE {
@@ -394,18 +465,22 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 fn show_shop(m: &Menu) {
     let list = shop::listed();
-    let at = m.at.min(list.len());
-    let mut rows = vec![row(Band::Title, vec![span(1, "Vehicle and house shop", Tone::Heading), span(COLUMNS - 10, format!("{}/{}", at, list.len()), Tone::Dim)])];
+    let at = m.at.min(list.len() + FIRST_ITEM - 1);
+    let mut rows = vec![row(Band::Title, vec![span(1, "Vehicle and house shop", Tone::Heading), span(COLUMNS - 10, format!("{}/{}", at.saturating_sub(PRICE), list.len()), Tone::Dim)])];
     rows.push(row(Band::Rule, Vec::new()));
     for slot in 0..VISIBLE {
         let selected = m.top + slot == at;
         let band = if selected { Band::Selected } else { Band::Plain };
-        if m.top + slot == 0 {
+        if m.top + slot == CLOSE {
+            rows.push(row(band, vec![span(LABEL_AT, "Close", Tone::Heading), span(VALUE_AT, "A / Enter", Tone::Value)]));
+            continue;
+        }
+        if m.top + slot == PRICE {
             let value = if shop::free() { "free (where the game allows it)" } else { "the game's price" };
             rows.push(row(band, vec![span(LABEL_AT, "Price", if selected { Tone::Heading } else { Tone::Text }), span(VALUE_AT, value, Tone::Value)]));
             continue;
         }
-        let Some(&e) = list.get(m.top + slot - 1) else {
+        let Some(&e) = list.get(m.top + slot - FIRST_ITEM) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
@@ -423,13 +498,69 @@ fn show_shop(m: &Menu) {
     }
     rows.push(row(Band::Plain, vec![span(1, m.note.clone().unwrap_or_default(), Tone::Later)]));
     rows.push(row(Band::Rule, Vec::new()));
-    rows.push(row(Band::Plain, vec![span(1, "Up/Down move   A buy or change   B close", Tone::Dim)]));
+    rows.push(row(Band::Plain, vec![span(1, "Up/Down move   A / Enter select   B / R / Backspace close", Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
 #[cfg(test)]
 mod phone_tests {
     use super::*;
+
+    #[test]
+    fn a_background_vehicle_list_never_offers_the_floating_shortcut() {
+        use shop::Screen::{Away, App, Home};
+        let mut m = Menu::default();
+        for screen in [Away, Home, App(0xface_6fbe)] {
+            assert!(!m.fallback(screen, true, false));
+        }
+        assert!(!m.fallback(MY_VEHICLES, true, true));
+        assert!(!m.fallback(MY_VEHICLES, false, false));
+        assert!(m.fallback(MY_VEHICLES, true, false));
+        m.begin(MY_VEHICLES);
+        m.dismiss();
+        assert!(!m.fallback(MY_VEHICLES, true, false));
+        m.sync(Away, true);
+        assert!(m.fallback(MY_VEHICLES, true, false));
+    }
+
+    #[test]
+    fn losing_the_origin_closes_the_panel_and_cancels_the_purchase() {
+        use shop::Screen::{Away, Home};
+        for (from, to, vehicle) in [(Home, Away, true), (MY_VEHICLES, Home, true), (MY_VEHICLES, MY_VEHICLES, false)] {
+            let mut m = Menu::default();
+            m.begin(from);
+            m.phone_reads.finish(true, true);
+            m.sure = true;
+            m.held = CONFIRM;
+            m.sync(to, vehicle);
+            assert!(m.panel.is_none());
+            assert!(!m.sure && !m.phone_reads.captured && m.closing == 0);
+        }
+    }
+
+    #[test]
+    fn closing_does_not_wait_for_the_stick_to_return_to_centre() {
+        for key in [BACK, CONFIRM] {
+            let mut m = Menu::default();
+            m.begin(shop::Screen::Home);
+            m.held = key | DOWN;
+            m.dismiss();
+            assert!(m.closing_held(key | DOWN));
+            assert!(!m.closing_held(DOWN));
+            assert!(!m.closing_held(key));
+        }
+    }
+
+    #[test]
+    fn close_is_the_first_selectable_row_and_back_beats_buy() {
+        let mut m = Menu { at: 18, top: 14, ..Menu::default() };
+        m.begin(shop::Screen::Home);
+        assert_eq!((m.at, m.top), (0, 0));
+        assert!(wants_close(m.at, CONFIRM));
+        assert!(wants_close(FIRST_ITEM, BACK | CONFIRM | DOWN));
+        assert!(!wants_close(PRICE, CONFIRM));
+        assert!(!wants_close(FIRST_ITEM, CONFIRM));
+    }
 
     #[test]
     fn only_a_hosted_grid_suppresses_the_home_shortcut_and_hint() {

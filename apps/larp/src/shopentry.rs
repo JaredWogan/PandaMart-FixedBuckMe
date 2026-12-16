@@ -151,9 +151,7 @@ pub(crate) static WAYS: [Way; 34] = [
     // floor, frames look96\frames). Doors: run 99's probe (open sky at the
     // floor's height next to the room; the player stood outside there,
     // look99\frames); Bayside's and the trailer's are the game's own markers;
-    // Vice Seven's is on the street-side walkway 25 m west, 30 m below (run
-    // 102's probe at street height; the condo is a lounge on an upper floor,
-    // reached as by a lift; a point 7 m north was still inside it, run 100). A door of [0; 4] would be found at run time
+    // a door of [0; 4] would be found at run time
     // (`find_door`). At the motel the open ground found by that probe was
     // behind the building. Use the three front portals, 1 m out on the walk.
     Way {
@@ -191,12 +189,15 @@ pub(crate) static WAYS: [Way; 34] = [
         interior: [-2682.05, -6051.96, 2.93],
         made: Some(([-2675.45, -6052.9, 3.74, 270.0], [-2681.99, -6051.73, 3.8, 90.0])),
     },
+    // Selected in the ground-floor lobby (0x92501). Use the same -0.70 m
+    // as the normal exit when restoring a visit at the recorded standing Z.
+    // The furnished condo still uses its own room, separate from Sky Loft.
     Way {
-        key: 0x5c9c_70e7,
+        key: VICE_SEVEN_CONDO,
         name: "Vice Seven Condo",
-        mark: [-1025.28, -1013.21, 35.51],
-        interior: [-1025.28, -1013.21, 35.51],
-        made: Some(([-1050.33, -1012.98, 6.39, 90.0], [-1025.33, -1012.98, 36.2, 0.0])),
+        mark: [-1050.49, -1049.05, 1.56],
+        interior: [1359.30, 1381.40, 12.30],
+        made: Some(([-1050.49, -1049.05, 2.06, 340.0], [1361.30, 1382.95, 12.30, 0.0])),
     },
     Way {
         key: 0x85e7_36e9,
@@ -276,6 +277,7 @@ pub(crate) static WAYS: [Way; 34] = [
 ];
 
 const WATSON: u32 = 0x398a_64a7;
+pub(crate) const VICE_SEVEN_CONDO: u32 = 0x5c9c_70e7;
 
 // These properties have no inventory item. Store one h line per deed so
 // older saves with a single Belville deed continue to load unchanged.
@@ -288,7 +290,14 @@ pub(crate) const CUBA_UPSTAIRS: u32 = 0x504d_4806;
 pub(crate) const DEED_KEYS: [u32; 6] = [BELVILLE, EAST_GRACE, MOTOR_LODGE, SKY_LOFT, STAR_POINT, CUBA_UPSTAIRS];
 static DEEDS: AtomicU32 = AtomicU32::new(0);
 
+// Keep the existing land bit at 31. Append upgrades below it without moving older saves.
+const ISLAND_DEEDS: [u32; 6] = [
+    crate::shopisland::KEY, crate::shopisland::MANSION, crate::shopisland::HELIPAD, crate::shopisland::DOCK,
+    crate::shopisland::SECURITY, crate::shopisland::GYM,
+];
+
 fn deed_bit(key: u32) -> Option<u32> {
+    if let Some(i) = ISLAND_DEEDS.iter().position(|k| *k == key) { return Some(1 << (31 - i)); }
     DEED_KEYS.iter().position(|k| *k == key).map(|i| 1 << i)
 }
 
@@ -299,12 +308,13 @@ pub(crate) fn is_deed(key: u32) -> bool {
 // Never move an owner or spawn their fixtures in a missing shell. Watson
 // is an inventory purchase but may now be entered from the distant gate.
 pub(crate) fn needs_ready_room(key: u32) -> bool {
-    key == WATSON || is_deed(key)
+    matches!(key, WATSON | VICE_SEVEN_CONDO) || DEED_KEYS.contains(&key)
 }
 
 fn deed_lines(bits: u32) -> Vec<String> {
-    DEED_KEYS.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0)
-        .map(|(_, key)| format!("h {key:08x}")).collect()
+    DEED_KEYS.iter().chain(ISLAND_DEEDS.iter()).copied()
+        .filter(|&key| deed_bit(key).is_some_and(|bit| bits & bit != 0))
+        .map(|key| format!("h {key:08x}")).collect()
 }
 
 pub(crate) fn save_deed() -> Vec<String> {
@@ -312,10 +322,12 @@ pub(crate) fn save_deed() -> Vec<String> {
 }
 
 fn read_deeds(lines: &[String]) -> u32 {
-    crate::modsave::tagged(lines, "h")
+    let bits = crate::modsave::tagged(lines, "h")
         .filter(|fields| fields.len() == 1)
         .filter_map(|fields| u32::from_str_radix(fields[0], 16).ok().and_then(deed_bit))
-        .fold(0, |bits, bit| bits | bit)
+        .fold(0, |bits, bit| bits | bit);
+    // Check after reading every row so the order of the records is irrelevant.
+    if bits & (1 << 31) == 0 { bits & (u32::MAX >> ISLAND_DEEDS.len()) } else { bits }
 }
 
 pub(crate) fn restore_deed(lines: &[String]) {
@@ -326,12 +338,26 @@ pub(crate) fn restore_deed(lines: &[String]) {
 
 pub(crate) fn buy_deed(key: u32, price: u32) {
     let Some(bit) = deed_bit(key) else { return };
-    let Some(w) = WAYS.iter().find(|w| w.key == key) else { return };
+    let island = ISLAND_DEEDS.contains(&key);
+    let name = if island {
+        if crate::shopisland::refusal(key).is_some() { return; }
+        crate::shopisland::upgrade(key).map_or(crate::shopisland::NAME, |(name, _)| name)
+    } else if let Some(w) = WAYS.iter().find(|w| w.key == key) {
+        w.name
+    } else {
+        return;
+    };
     if DEEDS.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
-        crate::shoprooms::home_bought(key);
+        if island {
+            // A purchased row leaves the enabled list. Keep a repeat press
+            // on the free marker instead of the next unpaid improvement.
+            larp_hle::settings::shop::focus_first_action(crate::shopisland::KEY);
+        } else {
+            crate::shoprooms::home_bought(key);
+        }
         let paid = crate::shopmoney::money(i64::from(price));
-        tracing::info!("shop house: done: {}: bought for {paid}, mod deed {key:08x}", w.name);
-        larp_hle::settings::shop::status(format!("{} is now yours, for {paid}.", w.name));
+        tracing::info!("shop house: done: {}: bought for {paid}, mod deed {key:08x}", name);
+        larp_hle::settings::shop::status(format!("{} is now yours, for {paid}.", name));
     }
 }
 
@@ -505,7 +531,7 @@ fn flat(a: [f32; 3], b: [f32; 4]) -> f32 {
 // A save load or character change discards the previous visit. If the new
 // owner is already inside, restore the Leave action without moving anyone.
 // Resolve the shell at the current way's actual landing each time. The
-// condo and loft share legacy coordinates but use different interiors.
+// condo and loft share a tower but use different interiors.
 fn resumed_visit(
     pos: [f32; 3],
     owned: &[bool],
@@ -518,6 +544,7 @@ fn resumed_visit(
     }
     let (i, w) = WAYS.iter().enumerate().find(|(i, w)| {
         let radius = match w.key {
+            VICE_SEVEN_CONDO => 10.0,
             SKY_LOFT => 22.0,
             EAST_GRACE => 12.0,
             MOTOR_LODGE | CUBA_UPSTAIRS => 8.0,
@@ -567,7 +594,7 @@ impl Way {
 
 fn approaches(pos: [f32; 3], owned: &[bool], ready: bool) -> impl Iterator<Item = (usize, f32, Option<f32>)> + Clone + '_ {
     WAYS.iter().enumerate()
-        .filter(move |(i, w)| owned.get(*i) == Some(&true) && (w.key != WATSON || ready))
+        .filter(move |(i, w)| owned.get(*i) == Some(&true) && (!matches!(w.key, WATSON | VICE_SEVEN_CONDO) || ready))
         .map(move |(i, w)| {
             let (dist, heading) = w.approach(pos);
             (i, dist, heading)
@@ -999,6 +1026,22 @@ mod resume_tests {
     use super::*;
 
     #[test]
+    fn vice_seven_condo_uses_the_lobby_and_keeps_the_loft_separate() {
+        let condo = WAYS.iter().find(|w| w.key == VICE_SEVEN_CONDO).unwrap();
+        assert!(!is_deed(condo.key) && needs_ready_room(condo.key));
+        let lobby = [-1050.49, -1049.05, 2.76];
+        let loft = WAYS.iter().find(|w| w.key == SKY_LOFT).unwrap();
+        let [x, y, z, heading] = condo.door();
+        assert_eq!([x, y], [lobby[0], lobby[1]]);
+        assert!((z + 0.7 - lobby[2]).abs() < 0.001);
+        assert_eq!(condo.approach(lobby).1, Some(heading));
+        assert_eq!(condo.approach([-1050.33, -1012.98, 6.39]).1, None);
+        assert_eq!(loft.approach(lobby).1, None);
+        assert_eq!(loft.door(), [-1068.10, -1015.84, 2.70, 70.0]);
+        assert_ne!(condo.inside(), loft.inside());
+    }
+
+    #[test]
     fn motel_prompts_follow_the_front_portals_and_exclude_the_service_lane() {
         // Each threshold is the center of the door, not its hinge.
         for (key, threshold, rear) in [
@@ -1044,6 +1087,7 @@ mod resume_tests {
         for (key, pos, shell, door) in [
             (STAR_POINT, [-7437.55, 668.68, 3.70], 0x38701, [-7434.42, 667.67, 3.17, 252.0]),
             (CUBA_UPSTAIRS, [-1140.62, 207.50, 6.53], 0x99a01, [-1137.22, 207.24, 5.91, 280.0]),
+            (VICE_SEVEN_CONDO, [1359.84, 1382.26, 12.33], 0x9ea01, [-1050.49, -1049.05, 2.06, 340.0]),
             (SKY_LOFT, [-1025.33, -1012.86, 36.53], 0x53f01, [-1068.10, -1015.84, 2.70, 70.0]),
             (EAST_GRACE, [-1419.24, 2991.40, 14.89], 0x60901, [-1419.24, 2987.90, 14.35, 180.0]),
             (MOTOR_LODGE, [-5357.33, 3463.84, 66.85], 0x18101, [-5352.94, 3467.22, 66.30, 299.0]),
@@ -1066,7 +1110,7 @@ mod resume_tests {
 
     #[test]
     fn loft_needs_the_matching_ready_shell_on_the_right_floor() {
-        let owned = vec![true; WAYS.len()];
+        let owned: Vec<_> = WAYS.iter().map(|w| w.key == SKY_LOFT).collect();
         let bed = [-1021.60, -1006.44, 36.53];
         for probe in [(0, 0, true), (0x53f01, 0, true), (0x53f01, 0x9ea01, true), (0x53f01, 0x53f01, false)] {
             assert!(resumed_visit(bed, &owned, true, 0, |_| probe).is_none());
@@ -1152,10 +1196,32 @@ mod belville_tests {
         assert_eq!(read_deeds(&[]), 0);
         assert_eq!(read_deeds(&["f 504d4801 1".into(), "h 398a64a7".into(), "h 504d4801 invalid".into(), "h 504d48ff".into()]), 0);
         assert_eq!(read_deeds(&["h 504d4801".into(), "h 504d4801".into()]), 1);
-        for bits in 0..(1 << DEED_KEYS.len()) {
+        assert!(DEED_KEYS.len() + ISLAND_DEEDS.len() <= u32::BITS as usize);
+        assert!(!needs_ready_room(crate::shopisland::KEY));
+        for bits in (0..(1u32 << DEED_KEYS.len())).flat_map(|b| [b, b | (1 << 31)]) {
             let lines = deed_lines(bits);
             assert_eq!(lines.len(), bits.count_ones() as usize);
             assert_eq!(read_deeds(&lines), bits);
+        }
+    }
+
+    #[test]
+    fn island_upgrades_round_trip_independently_with_the_land() {
+        assert_eq!(deed_lines(1 << 31), ["h 504d4901"]);
+        assert_eq!(deed_lines(0xfc00_0000), [
+            "h 504d4901", "h 504d4903", "h 504d4904", "h 504d4905", "h 504d4907", "h 504d4908",
+        ]);
+        for mask in 0..32 {
+            let bits = 1 | (mask << 26);
+            let mut records = deed_lines(bits);
+            records.push("h 504d4906".into()); // The stock sale is never a deed.
+            assert_eq!(read_deeds(&records), 1);
+            records.push("h 504d4901".into());
+            records.extend(records.clone());
+            let with_land = bits | (1 << 31);
+            assert_eq!(read_deeds(&records), with_land);
+            assert_eq!(read_deeds(&deed_lines(with_land)), with_land);
+            assert_eq!(deed_lines(with_land).len(), with_land.count_ones() as usize);
         }
     }
 

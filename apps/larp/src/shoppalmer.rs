@@ -2,7 +2,7 @@
 //! All changes belong to one validated character in one save generation.
 
 use super::{DOES_ENTITY_EXIST, GET_ENTITY_MODEL, IS_MISSION_ENTITY, call, dist, people_within};
-use crate::{business, modaddr::Addr, shop::{INVENTORY_ID_FROM_PED, joaat}, shopempire, shopentry};
+use crate::{business, modaddr::Addr, shop::{INVENTORY_ID_FROM_PED, joaat}, shopempire, shopentry, shopisland};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,6 +73,7 @@ pub(super) enum Site {
     Operation(usize),
     UnmappedPair,
     Airfield,
+    Island,
     Parking,
 }
 
@@ -86,6 +87,7 @@ impl Site {
             Self::Operation(i) => shopempire::OPS[i].name,
             Self::UnmappedPair => "Diablo or Pegassi garage",
             Self::Airfield => "Northern Airfield",
+            Self::Island => shopisland::NAME,
             Self::Parking => "Vice Dock parking",
         }
     }
@@ -114,6 +116,7 @@ impl Site {
             // game data. Require every candidate deed at these two markers.
             Self::UnmappedPair => count(0x1d28_5cdb) && count(0x3bb3_ec12) && count(0x242f_09fb),
             Self::Airfield => super::hangar::owned(),
+            Self::Island => shopisland::listed() && shopentry::owned(shopisland::KEY),
             Self::Parking => larp_hle::settings::shop::lotlist::inventory().bays > 0,
         }
     }
@@ -169,7 +172,7 @@ impl Area {
             Site::Operation(PALMER) => (65., 6.), // away check is at 72 m
             Site::Operation(_) => (30., 12.),
             Site::Airfield => (38., 8.),
-            Site::Parking => return None, // rotated rectangle
+            Site::Parking | Site::Island => return None, // exact footprints checked in locate
         })
     }
 
@@ -180,6 +183,7 @@ impl Area {
         match self.site {
             Site::Operation(PALMER) => 140.,
             Site::Parking => 96.,
+            Site::Island => (2. * self.radius).hypot(8.),
             Site::Airfield => 86.,
             Site::Way(WATSON) => 104.,
             _ => 76.,
@@ -265,7 +269,18 @@ fn locate(pos: [f32; 3]) -> Option<Area> {
         }
     }
     // The lot is a rotated rectangle. Its diameter is under 80 metres.
-    found.or_else(|| super::lot::on_lot(pos).then_some(lot_area(pos)))
+    found.or_else(|| super::lot::on_lot(pos).then_some(lot_area(pos))).or_else(|| island_area(pos))
+}
+
+// An owned pier adds only the walkable strip out to the pontoons.
+// Keep the normal island perimeter unchanged for every other purchase.
+fn island_area(pos: [f32; 3]) -> Option<Area> {
+    if !shopisland::listed() { return None; }
+    let at = shopisland::SITE;
+    let radius = shopisland::RADIUS;
+    let land = (pos[2] - at[2]).abs() <= 4. && (pos[0] - at[0]).hypot(pos[1] - at[1]) <= radius;
+    (land || (super::islandclear::on_dock(pos) && shopisland::has(shopisland::DOCK)))
+        .then_some(Area { site: Site::Island, at, radius, exterior: true })
 }
 
 fn lot_area(pos: [f32; 3]) -> Area {
@@ -322,6 +337,7 @@ fn grounds(area: Area, at: [f32; 3]) -> bool {
         Site::Way(_) | Site::Business(_) | Site::UnmappedPair => 4.0,
         Site::Operation(_) | Site::Airfield => a.radius,
         Site::Parking => return super::lot::on_lot(at),
+        Site::Island => return true, // locate already checked the full footprint
     };
     dist(at, a.at) <= radius
 }
@@ -660,6 +676,28 @@ mod tests {
 
     fn site(pos: [f32; 3]) -> Option<Site> {
         locate(pos).map(|a| a.site)
+    }
+
+    #[test]
+    fn island_protection_stops_at_the_deed_boundary() {
+        let landing = shopisland::SITE;
+        assert_eq!(Site::Island.owns_with(|_| unreachable!()), shopisland::listed() && shopentry::owned(shopisland::KEY));
+        if !shopisland::listed() {
+            assert_ne!(site(landing), Some(Site::Island));
+            return;
+        }
+        let [x, y, z] = landing;
+        let area = locate(landing).unwrap();
+        assert_eq!(area.site, Site::Island);
+        let inside = [x + shopisland::RADIUS * 0.9, y, z];
+        assert_eq!(on_property(Some(area), None, inside, 0), Some(shopisland::NAME));
+        assert_eq!(on_property(None, None, inside, 0), None);
+        assert_eq!(on_property(Some(area), None, inside, 0x5201), None);
+        for outside in [[x + shopisland::RADIUS + 0.5, y, z], [x, y, z + 5.], [x, y, z - 5.]] {
+            assert!(!local(area, landing, outside));
+            assert_ne!(approach_area(outside).map(|a| a.site), Some(Site::Island));
+            assert_eq!(on_property(Some(area), None, outside, 0), None);
+        }
     }
 
     #[test]

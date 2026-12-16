@@ -60,6 +60,71 @@ pub struct GamepadState {
 static READS: AtomicU64 = AtomicU64::new(0);
 static CHANGED: AtomicU64 = AtomicU64::new(0);
 
+// Installed only by the isolated test DLL. Query the current registration
+// at the last possible moment, never enqueue input in the runner's file.
+static TEST_CALL_CLOCK: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+pub fn set_test_call_clock(clock: fn() -> Option<u64>) {
+    let _ = TEST_CALL_CLOCK.set(clock);
+}
+
+// Back crouches when the incoming toast is the only phone UI.
+// Only try a brief Down (a hold can open the character selector).
+// Never synthesize a gameplay Back, Up or Accept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(u8)]
+enum Reject { Inactive, Down, Released, Ignore }
+
+fn rejection(age: Option<u64>) -> Reject {
+    match age {
+        Some(0..=165) => Reject::Down,
+        Some(166..=999) => Reject::Released,
+        Some(1000..=16_000) => Reject::Ignore,
+        _ => Reject::Inactive,
+    }
+}
+
+fn decline_call(buttons: u32, step: Reject) -> u32 {
+    let safe = buttons & !(UP | A);
+    match step {
+        Reject::Down => safe | DOWN,
+        Reject::Released | Reject::Ignore => safe,
+        Reject::Inactive => buttons,
+    }
+}
+
+fn test_call_input(buttons: u32, age: Option<u64>, stamp: u64) -> u32 {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let step = rejection(age);
+    if LAST.load(Ordering::Relaxed) != step as u8
+        && LAST.swap(step as u8, Ordering::Relaxed) != step as u8
+        && let Some(ms) = age
+    {
+        if step == Reject::Ignore {
+            tracing::warn!("test DND: still ringing after {ms} ms, suppressing answer only");
+        } else {
+            tracing::info!("test DND: pad {step:?} at {ms} ms, reading {stamp}");
+        }
+    }
+    decline_call(buttons, step)
+}
+
+#[test]
+fn test_decline_only_pulses_during_a_registered_call() {
+    let original = A | UP | LEFT | RIGHT_SHOULDER;
+    let other = LEFT | RIGHT_SHOULDER;
+    let held = |age| decline_call(original, rejection(age));
+    assert_eq!(held(None), original);
+    assert_eq!(held(Some(20)), other | DOWN);
+    assert_eq!(held(Some(225)), other);
+    assert_eq!(held(Some(550)), other);
+    assert_eq!(held(Some(1800)), other);
+    assert_eq!(held(Some(2000)), other);
+    assert_eq!(held(Some(15_400)), other);
+    assert_eq!(held(Some(16_001)), original);
+    assert_eq!(decline_call(0, rejection(None)), 0);
+}
+
 // Current, next and previous readings all share GetGamepadState. A history
 // read must not put yesterday's direction back after the player let go.
 // GameInput's clock is shared across devices, even on reconnection.
@@ -135,6 +200,11 @@ fn give(s: &mut GamepadState, stamp: u64, keys: u32) -> Share {
         s.buttons = match dir {
             menu::UP => UP, menu::DOWN => DOWN, menu::LEFT => LEFT, menu::RIGHT => RIGHT, _ => 0,
         };
+    }
+    // Apply after menu dispatch so synthesized Down cannot navigate the shop,
+    // trigger a valet action, or cancel a household interaction.
+    if let Some(clock) = TEST_CALL_CLOCK.get() {
+        s.buttons = test_call_input(s.buttons, clock(), stamp);
     }
     if share != Share::All {
         CHANGED.fetch_add(1, Ordering::Relaxed);

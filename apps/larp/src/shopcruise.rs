@@ -669,10 +669,28 @@ const DESTS: [Dest; 7] = [
     // The live marker belongs to a single command, never to the save.
     Dest { key: WAYPOINT_KEY, name: "your waypoint", route: &[] },
 ];
-/// A waypoint is reached within this distance; the ship turns at most this
-/// fast (degrees a second).
 const WAYPOINT_NEAR: f32 = 40.0;
-const TURN_RATE: f32 = 10.0;
+
+// Drive the point forward of the promenade datum, 46 m forward of the
+// surveyed hull origin. The stern sweeps out as the bow follows the arc.
+// Keep the saved berth, charts and every deck-local point in their original
+// frame. The 18 m stop circle must still contain the pivot in a tight turn.
+pub(super) const PIVOT: f32 = 12.;
+
+fn drive_point(b: [f32; 3], h: f32) -> [f32; 3] {
+    if port_copy() { deck::world(b, h, [PIVOT, 0.], b[2]) } else { b }
+}
+
+pub(super) fn deck_origin(p: [f32; 3], h: f32) -> [f32; 3] {
+    if port_copy() { deck::world(p, h, [-PIVOT, 0.], p[2]) } else { p }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HelmOrder {
+    pub aim: f32,
+    pub speed: f32,
+    pub radius: f32,
+}
 
 /// The captain: his model (the vise ped catalogue's yacht captain), his place
 /// on our deck from the plate's middle (right, forward; his height is the
@@ -791,6 +809,8 @@ struct World {
     /// until then (degrees, until).
     look_next: u64,
     detour: Option<(f32, u64)>,
+    // Last engine order and time, independent of the navigation fix.
+    throttle: Option<(f32, u64)>,
     /// Test step at:x:y: the ship put there (he is carried with her).
     put_at: Option<[f32; 2]>,
     /// Test step water: every route's legs checked for water.
@@ -848,6 +868,7 @@ static WORLD: Mutex<World> = Mutex::new(World {
     pilot: None,
     look_next: 0,
     detour: None,
+    throttle: None,
     put_at: None,
     water_check: false,
     water_map: None,
@@ -1102,7 +1123,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                         return;
                     }
                     let Some(token) = token_of(maker.native, VEHICLE_TASK) else { return };
-                    let q = place([at[0], at[1], 0.5]);
+                    let q = place(drive_point([at[0], at[1], 0.5], at[2].to_radians()));
                     let cells = [mm3(BOAT), 0, 0, 0xffff_ffff_0000_0000, q[0], q[1], f(at[2].to_radians()), 0x1_0100, 0, 1, 0xbf80_0000_0000_0000, 0, 0, u64::from(token)];
                     let mut holder = [0u64; 4];
                     let task = with_program(image, maker.native, || {
@@ -1179,6 +1200,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         }
         let b = unplace(&call(image + GET_COORDS, &[boat[0], boat[1], 1]));
         let h = f32::from_bits(call(image + GET_HEADING, &[boat[0], boat[1]])[0] as u32);
+        let b = deck_origin(b, h);
         let aboard = matches!(w.mode, Mode::Deck | Mode::Helm);
         if let Some(l) = w.levels.as_mut() {
             l.heading = h;
@@ -1483,6 +1505,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                         call(image + super::stretch::ATTACH_CAM, &[camera, plate[0], plate[1], eye[0], eye[1], 1]);
                         call(image + super::stretch::POINT_CAM_AT_ENTITY, &[camera, plate[0], plate[1], aim[0], aim[1], 1]);
                     }
+                    super::stretch::rig_wheel(boat, cruise_speed, now);
                     w.mode = Mode::Helm;
                     w.helm_since = now;
                     w.notice = Some(("Press Y to stop and go back on deck.".to_owned(), now + 7000));
@@ -1490,14 +1513,11 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 }
             }
             Mode::Helm => {
-                // A ship's pace: its forward speed set back to the top speed
-                // whenever it is above it (the max-speed calls did not hold the
-                // boat: 678, 27.2 m/s; play launch 8, 28.0 m/s).
-                let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
-                if speed > cruise_speed {
-                    call(image + FORWARD_SPEED, &[boat[0], boat[1], f(cruise_speed), 0]);
-                }
+                // The frame controller preserves the sign of travel when
+                // limiting speed, including when backing away from a berth.
+                super::stretch::rig_wheel(boat, cruise_speed, now);
                 if now >= w.helm_log {
+                    let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
                     w.helm_log = now + 5000;
                     tracing::info!("cruise: at the helm, speed {speed:.1} m/s");
                 }
@@ -1798,6 +1818,48 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
     }
 }
 
+// A wide turn is only appropriate where the surveyed chart allows it.
+// Trace the arc in short chords. Live soundings still take precedence.
+pub(super) fn turn_radius(pivot: [f32; 3], h: f32, error: f32, distance: f32) -> f32 {
+    // Inside the final approach, keep the swept radius (including the
+    // offset from the pivot) inside the distance to the mark.
+    let mut radius = (0.60 * distance).min(200.);
+    let sweep = error.clamp(-std::f32::consts::PI, std::f32::consts::PI);
+    while radius > 36. {
+        let mut last = [pivot[0], pivot[1]];
+        let r = radius.copysign(sweep);
+        let clear = (1..=18).all(|i| {
+            let a = h + sweep * (i as f32 / 18.);
+            let next = [pivot[0] + r * (a.cos() - h.cos()), pivot[1] + r * (a.sin() - h.sin())];
+            let ok = searoute::straight(last, next);
+            last = next;
+            ok
+        });
+        if clear { break; }
+        radius *= 0.7;
+    }
+    radius
+}
+
+pub(super) fn turn_speed(cruise: f32, distance: f32, error: f32, radius: f32, custom: bool) -> f32 {
+    // Make headway in a bend. Only use the old close-quarters speed
+    // limit for short or constrained marker approaches.
+    let pace = if custom && radius <= 36. {
+        waypoint_speed(cruise, distance, error)
+    } else if custom {
+        cruise.min((distance * 0.06).max(1.))
+    } else { cruise };
+    let bend = (radius * 0.0375).max(0.86).min(pace);
+    let t = ((0.52 - error.abs()) / 0.40).clamp(0., 1.);
+    bend + (pace - bend) * t * t * (3. - 2. * t)
+}
+
+pub(super) fn throttle(previous: Option<(f32, u64)>, target: f32, now: u64) -> f32 {
+    let (old, at) = previous.unwrap_or((0., now.saturating_sub(50)));
+    let dt = now.saturating_sub(at).min(250) as f32 * 0.001;
+    old + (target - old).clamp(-1.5 * dt, 0.8 * dt)
+}
+
 fn waypoint_speed(cruise: f32, distance: f32, turn: f32) -> f32 {
     let limit = if turn.abs() > 0.35 { 1.4 } else { cruise };
     cruise.min(limit).min((distance * 0.06).max(1.))
@@ -1831,7 +1893,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         let jump = |to: [f32; 2], heading: f32, w: &World| {
             let p = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
             let on = w.mode == Mode::Deck && flat(p, deck::passenger(w, b, h)) < 40.0;
-            let q = place([to[0], to[1], 0.5]);
+            let q = place(drive_point([to[0], to[1], 0.5], heading));
             call(image + REQUEST_COLLISION, &[q[0], q[1]]);
             call(image + SET_COORDS, &[boat[0], boat[1], q[0], q[1], 0, 0, 0, 0, 0]);
             super::stretch::rig_jumped(image, boat, to, heading);
@@ -1904,6 +1966,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
                 call(image + FREEZE, &[boat[0], boat[1], 0]);
                 call(image + SET_BOAT_ANCHOR, &[boat[0], boat[1], 0]);
                 call(image + ENGINE_ON, &[boat[0], boat[1], 1, 1, 0]);
+                if w.voyage.is_none() { w.throttle = None; }
                 w.plan = course;
                 w.look_next = now;
                 w.progress = Some(([b[0], b[1]], now));
@@ -1929,6 +1992,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             let inward = target == PILOT_BASIN;
             call(image + FORWARD_SPEED, &[boat[0], boat[1], f(0.0), 0]);
             call(image + FADE_OUT, &[u64::from(joaat(PILOT_FADE)), 600, 0, 0, 0, 0, 0, 0]);
+            w.throttle = None;
             w.pilot = Some((0, now, target, inward));
             w.notice = Some((if inward { "A harbour pilot takes her in." } else { "A harbour pilot takes her out." }.to_owned(), now + 4000));
             tracing::info!("cruise: the harbour pilot takes her {} (fade out asked)", if inward { "in" } else { "out" });
@@ -1971,6 +2035,8 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         let near = if custom { 18.0 } else { WAYPOINT_NEAR };
         if d < near {
             if k + 1 < w.plan.len() {
+                w.look_next = now;
+                w.detour = None;
                 w.voyage = Some((i, k + 1, since, now));
                 return;
             }
@@ -1993,28 +2059,33 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         // ahead: runs 753 held her fast in a cove and on a bank that the
         // water map counts as sea).
         let to_target = (-(target[0] - b[0])).atan2(target[1] - b[1]);
+        let pivot = drive_point(b, h);
         if now >= w.look_next {
             w.look_next = now + 500;
-            let mut pick = None;
-            for off in [0.0f32, 20.0, -20.0, 40.0, -40.0, 60.0, -60.0, 90.0, -90.0] {
-                let a = to_target + off.to_radians();
-                if clear_ahead(image, b, a) {
-                    pick = Some(off);
-                    break;
-                }
-            }
+            // Hold the chosen side only while it is clear. Require a
+            // continuous clear interval before returning to the direct
+            // track. A flickering depth sample must not alternate locks.
+            let side = w.detour.map_or(1., |(off, _)| off.signum());
+            let direct = clear_ahead(image, pivot, to_target);
+            let held = w.detour.filter(|&(_, until)| !direct || now < until);
+            let pick = if let Some((off, _)) = held.filter(|&(off, _)|
+                clear_ahead(image, pivot, to_target + off.to_radians())) {
+                Some(off)
+            } else if direct {
+                Some(0.)
+            } else {
+                [20.0f32, -20., 40., -40., 60., -60., 90., -90.].into_iter()
+                    .map(|off| off * side)
+                    .find(|off| clear_ahead(image, pivot, to_target + off.to_radians()))
+            };
             match pick {
                 Some(off) if off != 0.0 => {
                     if w.detour.is_none_or(|d| d.0 != off) {
                         tracing::info!("cruise: shallow water ahead at ({:.0} {:.0}): the captain steers {off:.0} degrees off the course", b[0], b[1]);
                     }
-                    w.detour = Some((off, now + 3000));
+                    if !direct { w.detour = Some((off, now + 5000)); }
                 }
-                Some(_) => {
-                    if w.detour.is_some_and(|d| now >= d.1) {
-                        w.detour = None;
-                    }
-                }
+                Some(_) => w.detour = None,
                 None if custom => {
                     hold(image, boat);
                     remember(b, h);
@@ -2042,24 +2113,17 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         }
         // (LARP_CRUISE_SURVEY_SPEED=<m/s>: a faster run along new routes, tests.)
         let pace = super::switch("LARP_CRUISE_SURVEY_SPEED").and_then(|v| v.parse::<f32>().ok()).unwrap_or(cruise_speed);
-        // Slow while she turns hard (run 692: a 176-degree turn at full speed
-        // carried her 280 m the wrong way first).
-        // A marker can be very close and directly astern. Limit the
-        // turning radius so the ship can finish a short leg without
-        // circling the destination or drifting far off the charted line.
-        let pace = if custom {
-            waypoint_speed(pace, d, diff)
-        } else {
-            // Ease from turning speed over the last part of the turn.
-            // Stay at the old low limit for sharp changes of course.
-            let t = ((0.8 - diff.abs()) / 0.32).clamp(0., 1.);
-            let slow = pace.min(3.);
-            slow + (pace - slow) * t * t * (3. - 2. * t)
-        };
-        if !walkway::enabled() || !super::stretch::rig_steer(boat, Some((want, pace)), now) {
-            let step = (TURN_RATE.to_radians() * 0.05).min(diff.abs()) * diff.signum();
-            let rot = place([0.0, 0.0, h + step]);
-            call(image + SET_ROTATION, &[boat[0], boat[1], rot[0], rot[1], 2, 1]);
+        let radius = turn_radius(pivot, h, diff, d);
+        let target_speed = turn_speed(pace, d, diff, radius, custom);
+        let pace = throttle(w.throttle, target_speed, now).min(pace);
+        w.throttle = Some((pace, now));
+        // One steering controller for all decks, including when the
+        // player is below. Never fall back to a rotation per maker tick.
+        if !super::stretch::rig_steer(boat, Some(HelmOrder { aim: want, speed: pace, radius }), now) {
+            hold(image, boat);
+            w.voyage = None;
+            w.notice = Some(("The captain has stopped. The helm is unavailable.".into(), now + 6000));
+            return;
         }
         call(image + FORWARD_SPEED, &[boat[0], boat[1], f(pace), 0]);
         let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
@@ -2089,7 +2153,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         }
         if now >= w.helm_log {
             w.helm_log = now + 5000;
-            tracing::info!("cruise: under way to {} (waypoint {k}), {d:.0} m to go, at ({:.0} {:.0} {:.1}), in water {wet}, speed {speed:.1} m/s, heading {:.0}", DESTS[i].name, b[0], b[1], b[2], h.to_degrees());
+            tracing::info!("cruise: under way to {} (waypoint {k}), {d:.0} m to go, at ({:.0} {:.0} {:.1}), in water {wet}, speed {speed:.1} m/s, heading {:.0}, turning radius {radius:.0} m", DESTS[i].name, b[0], b[1], b[2], h.to_degrees());
         }
     }
 }
@@ -2395,6 +2459,23 @@ pub(super) unsafe fn tests(world: u64) {
 #[cfg(test)]
 mod voyage_tests {
     use super::{plan, waypoint_course, waypoint_speed, WAYPOINT_KEY, DESTS};
+
+    #[test]
+    fn a_forward_pivot_keeps_berths_fixed_and_swings_the_stern_outward() {
+        use super::{deck, PIVOT};
+        let center = [1487.9, -2318.2, 0.5];
+        for a in [0_f32, 1.25, 3.75, 6.27] {
+            let p = deck::world(center, a, [PIVOT, 0.], center[2]);
+            let b = deck::world(p, a, [-PIVOT, 0.], p[2]);
+            assert!(super::flat(center, b) < 0.001);
+            let turned = deck::world(p, a + 0.05, [-PIVOT, 0.], p[2]);
+            let lateral = |f| deck::local(deck::world(turned, a + 0.05, [f, 0.], 0.), b, a)[1];
+            assert!(lateral(0.) > 0.5 && lateral(-145.) > 7. && lateral(113.) < -5.);
+            assert!(lateral(PIVOT).abs() < 0.001);
+        }
+        assert_eq!(super::turn_radius([1500., -3200., 0.], 0., 1., 600.), 200.);
+        assert!(super::turn_radius([0., 0., 0.], 0., 1., 600.) <= 36.);
+    }
 
     #[test]
     fn only_party_boats_use_a_lower_speed_for_moving_routines() {

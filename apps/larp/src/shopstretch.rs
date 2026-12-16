@@ -138,7 +138,7 @@ struct Rig {
     rooms: Vec<RoomMount>,
     details: Vec<RoomMount>,
     captain: Option<RoomMount>,
-    crew: Vec<RoomMount>,
+    crew: Vec<(RoomMount, PostWatch)>,
     cash: Vec<RoomMount>,
     // Last pose actually written to frozen room pieces. Bobbing of
     // the helm does not affect their absolute deck heights.
@@ -188,7 +188,7 @@ pub(super) fn rig_crew(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) else { return false };
     r.fixed_pose = None;
-    r.crew = parts;
+    r.crew = parts.into_iter().map(|m| (m, PostWatch::default())).collect();
     true
 }
 
@@ -239,6 +239,7 @@ pub(super) fn rig_walk(boat: [u64; 2], position: Option<Walk>, now: u64) -> bool
     if r.walk.is_some() != position.is_some() {
         r.last = None;
     }
+    if position.is_none() { super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed); }
     r.motion.publish(&mut r.walk, position, now);
     true
 }
@@ -251,10 +252,22 @@ pub(super) fn displayed(boat: [u64; 2]) -> Option<([f32; 3], f32)> {
     r.fixed_pose.map(|[x,y,h]| ([x,y,0.], h))
 }
 
-pub(super) fn rig_steer(boat: [u64; 2], order: Option<(f32, f32)>, now: u64) -> bool {
+pub(super) fn rig_wheel(boat: [u64; 2], speed_limit: f32, now: u64) {
+    let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) {
+        r.motion.at_wheel(speed_limit, now);
+    }
+}
+
+pub(super) fn rig_steer(boat: [u64; 2], order: Option<super::cruise::HelmOrder>, now: u64) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat) else { return false };
     r.motion.steer(order, now);
+    // Only the captain's live helm order can request extra script
+    // updates. Keep boarding, anchored walks and arrival on the normal
+    // shop clock. Never continue after the helm order itself expires.
+    let until = if r.walk.is_some() { r.motion.steering_until() } else { 0 };
+    super::SHIP_UNTIL.store(until, std::sync::atomic::Ordering::Relaxed);
     true
 }
 
@@ -262,6 +275,7 @@ pub(super) fn rig_steer(boat: [u64; 2], order: Option<(f32, f32)>, now: u64) -> 
 // stair run (R 1.125). Its side rails were crossing the hall at R 5.2.
 // Interior meshes retain their independent surveyed room coordinates.
 pub(super) const STAIR_LANDING: [f32; 2] = [8.6, 12.];
+pub(super) const AFT_TERRACE: [f32; 2] = [-113.4, 10.4];
 pub(super) const AFT_LOBBY: [f32; 2] = [-119., 7.0625];
 pub(super) const AFT_PASSAGE: [f32; 2] = [-100.5, -0.5];
 pub(super) const FORE_SHAFT: u64 = 0xa883_f8f9_2cd3_7a11;
@@ -279,6 +293,7 @@ pub(super) fn rig_floor(boat: [u64; 2]) -> Option<f32> {
 }
 
 pub(super) fn rig_clear() {
+    super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
     *RIG.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -298,11 +313,24 @@ fn contact_point(w: Walk, entity: [u64; 2], [fw, rt, _]: [f32; 3]) -> Option<[f3
         // At R 5.5 both landing edges met in the hallway. Keep the
         // inactive passage's flat centre under that crossing. Its
         // surveyed position is restored well before the stairs.
+        let y = w.offset[1] + w.step[1];
         let r = if w.enclosed && !w.riding && w.offset == AFT_LOBBY && [fw, rt] == AFT_PASSAGE {
-            let y = w.offset[1] + w.step[1];
             rt.clamp(y - 4., y + 4.)
+        } else if w.enclosed && !w.riding && [fw, rt] == AFT_LOBBY
+            && [AFT_LOBBY, AFT_PASSAGE].contains(&w.offset) {
+            // The lobby rim at R=1.145 pushes the passenger sideways
+            // along the stairs. Slide only this invisible follower, on
+            // both sides of the handoff, and restore it before the lift.
+            (y + 5.5).clamp(rt - 0.75, rt)
         } else { rt };
-        Some([f, r, z])
+        // On the promenade the inactive terrace plate has to clear
+        // the overhead space. Its 1.37 m rim also spans R 3.63..4.48
+        // across the lift approach. Keep the whole rim under the
+        // travelling floor. Restore normal contact for the lift ride
+        // and when the passenger uses the terrace or pool stairs.
+        let under_terrace = [fw, rt] == AFT_TERRACE && w.offset == [0.; 2]
+            && !w.riding && !w.enclosed && w.support.is_some();
+        Some([f, r, if under_terrace { z - 1.65 } else { z }])
     } else {
         None
     }
@@ -330,7 +358,7 @@ fn both_lower_landing_ends_stay_out_of_the_staircase() {
 }
 
 #[test]
-fn lower_corridor_keeps_the_passage_side_clear_without_moving_the_lobby() {
+fn lower_corridor_keeps_both_rims_clear_and_the_lift_stationary() {
     for y in [13., 9., 7.5, 6., 5.18, 4., 2., 1.125] {
         assert!((y - AFT_LOBBY[1]).abs() < 6.);
         let w = Walk {
@@ -340,13 +368,56 @@ fn lower_corridor_keeps_the_passage_side_clear_without_moving_the_lobby() {
         };
         let lobby = [AFT_LOBBY[0], AFT_LOBBY[1], w.z];
         let passage = [AFT_PASSAGE[0], AFT_PASSAGE[1], w.z];
-        assert_eq!(contact_point(w, [1, 1], lobby), Some(lobby));
+        let [x, side, height] = contact_point(w, [1, 1], lobby).unwrap();
+        assert_eq!((x, height), (lobby[0], w.z));
+        if y >= 2. { assert_eq!(side, lobby[1]); }
+        else { assert!(side - y <= 5.501); }
+        assert_eq!(contact_point(Walk { riding: true, ..w }, [1, 1], lobby).unwrap()[1], lobby[1]);
         let [f, r, z] = contact_point(w, [2, 2], passage).unwrap();
         assert!((f + 117.5).abs() <= 10.801 && (r - y).abs() <= 4.001);
         assert_eq!(z, w.z);
         if y <= 3.5 { assert_eq!(r, AFT_PASSAGE[1]); }
         let ride = Walk { riding: true, ..w };
         assert_eq!(contact_point(ride, [2, 2], passage).unwrap()[1], AFT_PASSAGE[1]);
+    }
+}
+
+#[test]
+fn terrace_rim_clears_the_promenade_but_supports_the_upper_walk() {
+    let loc = [AFT_TERRACE[0], AFT_TERRACE[1], 37.78];
+    for y in [3.627, 4.05, 4.477, 13.] {
+        let w = Walk {
+            offset: [0.; 2], step: [-117.5, y], z: 34.78, enclosed: false,
+            support: Some([3, 3]), followers: [[1, 1], [2, 2], [0, 0], [0, 0]],
+            rise: 0., car: None, riding: false,
+        };
+        let z = |walk| contact_point(walk, [1, 1], loc).unwrap()[2];
+        assert!(z(w) + 1.37 < w.z);
+        assert_eq!(contact_point(w, [3, 3], loc).unwrap()[2], w.z);
+        assert_eq!(z(Walk { offset: AFT_TERRACE, z: loc[2], ..w }), loc[2]);
+        assert_eq!(z(Walk { riding: true, ..w }), w.z - LIFT_GAP);
+    }
+}
+
+#[test]
+fn lower_stair_rim_follows_continuously_across_both_walking_origins() {
+    let lobby = [AFT_LOBBY[0], AFT_LOBBY[1], 7.55];
+    for f in [-117.49, -114., -110.75, -110., -107.125] {
+        for y in [0.83, 0.949, 1.10, 1.125, 1.24, 1.42] {
+            let position = |offset: [f32; 2]| {
+                let w = Walk {
+                    offset, step: [f - offset[0], y - offset[1]], z: 4.55, enclosed: true,
+                    support: Some([3, 3]), followers: [[1, 1], [2, 2], [0, 0], [0, 0]],
+                    rise: 0., car: None, riding: false,
+                };
+                let [_, side, height] = contact_point(w, [1, 1], lobby).unwrap();
+                assert!((side - y) <= 5.501 && (AFT_LOBBY[1] - side).abs() <= 0.75);
+                assert_eq!(height, w.z);
+                assert_eq!(contact_point(w, [3, 3], lobby), Some([f, w.offset[1] + w.step[1], w.z]));
+                side
+            };
+            assert!((position(AFT_LOBBY) - position(AFT_PASSAGE)).abs() < 0.00001);
+        }
     }
 }
 
@@ -524,6 +595,7 @@ pub(super) unsafe fn rig_jumped(image: usize, boat: [u64; 2], to: [f32; 2], h: f
     r.last = None;
     r.fixed_pose = None;
     r.motion = motion::Motion::default();
+    super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
     let Some((plate, pz, _)) = r.plate else { return };
     let origin = [to[0], to[1], pz];
     let put_floor = |e: [u64; 2], at: [f32; 3], yaw: f32| {
@@ -595,7 +667,7 @@ impl Rig {
         let Some([x,y,h]) = self.fixed_pose else { return result };
         let actual = |[a,b]: [u64; 2]| unsafe { unplace(&call(image + GET_COORDS, &[a,b,1])) };
         let goal = |[f,r,z]: [f32; 3]| super::cruise::deck::world([x,y,0.], h, [f,r], z);
-        for (slot, mount) in self.captain.iter().chain(&self.crew).enumerate() {
+        for (slot, mount) in self.captain.iter().chain(self.crew.iter().map(|(m, _)| m)).enumerate() {
             let e = mount.entity;
             if unsafe { call(image + DOES_EXIST, &e)[0] } & 255 == 0
                 || unsafe { call(image + super::GET_ENTITY_MODEL, &e)[0] } != mount.model { continue; }
@@ -619,8 +691,12 @@ impl Rig {
         }
         if let (Some(w), Some((_,_,ped))) = (self.fixed_walk, self.plate) {
             let p = goal([w.offset[0]+w.step[0], w.offset[1]+w.step[1], w.z]);
-            let [f,r,_] = actual(ped);
+            let [f,r,z] = actual(ped);
             result.player = (p[0]-f).hypot(p[1]-r);
+            if result.player > 0.08 {
+                tracing::info!("cruise displacement: {} planted {} dx {:.3} dy {:.3} feet {:.3}",
+                    self.moves, self.motion.planted(), f-p[0], r-p[1], z-w.z);
+            }
         }
         result
     }
@@ -628,6 +704,7 @@ impl Rig {
 /// The follow camera: vehicle, metres behind, up, the point looked at
 /// (ahead, up).
 static FOLLOW: Mutex<Option<([u64; 2], f32, f32, f32, f32)>> = Mutex::new(None);
+const GET_ROTATION: Addr = Addr(0x3c0_a7b0);
 const SET_ROTATION: Addr = Addr(0x3c1_4d00);
 /// SET_VEHICLE_FORWARD_SPEED (vehicle 2, m/s, bool).
 const FORWARD_SPEED: Addr = Addr(0x4a9_33c0);
@@ -648,39 +725,93 @@ pub(super) const POINT_CAM_AT_ENTITY: Addr = Addr(0x3cd_5560);
 // Compare the actor to the last displayed deck, before moving either one
 // again. This excludes motion caused by the ship itself, including turns.
 const POST_HEIGHT_TOLERANCE: f32 = 0.38;
-fn crew_left_post([x, y, h]: [f32; 3], [fw, rt, z]: [f32; 3], actual: [f32; 3], moving: bool) -> bool {
-    // Stair supports change height even while the ship is anchored.
-    // Allow normal lateral steps of an animation at a stationary point.
-    if (actual[2] - z).abs() > POST_HEIGHT_TOLERANCE { return true; }
-    if !moving { return false; }
-    let p = super::cruise::deck::world([x, y, 0.], h, [fw, rt], z);
-    (actual[0] - p[0]).hypot(actual[1] - p[1]) > 0.20
+// Keep this state with its mount. Replacing a page of crew, or losing
+// a frame of valid readback, must not count as a second bad sample.
+#[derive(Default)]
+struct PostWatch {
+    last: Option<(u64, f32)>,
 }
 
-/// On every call of the shop's hook (any script thread, inside a native
-/// call): the rig's ship put where the boat is.
+impl PostWatch {
+    fn interrupt(&mut self, tick: u64, [x, y, h]: [f32; 3], [fw, rt, z]: [f32; 3],
+                 actual: [f32; 3], next: [f32; 3]) -> bool {
+        let previous = self.last.take().filter(|(n, _)| n.wrapping_add(1) == tick);
+        // A moving stair support can pull a performer through the deck.
+        if (actual[2] - z).abs() > POST_HEIGHT_TOLERANCE { return true; }
+        let p = super::cruise::deck::world([x, y, 0.], h, [fw, rt], z);
+        // Use this post's actual movement, including the swing of the
+        // deck around the helm. A world-fixed approach trails that vector.
+        let (dx, dy) = (next[0] - p[0], next[1] - p[1]);
+        let travel = dx.hypot(dy);
+        if travel < 0.0001 { return false; }
+        let (ex, ey) = (p[0] - actual[0], p[1] - actual[1]);
+        let error = ex.hypot(ey);
+        if error > 0.16 && travel >= 0.015 && ex * dx + ey * dy > 0.96 * error * travel {
+            return true;
+        }
+        // A single animation step can travel 23 cm. Carriage corrects it
+        // without restarting the task. A return to a stale world point
+        // instead gains about 12 cm each update. Catch that on approach.
+        if error >= 0.245 || previous.is_some_and(|(_, last)|
+            (last > 0.20 && error > 0.20) || (error > 0.16 && error - last > 0.045)) {
+            return true;
+        }
+        // Do not seed an approach from a crouch or lean.
+        if error > 0.20 || (error > 0.07 && (actual[2] - z).abs() < 0.12) {
+            self.last = Some((tick, error));
+        }
+        false
+    }
+}
+
+pub(super) const GET_FRAME_COUNT: Addr = Addr(0x3e8_5700);
+
+// Passive clock and movement queries available even when the title
+// skips its usual player queries during a stop. No new hooks.
+pub(super) fn stop_reads(image: usize) -> [usize; 7] {
+    [
+        Addr(0x3e8_5810), // GET_GAME_TIMER
+        Addr(0x3c0_9e60), // GET_ENTITY_FORWARD_VECTOR
+        GET_ROTATION,
+        Addr(0x4bd_1280), // IS_PED_ON_FOOT
+        Addr(0x4bf_5e90), // IS_PED_IN_ANY_VEHICLE
+        Addr(0x3cd_1fc0), // GET_GAMEPLAY_CAM_ROT
+        super::GET_INTERIOR_FROM_ENTITY,
+    ].map(|read| image + read)
+}
+
+pub(super) fn movement_reads(image: usize) -> [usize; 8] {
+    [image + GET_COORDS, image + DOES_EXIST, image + GET_HEADING, image + super::GET_ENTITY_MODEL,
+     image + SPEED, image + GET_FRAME_COUNT, image + IN_WATER, image + super::GET_ENTITY_HEALTH]
+}
+
+/// On a script update: the rig's ship put where the boat is.
 ///
 /// # Safety
 /// As `call`.
-pub(super) unsafe fn rig_frame(image: usize, now: u64) {
+pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
     let Ok(mut guard) = RIG.try_lock() else {
         if trace_motion() { BUSY_RIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
         return;
     };
     let Some(r) = guard.as_mut() else { return };
+    if poll && (r.plate.is_none() || r.walk.is_none()) { return; }
     let mut frame = None;
     if r.plate.is_some() {
-        const GET_FRAME_COUNT: Addr = Addr(0x3e8_5700);
         let counter = image + GET_FRAME_COUNT;
         let id = (counter != 0).then(|| unsafe { call(counter, &[])[0] as u32 });
+        if poll && id.is_none() { return; }
+        if poll && now > r.motion.steering_until() { return; }
         frame = id;
         let missed = r.motion.missed();
         if !r.motion.begin_frame(id, now) {
+            if poll { return; }
             // The owning camera thread may have arrived after the first
             // caller placed the ship. It can only read the applied pose.
             if let Some(walk) = r.walk { unsafe { super::cruise::film::frame(image, walk, now) }; }
             return;
         }
+        if poll && trace_motion() { tracing::info!("cruise poll: {id:?}"); }
         if let Some(walk) = r.walk && missed != r.motion.missed() && walk.enclosed && walk.support.is_some()
             && (walk.offset[0] + walk.step[0] + 112.).abs() < 7.
             && super::switch("LARP_CRUISE_WALK").as_deref() == Some("1") {
@@ -698,6 +829,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
     unsafe {
         if call(image + DOES_EXIST, &[r.boat[0], r.boat[1]])[0] & 0xff == 0 || call(image + DOES_EXIST, &[r.ship[0], r.ship[1]])[0] & 0xff == 0 {
             tracing::warn!("stretch rig: the boat or the ship is gone; rig off");
+            super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
             *guard = None;
             return;
         }
@@ -706,7 +838,14 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
         if !h.is_finite() || !b.iter().all(|v| v.is_finite()) {
             return;
         }
-        if let Some((next, speed)) = r.motion.turn(h, now) {
+        let raw = larp_hle::settings::shop::walk_stick();
+        let steering = if let Some(wheel) = r.motion.wheel(now) {
+            let speed = f32::from_bits(call(image + SPEED, &r.boat)[0] as u32);
+            wheel.step(b, h, raw[0], speed, now)
+        } else {
+            r.motion.turn(b, h, now)
+        };
+        if let Some((next, speed)) = steering {
             let rotation = place([0., 0., next]);
             call(image + SET_ROTATION, &[r.boat[0], r.boat[1], rotation[0], rotation[1], 2, 1]);
             // SET_ROTATION clears the helm boat's velocity. As in the
@@ -715,7 +854,9 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
             call(image + FORWARD_SPEED, &[r.boat[0], r.boat[1], f(speed), 0]);
             h = next;
         }
-        let raw = larp_hle::settings::shop::walk_stick();
+        // Convert the forward drive point once, after steering. Camera,
+        // deck meshes, collisions and everyone aboard share the same pose.
+        let b = if r.plate.is_some() { super::cruise::deck_origin(b, h) } else { b };
         let stick = r.motion.walk_input(raw, now, r.walk.is_some_and(|w| !w.riding));
         // Keep steering and telemetry on the real helm. Apply one shared
         // pose to the visible hull, contact plates, rooms and passenger.
@@ -735,6 +876,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
         } else {
             r.motion.sample(&mut r.walk, now);
         }
+        let check_contact = trace.as_ref().is_some_and(|(measured, _, _)| measured.player > 0.08);
         if let Some((measured, real, yaw)) = trace {
             let busy = BUSY_RIG.swap(0, std::sync::atomic::Ordering::Relaxed);
             let id = frame.unwrap_or(0);
@@ -805,20 +947,22 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
                 rim_contact(image, r.walk, &r.rooms, *stairs, STAIR_LANDING, cleared);
             }
             if update_all || !r.crew.is_empty() {
-                for &RoomMount { entity, model, loc: [fw, rt, z], turn } in r.captain.iter().chain(&r.crew) {
-                    if call(image + DOES_EXIST, &entity)[0] & 255 == 0
+                let captain = r.captain.iter().map(|m| (m, None));
+                let crew = r.crew.iter_mut().map(|(m, watch)| (&*m, Some(watch)));
+                for (&RoomMount { entity, model, loc: [fw, rt, z], turn }, watch) in captain.chain(crew) {
+                    if entity == me || call(image + DOES_EXIST, &entity)[0] & 255 == 0
                         || call(image + super::GET_ENTITY_MODEL, &entity)[0] != model { continue; }
-                    // An ending scenario can start walking back to the spot
-                    // where the animation began. Stop that task before it
-                    // overwrites the next frame's carriage. The maker will
-                    // resume the performance at the moving point.
-                    if let Some(old) = r.fixed_pose {
-                        if entity != me && r.captain.as_ref().is_none_or(|c| c.entity != entity)
-                            && crew_left_post(old, [fw, rt, z], unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1])), old != pose_key) {
+                    let next = super::cruise::deck::world(b, h, [fw, rt], z);
+                    if let (Some(old), Some(watch)) = (r.fixed_pose, watch) {
+                        let actual = unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1]));
+                        if watch.interrupt(r.moves, old, [fw, rt, z], actual, next) {
+                            if trace_motion() {
+                                tracing::info!("cruise interruption: {} {} post {:.2?} from {actual:.3?}", r.moves, entity[1], [fw, rt, z]);
+                            }
                             call(image + CLEAR_NOW, &[entity[0], entity[1], 0, 0]);
                         }
                     }
-                    let q = place(super::cruise::deck::world(b, h, [fw, rt], z));
+                    let q = place(next);
                     call(image + SET_COORDS_NO_OFFSET, &[entity[0], entity[1], q[0], q[1], 1, 1, 1, 0]);
                     call(image + super::SET_ENTITY_HEADING, &[entity[0], entity[1], f(h + turn.to_radians())]);
                 }
@@ -828,7 +972,11 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
             let pz = r.walk.map_or(pz, |walk| walk.z);
             let center = r.walk.map_or(b, |walk| super::cruise::deck::world(b, h, walk.offset, pz));
             let p = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
-            let near = r.walk.filter(|w| w.support.is_some()).map_or(center, |w| super::cruise::deck::world(center, h, w.step, pz));
+            // Match the same single projection used for the deck mounts
+            // and readback, avoiding a second rounding in map space.
+            let contact = r.walk.map_or(center, |w| super::cruise::deck::world(b, h,
+                [w.offset[0] + w.step[0], w.offset[1] + w.step[1]], pz));
+            let near = if r.walk.is_some_and(|w| w.support.is_some()) { contact } else { center };
             let on = ((p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2)).sqrt() < 30.0 && (p[2] - pz).abs() < 6.0;
             // (Only while the boat moves: at rest he walks the deck, which a
             // place set on every put would stop: run 669.)
@@ -843,12 +991,28 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
                 if let Some(step) = &mut r.walk { step.rise = 0.; }
                 let grounded = on && (p[2] - (pz + 2.98)).abs() < 0.15;
                 let turn = r.motion.deck_turn(walk, h, now, grounded, stick);
+                super::STOP_READS_UNTIL.store(r.motion.stop_reads_until(), std::sync::atomic::Ordering::Relaxed);
                 if on && p[2] > pz + 1.8 && h.is_finite() {
                     let rise = if (p[2] - (pz - walk.rise + 2.98)).abs() < 0.4 { walk.rise } else { 0. };
-                    let target = super::cruise::deck::world(center, h, walk.step, p[2] + rise);
+                    let target = [contact[0], contact[1], p[2] + rise];
                     if rise != 0. || (target[0]-p[0]).hypot(target[1]-p[1]) > 0.001 {
                         let t = place(target);
-                        call(image + SET_COORDS_NO_OFFSET, &[me[0], me[1], t[0], t[1], 1, 1, 0, 0]);
+                        // Match fixed crew carriage only at rest. Keep
+                        // native walking, jumping and lift motion intact.
+                        let planted = u64::from(r.motion.planted());
+                        call(image + SET_COORDS_NO_OFFSET, &[me[0], me[1], t[0], t[1], 1, 1, planted, 0]);
+                        // A slow stop can pull the passenger back to a world-space
+                        // foot target if physics runs without a script update.
+                        // Reapply the current orientation to reset residual motion
+                        // without freezing or requesting a new turn. Read degrees,
+                        // write radians, matching the native rotation order.
+                        if r.motion.settling(now) && image + GET_ROTATION != 0 && image + SET_ROTATION != 0 {
+                            let rot = unplace(&call(image + GET_ROTATION, &[me[0], me[1], 2]));
+                            if rot.iter().all(|v| v.is_finite()) {
+                                let [xy, z] = place(rot.map(f32::to_radians));
+                                call(image + SET_ROTATION, &[me[0], me[1], xy, z, 2, 1]);
+                            }
+                        }
                         r.carried += 1;
                     }
                     if let Some(delta) = turn {
@@ -863,6 +1027,17 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64) {
                             call(image + super::SET_ENTITY_HEADING, &args);
                             call(image + super::SET_PED_DESIRED_HEADING, &args);
                         }
+                    }
+                    // Opt-in readback distinguishes a rejected placement
+                    // from physics between two accepted frame samples.
+                    if check_contact && let Some(support) = walk.support
+                        && call(image + DOES_EXIST, &support)[0] & 255 != 0 {
+                        let xy = |[a,b]: [u64; 2]| unplace(&call(image + GET_COORDS, &[a,b,1]));
+                        let actor = xy(me);
+                        let plate = xy(support);
+                        let err = |a: [f32; 3], b: [f32; 3]| (a[0]-b[0]).hypot(a[1]-b[1]);
+                        tracing::info!("cruise placement: {} player {:.5} support {:.5} separation {:.5}",
+                            frame.unwrap_or(0), err(actor, contact), err(plate, contact), err(actor, plate));
                     }
                 }
             } else if let (true, true, Some(l)) = (on, moved, r.last) {
@@ -1150,6 +1325,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                             let home = unplace(&call(image + GET_COORDS, &[boat[0], boat[1], 1]));
                             let h = f32::from_bits(call(image + GET_HEADING, &boat)[0] as u32);
                             if !h.is_finite() || !home.iter().all(|v| v.is_finite()) { continue; }
+                            let home = super::cruise::deck_origin(home, h);
                             let project = |[x, y, z]: [f32; 3]| super::cruise::deck::world(home, h, [x, y], z);
                             (eye, aim) = (project(eye), project(aim));
                             tracing::info!("stretch: deck camera at {home:.3?}, heading {:.3}, eye {eye:.3?}, aim {aim:.3?}", h.to_degrees());
@@ -1297,6 +1473,16 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                 }
                 // Every pool entity within r m of the player, as
                 // LARP_ROOMS_NEAR logs them (label w<world s>; nearnames.py).
+                ["islandpad"] => {
+                    let [x, y, _] = super::islandclear::PAD;
+                    let hits: Vec<_> = (0..=8).map(|i| {
+                        let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        let r = if i == 8 { 0.0 } else { 2.6 };
+                        super::air::pad_surface(image, x + c * r, y + s * r)
+                    }).collect();
+                    tracing::info!("island trial: skids and centre {hits:?}");
+                }
+                ["grove", op, arg] => grove_trial(image, me, s, op, arg),
                 ["near", r] => {
                     let r: f32 = r.trim().parse().unwrap_or(12.0);
                     let at = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
@@ -1705,26 +1891,142 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
     }
 }
 
+
+// The IslandScout fixture only. Compare the same paths through surveyed
+// mangroves before hiding, while hidden, and after undoing the hide.
+const GROVE: [f32; 3] = [-7634.0, -5625.0, 2.1];
+const GROVE_RADIUS: f32 = 12.0;
+const GROVE_MODELS: [&str; 4] = [
+    "veg_tree_black_mangrove_med_01",
+    "veg_tree_black_mangrove_med_02",
+    "veg_tree_button_mangrove_med_01",
+    "veg_bush_mangrove_sml_01",
+];
+// Surveyed object origins, not the canopy surface or the player's z.
+const TRUNKS: [[f32; 3]; 10] = [
+    [-7629.97, -5631.68, 1.77], [-7640.85, -5631.93, 2.22],
+    [-7642.50, -5626.81, 2.43], [-7639.29, -5628.93, 2.23],
+    [-7625.02, -5619.05, 1.83], [-7643.90, -5622.22, 2.47],
+    [-7626.59, -5623.52, 1.88], [-7634.30, -5622.05, 2.15],
+    [-7624.06, -5627.66, 1.79], [-7640.06, -5623.77, 2.34],
+];
+
+/// # Safety
+/// On the same maker thread and with the same image and player as tick.
+unsafe fn grove_trial(image: usize, me: [u64; 2], s: &mut Rooms, op: &str, arg: &str) {
+    let whole = match super::switch("LARP_ISLAND_TRIAL").as_deref() {
+        Some("1") => false,
+        Some("2") => true,
+        _ => return,
+    };
+    // SAFETY: only the fixed models within the surveyed plot. Restore
+    // regardless of player position. No saved room or deed changes.
+    unsafe {
+        let at = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
+        if op != "restore" && !(super::dist(at, GROVE) < GROVE_RADIUS) { return; }
+        if whole && matches!(op, "hide" | "restore") {
+            s.island.trial = op == "hide";
+            tracing::info!("island trial: {op} requested");
+            return;
+        }
+        if matches!(op, "hide" | "restore") {
+            let p = place(GROVE);
+            let r = u64::from(GROVE_RADIUS.to_bits());
+            for name in GROVE_MODELS {
+                let model = mm3(name);
+                if op == "hide" {
+                    call(image + super::CREATE_MODEL_HIDE, &[p[0], p[1], r, model, 1, 0]);
+                } else {
+                    call(image + super::REMOVE_MODEL_HIDE, &[p[0], p[1], r, model, 0]);
+                }
+            }
+            tracing::info!("island trial: {op} requested");
+            return;
+        }
+        if !matches!(op, "before" | "during" | "after") { return; }
+        let Ok(i) = arg.parse::<usize>() else { return };
+        let Some(&[x, y, z]) = TRUNKS.get(i) else { return };
+        // Twelve independent paths per trunk. A pending result is neither
+        // a confirmed hit nor a pass. Bit positions are stable across runs.
+        let (mut blocked, mut unknown, mut bit) = (0u16, 0u16, 1u16);
+        for h in [z + 0.55, z + 1.35] {
+            for d in [-0.35, 0.0, 0.35] {
+                for (a, b) in [
+                    ([x - 1.15, y + d, h], [x + 1.15, y + d, h]),
+                    ([x + d, y - 1.15, h], [x + d, y + 1.15, h]),
+                ] {
+                    match super::air::probe(image, a, b, me) {
+                        Ok(()) => (),
+                        Err(2) => blocked |= bit,
+                        Err(_) => unknown |= bit,
+                    }
+                    bit <<= 1;
+                }
+            }
+        }
+        tracing::info!("island trial: {op} trunk={i} blocked={blocked} unknown={unknown}");
+    }
+}
+
+#[test]
+fn grove_trial_covers_only_the_surveyed_mangroves() {
+    let keys = GROVE_MODELS.map(mm3);
+    assert_eq!(keys, [0x3cb5247ecb0777e8, 0x334fd4253bb7d03a, 0x3c50ffee431d43ce, 0xe6a46e72c5636a3c]);
+    assert!(TRUNKS.iter().all(|&p| super::dist(p, GROVE) < GROVE_RADIUS));
+    assert!(super::dist(crate::shopisland::LANDING, GROVE) > GROVE_RADIUS);
+}
 #[cfg(test)]
 mod tests {
     #[test]
     fn crew_correction_ignores_posture_and_checks_the_rotated_post() {
         let old = [100., -50., std::f32::consts::FRAC_PI_2];
         let post = [8., 2., 37.76];
-        assert!(!super::crew_left_post(old, post, [92., -48., 37.76], true));
-        assert!(!super::crew_left_post(old, post, [92.09, -48.1, 37.46], true));
-        assert!(super::crew_left_post(old, post, [92.17, -48.16, 37.76], true));
-        assert!(super::crew_left_post(old, post, [92., -48., 37.15], true));
+        let mut watch = super::PostWatch::default();
+        let next = [92.12, -48., 37.76];
+        let side = [92.17, -48.16, 37.76];
+        assert!(!watch.interrupt(1, old, post, [92., -48., 37.76], next));
+        assert!(!watch.interrupt(2, old, post, side, next));
+        assert!(!watch.interrupt(3, old, post, [92.09, -48.1, 37.46], next));
+        assert!(!watch.interrupt(4, old, post, side, next));
+        assert!(!watch.interrupt(6, old, post, side, next));
+        assert!(watch.interrupt(7, old, post, side, next));
+        assert!(watch.interrupt(8, old, post, [92., -48., 37.15], next));
+        assert!(watch.interrupt(9, old, post, [92.33, -48., 37.76], next));
+    }
+
+    #[test]
+    fn stale_task_is_caught_before_it_walks_half_a_metre_behind_the_ship() {
+        let mut watch = super::PostWatch::default();
+        let old = [0.; 3];
+        let post = [0., 0., 34.96];
+        let next = [0.12, 0., 34.96];
+        assert!(!watch.interrupt(1, old, post, [0., 0.117, 34.96], next));
+        assert!(watch.interrupt(2, old, post, [0., 0.233, 34.96], next));
+        assert!(!watch.interrupt(3, old, post, [0., 0.233, 34.96], next));
+        assert!(!watch.interrupt(4, old, post, post, next));
+        assert!(watch.interrupt(5, old, post, [0., 0.25, 34.96], next));
+    }
+
+    #[test]
+    fn stale_world_point_behind_a_turning_bar_is_not_a_side_step() {
+        let mut watch = super::PostWatch::default();
+        let bar = [-6.5, 6., 37.76];
+        let old = [100., 250., 0.];
+        let next = [106.02, 243.38, 37.76];
+        assert!(watch.interrupt(1, old, bar, [105.97, 243.70, 37.639], next));
+        assert!(!watch.interrupt(2, old, bar, [105.80, 243.47, 37.639], next));
+        assert!(!watch.interrupt(3, old, bar, [106., 243.50, 37.76], next));
+        assert!(!watch.interrupt(4, old, bar, [106.03, 243.30, 37.639], next));
     }
 
     #[test]
     fn theatre_stairs_do_not_take_a_bar_guest_down_at_anchor() {
         let pose = [100., 250., 0.];
         let bar = [-6.5, 13., 37.76];
-        assert!(!super::crew_left_post(pose, bar, [113.39, 243.5, 37.7], false));
-        for moving in [false, true] {
+        assert!(!super::PostWatch::default().interrupt(1, pose, bar, [113.39, 243.5, 37.7], [113., 243.5, 37.76]));
+        for next in [[113., 243.5, 37.76], [113., 243.6, 37.76]] {
             for dz in [-3.38, -2.528, 1.19] {
-                assert!(super::crew_left_post(pose, bar, [113., 243.5, 37.76 + dz], moving));
+                assert!(super::PostWatch::default().interrupt(1, pose, bar, [113., 243.5, 37.76 + dz], next));
             }
         }
     }

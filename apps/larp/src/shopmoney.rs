@@ -89,6 +89,8 @@ pub(crate) const BAG_ITEMS: [u32; 9] = [
 /// e2f17c38 (the Stash Bag fits 2a0de6f6 and has e2f17c38)].
 pub(crate) const STASH_BAG: u32 = 0x8c70_3474;
 pub(crate) const BAG_HOLDER: u32 = 0xadd5_3a2d;
+/// The inventory item labelled "Parachute" by the title, separate from the wardrobe bag.
+pub(crate) const PARACHUTE: u32 = joaat(b"tool_parachute_backpack");
 /// Our two cost keys for currency_cash (not the title's).
 pub(crate) const INCOME_KEY: u32 = joaat(b"larp_business_income");
 pub(crate) const CHARGE_KEY: u32 = joaat(b"larp_business_charge");
@@ -101,6 +103,7 @@ const TIMEOUT_S: u64 = 30;
 /// Set when our cash costs are in the lent table; the address of the
 /// CHARGE record's amount (written before each charge).
 static CASH_READY: AtomicBool = AtomicBool::new(false);
+static PARACHUTE_READY: AtomicBool = AtomicBool::new(false);
 static CHARGE_AMOUNT_AT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(target_os = "linux")]
@@ -213,33 +216,42 @@ pub(crate) unsafe fn lend_cash(all: &mut Vec<[u8; 0x28]>, car: [u8; 0x28]) {
         Some(i) => all[i] = row,
         None => all.push(row),
     }
-    // The drug items and the Stash Bag get the same free record, so the
-    // empire puts them in the player's bag by the game's own add request
-    // (shopbag.rs); their own only cost is cash. LARP_EMPIRE_BAG=0: not lent.
-    if std::env::var("LARP_EMPIRE_BAG").as_deref() != Ok("0") {
-        for drug in BAG_ITEMS {
-            let existing = all.iter().position(|e| key_of(e) == drug);
-            let mut list: Vec<u8> = Vec::new();
-            if let Some(i) = existing {
-                let at = u64_at(&all[i], 0x18) as usize;
-                let n = usize::from(u16_at(&all[i], 0x20));
-                if let Some(own) = read(at, n * 0x30) {
-                    list.extend_from_slice(&own);
-                }
-            }
-            list.extend_from_slice(&income);
-            let n = list.len() / 0x30;
-            let list: &'static mut [u8] = Box::leak(list.into_boxed_slice());
-            let mut row = existing.map_or(car, |i| all[i]);
-            row[0..4].copy_from_slice(&drug.to_le_bytes());
-            row[0x18..0x20].copy_from_slice(&(list.as_ptr() as u64).to_le_bytes());
-            row[0x20..0x22].copy_from_slice(&(n as u16).to_le_bytes());
-            match existing {
-                Some(i) => all[i] = row,
-                None => all.push(row),
-            }
-            tracing::info!("money: {drug:08x} has {n} costs now (our free record {INCOME_KEY:#x} added; it had a row: {})", existing.is_some());
+    // Private flights include one parachute even with the empire bag disabled.
+    // Preserve the regular shop price and keep the flight item out of BAG_ITEMS.
+    let bags = std::env::var("LARP_EMPIRE_BAG").as_deref() != Ok("0");
+    for item in BAG_ITEMS.into_iter().filter(|_| bags).chain([PARACHUTE]) {
+        let existing = all.iter().position(|e| key_of(e) == item);
+        if item == PARACHUTE && existing.is_none() {
+            tracing::warn!("air: parachute missing from the cost table");
+            continue;
         }
+        let mut list = Vec::new();
+        if let Some(i) = existing {
+            let at = u64_at(&all[i], 0x18) as usize;
+            let n = usize::from(u16_at(&all[i], 0x20));
+            if n != 0 {
+                let Some(own) = read(at, n * 0x30) else {
+                    tracing::warn!("money: keeping unreadable cost list for {item:08x} unchanged");
+                    continue;
+                };
+                list = own;
+            }
+        }
+        list.extend_from_slice(&income);
+        let n = list.len() / 0x30;
+        let list: &'static mut [u8] = Box::leak(list.into_boxed_slice());
+        let mut row = existing.map_or(car, |i| all[i]);
+        row[0..4].copy_from_slice(&item.to_le_bytes());
+        row[0x18..0x20].copy_from_slice(&(list.as_ptr() as u64).to_le_bytes());
+        row[0x20..0x22].copy_from_slice(&(n as u16).to_le_bytes());
+        match existing {
+            Some(i) => all[i] = row,
+            None => all.push(row),
+        }
+        if item == PARACHUTE {
+            PARACHUTE_READY.store(true, Ordering::Release);
+        }
+        tracing::info!("money: {item:08x} has {n} costs now (our free record {INCOME_KEY:#x} added; it had a row: {})", existing.is_some());
     }
     CHARGE_AMOUNT_AT.store(entry.as_ptr() as usize + 4, Ordering::Relaxed);
     CASH_READY.store(true, Ordering::Release);
@@ -1371,6 +1383,12 @@ pub(crate) unsafe fn raw_ready(image: usize) -> bool {
     unsafe { lent(image) }
 }
 
+/// On the script thread after confirming a loaded player inventory.
+pub(crate) unsafe fn parachute_ready(image: usize) -> bool {
+    // SAFETY: same preconditions as raw_ready.
+    unsafe { lent(image) && PARACHUTE_READY.load(Ordering::Acquire) }
+}
+
 /// The next part of a charge: its request, stack and amount, or why none
 /// can be made. `tries` counts the edited stacks this charge may still try.
 ///
@@ -1562,6 +1580,17 @@ pub(crate) unsafe fn start(image: usize, inventory: u32, ask: Ask, who: &'static
         tracing::info!("money: #{id} for {who}: {ask:?} asked (request {request:#x}); cash before {}", money(before));
         *job = Some(Job { id, who, ask, inventory, request, before, before_this: before, since: Instant::now(), work });
         Ok(id)
+    }
+}
+
+/// Read only confirmed parts of this ticket for long purchases. A finished
+/// charge, a different ticket or a refund must never look like a pending debit.
+pub(crate) fn paid_so_far(ticket: u64) -> Option<i64> {
+    let guard = JOB.try_lock().ok()?;
+    let job = guard.as_ref().filter(|job| job.id == ticket)?;
+    match &job.work {
+        Work::Charge(plan) => Some(plan.paid),
+        _ => None,
     }
 }
 

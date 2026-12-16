@@ -21,8 +21,9 @@
 //! stowed while he follows and drawn in a fight. Where the group may not do a job, the mod gives the
 //! game's tasks: a guard not in the player's car 3 s after he got in is sent
 //! to a free seat (TASK_ENTER_VEHICLE) and put in it when far or slow; one
-//! left 60 m behind on foot is moved behind him; a person in combat with the
-//! player within 50 m is given to every guard not already fighting
+//! drifting on foot gets a short follow task before the 60 m recovery.
+//! A person in combat with the player within 50 m is given to every guard
+//! not already fighting
 //! (TASK_COMBAT_PED). Guards never get a task against anyone else, so they
 //! attack the police or bystanders only when those attack the player.
 //!
@@ -153,9 +154,8 @@ const FOLLOWER_LINK: Addr = Addr(0x4bd_5b20);
 const FOLLOWER_UNLINK: Addr = Addr(0x4bd_3de0);
 /// _ADD_PED_BEHAVIOR_TAG (ped 2, tag hash).
 const BEHAVIOR_TAG: Addr = Addr(0x4bd_3a00);
-/// SET_PED_RELATIONSHIP_GROUP_HASH (ped 2, hash); the ped's own default.
+/// SET_PED_RELATIONSHIP_GROUP_HASH (ped 2, hash).
 const SET_REL: Addr = Addr(0x4bd_a5d0);
-const DEFAULT_REL: Addr = Addr(0x4bc_d640);
 const GET_REL: Addr = Addr(0x4bc_d6a0);
 /// SET_RELATIONSHIP_BETWEEN_GROUPS (kind 0-5, hash, hash).
 const REL_BETWEEN: Addr = Addr(0x4bd_b410);
@@ -207,8 +207,6 @@ const SCENARIO_IN_PLACE: Addr = Addr(0x44c_85f0);
 pub(super) const WAIT_POSE: u32 = 0x7973_21eb;
 /// CLEAR_PED_TASKS (entity 2, flag, any).
 const CLEAR_TASKS: Addr = Addr(0x44b_d630);
-/// TASK_WANDER_STANDARD (ped 2, f32, int).
-const WANDER: Addr = Addr(0x44c_a780);
 /// TASK_COMBAT_PED (ped 2, target 2, four ints: CptnTrainer's 0 0 -1 0).
 const COMBAT_PED: Addr = Addr(0x44c_4990);
 /// IS_PED_IN_COMBAT (ped 2, target 2; 0 = anyone).
@@ -273,7 +271,7 @@ pub(crate) struct Tier {
     pub(crate) fee: crate::shopconfig::K,
     pub(crate) wage: crate::shopconfig::K,
     /// Models in order of choice (the first one the title has is used).
-    models: &'static [&'static str],
+    pub(super) models: &'static [&'static str],
     /// Loadouts in order of choice (the next one if the first left him unarmed).
     loadouts: &'static [u32],
     /// Health as a share of the model's own; armour on each of the six zones.
@@ -520,6 +518,39 @@ enum Here {
     Yes,
 }
 
+const REGROUP_MS: u32 = 3_000;
+
+/// A group member can walk away in response to an ambient event without
+/// leaving the group. Give normal group pathfinding time to catch up first.
+#[derive(Clone, Copy)]
+struct Regroup {
+    sample: Option<(u64, f32)>,
+    retry_at: u64,
+}
+
+impl Regroup {
+    const NEW: Self = Self { sample: None, retry_at: 0 };
+
+    fn due(&mut self, now: u64, distance: f32, free_on_foot: impl FnOnce() -> bool) -> bool {
+        if now < self.retry_at || !(8.0..=60.0).contains(&distance) || !free_on_foot() {
+            self.sample = None;
+            return false;
+        }
+        let (since, previous) = *self.sample.get_or_insert((now, distance));
+        if now.saturating_sub(since) < 1_000 {
+            return false;
+        }
+        // A guard already closing the gap should keep his current path.
+        if previous - distance >= 0.75 {
+            self.sample = Some((now, distance));
+            return false;
+        }
+        self.sample = None;
+        self.retry_at = now + u64::from(REGROUP_MS) + 2_000;
+        true
+    }
+}
+
 /// A guard's body in the world (the maker's side).
 #[derive(Clone, Copy)]
 struct Body {
@@ -543,6 +574,7 @@ struct Body {
     joins_failed: u32,
     follow_task: bool,
     group_check_at: u64,
+    regroup: Regroup,
     /// The player's car: since when he is in it without this guard; when the
     /// next enter task may be given; the seat asked for.
     car_since: Option<u64>,
@@ -576,6 +608,7 @@ impl Body {
             joins_failed: 0,
             follow_task: false,
             group_check_at: 0,
+            regroup: Regroup::NEW,
             car_since: None,
             enter_at: 0,
             seat: None,
@@ -631,9 +664,6 @@ struct State {
     bodies: [Body; CAP],
     /// A load was applied: the bodies are made anew.
     reload: bool,
-    /// Bodies whose slot was emptied by a dismissal or an unpaid wage: they
-    /// walk away (the maker lets them go).
-    walk_away: [bool; CAP],
     /// The player's group, as last read.
     group: [u64; 2],
     groups_ranged: Vec<[u64; 2]>,
@@ -738,7 +768,6 @@ impl State {
             notices: Vec::new(),
             bodies: [Body::none(); CAP],
             reload: false,
-            walk_away: [false; CAP],
             group: [0; 2],
             groups_ranged: Vec::new(),
             away_until: 0,
@@ -894,7 +923,6 @@ pub(crate) fn ask(key: u32) {
             return;
         };
         s.hired[slot] = None;
-        s.walk_away[slot] = true;
         tracing::info!("guards: guard {} ({}) dismissed", slot + 1, TIERS[t].name);
         s.say(format!("Dismissed guard {}, your {}.", slot + 1, TIERS[t].one));
         return;
@@ -961,7 +989,6 @@ pub(crate) fn restore(lines: &[String]) {
         s.wait = wait;
         s.asked = None;
         s.job = None;
-        s.walk_away = [false; CAP];
         s.reload = true;
         tracing::info!("guards: state restored: {:?}, wages paid to day {paid}, {}", hired.iter().map(|h| h.map(|t| TIERS[t].name)).collect::<Vec<_>>(), if wait { "wait" } else { "follow" });
     });
@@ -1035,7 +1062,6 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                                     s.paid_day = day_of(crate::shopclock::epoch(image));
                                 }
                                 s.hired[i] = Some(tier);
-                                s.walk_away[i] = false;
                                 tracing::info!("guards: hired a {} as guard {} for {}: cash {} -> {}", t.one, i + 1, money(i64::from(fee)), money(o.before), money(o.after));
                                 s.say(format!("Hired a {} for {}. He comes to you now.", t.one, money(i64::from(fee))));
                             }
@@ -1082,7 +1108,6 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                     s.paid_day = day_of(crate::shopclock::epoch(image));
                 }
                 s.hired[i] = Some(t);
-                s.walk_away[i] = false;
                 s.say(format!("Hired a {} for free. He comes to you now.", tier.one));
                 return;
             }
@@ -1140,7 +1165,6 @@ fn unpaid(s: &mut State) {
     let Some(i) = leaver(&s.hired) else { return };
     let t = s.hired[i].map_or(0, |t| t);
     s.hired[i] = None;
-    s.walk_away[i] = true;
     tracing::info!("guards: wages short: guard {} ({}) leaves", i + 1, TIERS[t].name);
     s.say(format!("Your {} left. You could not pay the {} wage.", TIERS[t].one, money(i64::from(TIERS[t].wage()))));
 }
@@ -1222,28 +1246,19 @@ unsafe fn let_go(image: usize, ped: [u64; 2]) {
     }
 }
 
-/// A dismissed guard walks off: out of the group, back in his own
-/// relationship group, wandering, handed to the game.
+/// Returning a former employee to ambient AI can restore a hostile
+/// faction right beside the player. Keep him friendly until removal.
 ///
 /// # Safety
-/// As `call`, on the maker thread.
-unsafe fn walk_off(image: usize, me: [u64; 2], ped: [u64; 2], link: bool) {
-    // SAFETY: by contract, throughout.
+/// Call on the maker thread, for a live guard created by this slot.
+unsafe fn retire(image: usize, me: [u64; 2], ped: [u64; 2], link: bool) -> bool {
     unsafe {
-        let p = ped;
-        call(image + REMOVE_FROM_GROUP, &[p[0], p[1]]);
+        call(image + REMOVE_FROM_GROUP, &ped);
         if link {
-            call(image + FOLLOWER_UNLINK, &[me[0], me[1], p[0], p[1], 1, 1]);
+            call(image + FOLLOWER_UNLINK, &[me[0], me[1], ped[0], ped[1], 1, 1]);
         }
-        call(image + BUDDY_MODE, &[p[0], p[1], 0]);
-        call(image + COMBAT_ATTR, &[p[0], p[1], CA_ALWAYS_FIGHT, 0]);
-        let own = call(image + DEFAULT_REL, &[p[0], p[1]])[0] as u32;
-        if own != 0 {
-            call(image + SET_REL, &[p[0], p[1], u64::from(own)]);
-        }
-        call(image + CLEAR_TASKS, &[p[0], p[1], 1, 0]);
-        call(image + WANDER, &[p[0], p[1], f(10.0), 10]);
-        let_go(image, p);
+        delete(image, ped);
+        !exists(image, ped)
     }
 }
 
@@ -1363,15 +1378,16 @@ unsafe fn join(image: usize, me: [u64; 2], ped: [u64; 2], s: &mut State) -> bool
     }
 }
 
-/// The game's follow task toward the player (the fallback when the group
-/// does not take him): an offset behind, walking pace, kept.
+/// A permanent walking fallback for guards outside the group, or a short
+/// jog back into formation for a member whose normal follow has stalled.
 ///
 /// # Safety
 /// As `call`.
-unsafe fn follow_task(image: usize, me: [u64; 2], ped: [u64; 2], slot: usize) {
+unsafe fn follow_task(image: usize, me: [u64; 2], ped: [u64; 2], slot: usize, regroup: bool) {
     let off = place([slot as f32 - 1.0, -2.5, 0.0]);
+    let (speed, timeout, persist) = if regroup { (3.0, REGROUP_MS, 0) } else { (2.0, u32::MAX, 1) };
     // SAFETY: by contract.
-    unsafe { call(image + FOLLOW_OFFSET, &[ped[0], ped[1], me[0], me[1], off[0], off[1], f(2.0), u64::from(u32::MAX), f(1.5), 0, 0, 1, 0, 1]) };
+    unsafe { call(image + FOLLOW_OFFSET, &[ped[0], ped[1], me[0], me[1], off[0], off[1], f(speed), u64::from(timeout), f(1.5), 0, 0, persist, 0, 1]) };
 }
 
 /// Weapons: the tier's loadout `n` (the last one if past the list) given; the
@@ -1398,9 +1414,15 @@ unsafe fn arm(image: usize, ped: [u64; 2], t: usize, n: usize) -> u32 {
 /// # Safety
 /// On the maker thread, for a newly created member of our staff.
 pub(super) unsafe fn posted_security(image: usize, ped: [u64; 2]) {
+    unsafe { post_tier(image, ped, 1) }
+}
+
+/// Use the matching existing staff tier for a stationary or patrolling employee.
+/// Called by the maker thread with a validated member of our own staff.
+pub(super) unsafe fn post_tier(image: usize, ped: [u64; 2], tier: usize) {
     unsafe {
         call(image + SET_REL, &[ped[0], ped[1], u64::from(REL_PLAYER_ALLY)]);
-        arm(image, ped, 1, 0);
+        arm(image, ped, tier, 0);
     }
 }
 
@@ -1677,23 +1699,23 @@ unsafe fn slot_step(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u
     // SAFETY: by contract, throughout.
     unsafe {
         let b = s.bodies[i];
-        match (s.hired[i], b.here) {
-            (_, Here::Making) => {}
-            (None, Here::Yes) => {
-                // Dismissed, or left unpaid: walks off (deleted if dead or
-                // out of the world).
-                if exists(image, b.ped) {
-                    if s.walk_away[i] && !yes(call(image + DEAD_OR_DYING, &[b.ped[0], b.ped[1], 1])) {
-                        walk_off(image, me, b.ped, s.has("link"));
-                        tracing::info!("guards: guard {} walks off", i + 1);
-                    } else {
-                        let_go(image, b.ped);
-                    }
+        // A slot can be hired again between the phone event and this
+        // callback. Retire the old body before spawning a replacement.
+        if b.here == Here::Yes && s.hired[i] != Some(b.tier) {
+            if exists(image, b.ped) {
+                if yes(call(image + DEAD_OR_DYING, &[b.ped[0], b.ped[1], 1])) {
+                    let_go(image, b.ped);
+                } else if !retire(image, me, b.ped, s.has("link")) {
+                    // Keep ownership and retry on the next maker step.
+                    return;
                 }
-                s.walk_away[i] = false;
-                s.bodies[i] = Body::none();
             }
-            (None, Here::No) => s.walk_away[i] = false,
+            tracing::info!("guards: guard {} removed from the world", i + 1);
+            s.bodies[i] = Body::none();
+            return;
+        }
+        match (s.hired[i], b.here) {
+            (_, Here::Making) | (None, _) => {}
             (Some(t), Here::No) => {
                 if !ok || now < b.retry_at {
                     return;
@@ -1717,12 +1739,6 @@ unsafe fn slot_step(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u
                 make(image, s, i, t, at, heading, maker, now);
             }
             (Some(t), Here::Yes) => {
-                if t != b.tier && exists(image, b.ped) {
-                    // Dismissed and the slot hired again before this step.
-                    walk_off(image, me, b.ped, s.has("link"));
-                    s.bodies[i] = Body::none();
-                    return;
-                }
                 if !exists(image, b.ped) {
                     tracing::info!("guards: guard {} is gone from the world (not dead): made again", i + 1);
                     s.bodies[i] = Body { retry_at: now + 2000, wait_at: b.wait_at, ..Body::none() };
@@ -1841,6 +1857,7 @@ unsafe fn behave(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u64;
             }
         }
         if s.wait {
+            s.bodies[i].regroup = Regroup::NEW;
             if !b.told_wait {
                 call(image + REMOVE_FROM_GROUP, &[p[0], p[1]]);
                 call(image + CLEAR_TASKS, &[p[0], p[1], 1, 0]);
@@ -1898,12 +1915,25 @@ unsafe fn behave(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u64;
                 s.bodies[i].member = member;
             }
             if !s.bodies[i].member && !s.bodies[i].follow_task && my_car.is_none() && (s.has("nogroup") || s.bodies[i].joins_failed >= 3) {
-                follow_task(image, me, p, i);
+                follow_task(image, me, p, i, false);
                 s.bodies[i].follow_task = true;
                 tracing::info!("guards: guard {} follows by task (not in the group)", i + 1);
             }
         }
         let his_car = vehicle_of(image, p);
+        // Keep native events enabled so combat and boarding can take
+        // priority. Only poll these natives while observing actual drift.
+        let member = s.bodies[i].member;
+        if s.bodies[i].regroup.due(now, d, || {
+            member && my_car.is_none() && his_car.is_none()
+                && now >= b.enter_at && now >= b.leave_at
+                && !yes(call(image + GETTING_IN, &[me[0], me[1]]))
+                && !yes(call(image + GETTING_IN, &[p[0], p[1]]))
+                && !yes(call(image + IN_COMBAT, &[p[0], p[1], 0, 0]))
+        }) {
+            follow_task(image, me, p, i, true);
+            tracing::info!("guards: guard {} regrouping on foot ({d:.1} m behind)", i + 1);
+        }
         match my_car {
             Some(v) => {
                 if his_car == Some(v) {
@@ -2187,6 +2217,34 @@ unsafe fn log_line(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u6
 mod tests {
     use super::*;
     use crate::shop::joaat;
+
+    #[test]
+    fn regroup_requires_sustained_drift_and_leaves_a_gap_between_tasks() {
+        let mut r = Regroup::NEW;
+        assert!(!r.due(0, 7.9, || panic!("nearby guard")));
+        assert!(!r.due(250, 8.0, || true));
+        assert!(!r.due(1_249, 9.0, || true));
+        assert!(r.due(1_250, 10.0, || true));
+        let retry = 1_250 + u64::from(REGROUP_MS) + 2_000;
+        assert!(!r.due(retry - 1, 10.0, || panic!("cooldown")));
+        assert!(!r.due(retry, 10.0, || true));
+        assert!(r.due(retry + 1_000, 10.0, || true));
+    }
+
+    #[test]
+    fn regroup_yields_to_progress_and_restarts_after_interruptions() {
+        let mut r = Regroup::NEW;
+        assert!(!r.due(0, 16.0, || true));
+        assert!(!r.due(1_000, 14.0, || true));
+        assert!(!r.due(2_000, 13.0, || true));
+        assert!(!r.due(3_000, 15.0, || false)); // Combat or vehicle transition.
+        assert!(!r.due(3_250, 16.0, || true));
+        assert!(!r.due(4_250, 61.0, || panic!("long-distance recovery")));
+        assert!(!r.due(4_500, 12.0, || true));
+        assert!(!r.due(5_500, 5.0, || true));
+        assert!(!r.due(5_750, 12.0, || true));
+        assert!(r.due(6_750, 12.0, || true));
+    }
 
     #[test]
     fn hashes_are_the_scripts_own() {

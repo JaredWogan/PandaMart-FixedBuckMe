@@ -177,9 +177,10 @@ struct Flight {
     speed: f32,
     altitude: f32,
     landing: Pos,
+    parachute: Parachute,
     cancelled: bool,
     returning: bool,
-    streaming: bool,
+    stream_focus: Option<Pos>,
     models: bool,
     owner: u32,
 }
@@ -208,9 +209,10 @@ impl Flight {
             speed: 0.0,
             altitude: cruise_z(from, to),
             landing: from,
+            parachute: Parachute::Checking,
             cancelled: false,
             returning: false,
-            streaming: false,
+            stream_focus: None,
             models: false,
             owner: 0,
         }
@@ -297,6 +299,18 @@ fn horizontal(f: &mut Flight, to: Pos, limit: f32, dt: f32) -> bool {
     d >= left
 }
 
+// The surveyed pad is an optional first candidate. Keep all ordinary
+// site checks (water, skids, rotor sweep, vehicles and approach).
+fn island_candidate(origin: Pos, pickup: bool, purchased: bool) -> Option<Pos> {
+    let pad = super::islandclear::PAD;
+    let d = distance(origin, pad);
+    (purchased && d <= 55.0 && (!pickup || d >= 11.0)).then_some(pad)
+}
+
+fn owned_pad(origin: Pos, pickup: bool) -> Option<Pos> {
+    island_candidate(origin, pickup, crate::shopisland::has(crate::shopisland::HELIPAD))
+}
+
 fn candidate(origin: Pos, pickup: bool, i: usize) -> Pos {
     if i == 0 && !pickup {
         return origin;
@@ -305,6 +319,42 @@ fn candidate(origin: Pos, pickup: bool, i: usize) -> Pos {
     let angle = k as f32 * 2.399_963_1;
     let radius = if pickup { 13.0 + 6.0 * (k / 8) as f32 } else { 14.0 + 12.0 * (k / 10) as f32 };
     [origin[0] + radius * angle.cos(), origin[1] + radius * angle.sin(), origin[2]]
+}
+
+// Preserve the original close search (centre, then ten points per ring).
+// Farther out, sample in arcs of four so the game can stream the terrain
+// around each arc before testing it. Return (pad to check, streaming focus).
+const LOCAL_PROBES: usize = 71;
+
+fn landing_probe(origin: Pos, trial: usize) -> (Pos, Pos) {
+    if trial < LOCAL_PROBES {
+        return (candidate(origin, false, trial), origin);
+    }
+
+    // Ring r has 4*r points, with 2*r*(r-1) points before it. Start at
+    // r=4 (98 m), where the local search ended. Adjacent samples remain
+    // about 38 m apart even on distant rings. Stagger alternate rings.
+    let n = (trial - LOCAL_PROBES) as u128 + 24;
+    let ring = (1 + (1 + 2 * n).isqrt()) / 2;
+    let index = n - 2 * ring * (ring - 1);
+    let radius = 24.0 * ring as f32 + 2.0;
+    let step = std::f32::consts::TAU / (4 * ring) as f32;
+    let at = |i: f32| {
+        let angle = (i + 0.5 * (ring % 2) as f32) * step;
+        let (sin, cos) = angle.sin_cos();
+        [origin[0] + radius * cos, origin[1] + radius * sin, origin[2]]
+    };
+    (at(index as f32), at((index / 4 * 4) as f32 + 1.5))
+}
+
+unsafe fn focus_ground(image: usize, f: &mut Flight, at: Pos) {
+    let q = place(at);
+    // SAFETY: both calls use the same world position on the maker thread.
+    unsafe {
+        call(image + REQUEST_COLLISION_AT_COORD, &q);
+        call(image + STREAM_AT, &[q[0], q[1], 0, 0]);
+    }
+    f.stream_focus = Some(at);
 }
 
 // As in shopphotos::ground and shopphotos::sight. A missing probe result
@@ -350,6 +400,15 @@ fn open_field(z: f32, mut dry_height: impl FnMut(f32, f32) -> Option<f32>) -> bo
     })
 }
 
+// The ground native can return the soil below a spawned platform. Require
+// physical support at the actual slab height, including all eight skid tests.
+pub(super) unsafe fn pad_surface(image: usize, x: f32, y: f32) -> Option<f32> {
+    let z = super::islandclear::PAD[2];
+    // SAFETY: same room maker thread and world coordinates as the landing checks.
+    let (_, p) = unsafe { super::ray(image, [x, y, z + 0.5], [x, y, z - 0.25], 511) }?;
+    ((p[2] - z).abs() <= 0.20).then_some(p[2])
+}
+
 unsafe fn pad(image: usize, f: &Flight, at: Pos, pickup: bool) -> Option<Pos> {
     let [x, y, base] = at;
     let mut water = [0u64; 4];
@@ -362,8 +421,17 @@ unsafe fn pad(image: usize, f: &Flight, at: Pos, pickup: bool) -> Option<Pos> {
     // SAFETY: the same streamed ground, water and sight queries as the
     // photo shoots. Check the skids, rotor disk and vertical approach.
     unsafe {
-        let known_floor = pickup || f.returning;
-        let Some(z) = ground(image, [x, y, (base + 45.0).min(f.altitude - 10.0)]) else {
+        // A distant alternative on a return trip can be on another level.
+        // Require walking access there just as at a new destination.
+        let local = pickup || distance(f.course(), at) < 87.0;
+        let known_floor = pickup || (f.returning && local);
+        let from_z = if local { (base + 45.0).min(f.altitude - 10.0) } else { f.altitude - 10.0 };
+        let paid_pad = distance(at, super::islandclear::PAD) < 0.5
+            && crate::shopisland::has(crate::shopisland::HELIPAD);
+        let surface = |u, v, h| {
+            if paid_pad { pad_surface(image, u, v) } else { ground(image, [u, v, h]) }
+        };
+        let Some(z) = surface(x, y, from_z) else {
             report(format_args!("no ground at centre"));
             return None;
         };
@@ -374,7 +442,7 @@ unsafe fn pad(image: usize, f: &Flight, at: Pos, pickup: bool) -> Option<Pos> {
         // Do not strand the passenger on a rooftop. At a waypoint there is
         // no known walking height. Prefer a path or road at the landing
         // level. Returns use the proven pickup level.
-        if !known_floor {
+        if !known_floor && !paid_pad {
             let q = place([x, y, z + 0.5]);
             let mut walk = [0u64; 4];
             let ok = call(image + super::GET_SAFE_COORD_FOR_PED, &[q[0], q[1], 1, walk.as_mut_ptr() as u64, 0])[0] & 0xff != 0;
@@ -405,7 +473,7 @@ unsafe fn pad(image: usize, f: &Flight, at: Pos, pickup: bool) -> Option<Pos> {
         }
         for j in 0..8 {
             let (s, c) = (j as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let Some(floor) = ground(image, [x + c * 2.6, y + s * 2.6, z + 4.0]) else {
+            let Some(floor) = surface(x + c * 2.6, y + s * 2.6, z + 4.0) else {
                 report(format_args!("no ground under skid {j}"));
                 return None;
             };
@@ -556,7 +624,8 @@ unsafe fn search_pickup(image: usize, native: usize, f: &mut Flight, now: u64) -
         let Some((lo, hi)) = dims(image, key) else { return Some("The helicopter is unavailable.") };
         f.skid = (-lo[2]).clamp(0.5, 3.0) + 0.08;
         f.rotor = (-lo[1]).max(hi[1]).max(-lo[0]).max(hi[0]).max(7.0) + 0.75;
-        let trial = candidate(f.pickup, true, f.trial);
+        let trial = (f.trial == 0).then(|| owned_pad(f.pickup, true)).flatten()
+            .unwrap_or_else(|| candidate(f.pickup, true, f.trial));
         f.trial += 1;
         let Some(site) = pad(image, f, trial, true) else {
             return (f.trial == 48).then_some("No room to land. Try again in an open area.");
@@ -692,6 +761,64 @@ unsafe fn descend(image: usize, f: &mut Flight, now: u64, dt: f32) -> Option<&'s
     None
 }
 
+// A grant is asynchronous. Only a positive inventory count confirms it,
+// and a slow response must never cause a second request on this flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parachute {
+    Checking,
+    Requested,
+    Carried,
+    Issued,
+    Unconfirmed,
+}
+
+impl Parachute {
+    fn pending(self) -> bool {
+        matches!(self, Self::Checking | Self::Requested)
+    }
+
+    fn check(&mut self, count: Option<i64>, expired: bool, give: impl FnOnce() -> bool) {
+        if !self.pending() {
+            return;
+        }
+        if count.is_some_and(|n| n > 0) {
+            *self = if *self == Self::Requested { Self::Issued } else { Self::Carried };
+        } else if expired {
+            *self = Self::Unconfirmed;
+        } else if *self == Self::Checking && count == Some(0) {
+            *self = if give() { Self::Requested } else { Self::Unconfirmed };
+        }
+    }
+}
+
+unsafe fn check_parachute(image: usize, f: &mut Flight, now: u64) {
+    if !f.parachute.pending() || now < f.next {
+        return;
+    }
+    f.next = now + 125;
+    let before = f.parachute;
+    // SAFETY: confirmed passenger, on the script thread. Only the player's
+    // loaded inventory is eligible. Use the title's default item placement.
+    unsafe {
+        let inventory = call(image + crate::shop::INVENTORY_ID_FROM_PED, &f.client)[0] as u32;
+        let item = crate::shopmoney::PARACHUTE;
+        let count = crate::shopmoney::inventory_ready(image, inventory)
+            .then(|| crate::shopbag::carried(image, inventory, item));
+        f.parachute.check(count, now.saturating_sub(f.since) >= 5000, || {
+            if !crate::shopmoney::parachute_ready(image) {
+                return false;
+            }
+            let add = crate::shop::add_struct_default(item, 1, crate::shopmoney::INCOME_KEY);
+            let request = call(image + crate::shop::ADD_REQUEST, &[u64::from(inventory), add as u64])[0] as u32;
+            tracing::info!("air: parachute request {request:#x} for {inventory:#x}");
+            request != 0
+        });
+        if before != f.parachute {
+            tracing::info!("air: parachute {:?}, carried {count:?}", f.parachute);
+        }
+    }
+}
+
 // Hold from outside the rotor disk. The first open pickup is 13 m away.
 fn can_board(from: Pos, site: Pos) -> bool {
     distance(from, site) <= 15.0 && (from[2] - site[2]).abs() < 3.0
@@ -709,11 +836,20 @@ unsafe fn board(image: usize, f: &mut Flight, now: u64, my_pos: Pos, aboard_now:
             if !driver_in_seat(image, f) {
                 return Some("The pilot is no longer at the controls.");
             }
-            if f.phase != Phase::Boarding || elapsed >= 1200 {
+            // Manual entry can skip the Hold Y transition.
+            if f.phase == Phase::Waiting {
+                f.change(Phase::Boarding, now);
+            }
+            check_parachute(image, f, now);
+            if now.saturating_sub(f.since) >= 1200 && !f.parachute.pending() {
                 call(image + ENGINE_ON, &[h[0], h[1], 1, 1, 0]);
                 f.pos = unplace(&call(image + GET_ENTITY_COORDS, &[h[0], h[1], 1]));
                 f.change(Phase::Climb, now);
-                menu::status("Taking off. Cancel the flight to return to the pickup point.");
+                menu::status(match f.parachute {
+                    Parachute::Issued => "Parachute provided. Cancel the flight to return to the pickup point.",
+                    Parachute::Carried => "Taking off. Cancel the flight to return to the pickup point.",
+                    _ => "Parachute unconfirmed. Stay aboard until landing.",
+                });
             }
         } else if d > 150.0 || elapsed > 120_000 {
             return Some("The helicopter pickup expired.");
@@ -739,6 +875,20 @@ unsafe fn board(image: usize, f: &mut Flight, now: u64, my_pos: Pos, aboard_now:
     None
 }
 
+// Extending the landing search also extends the horizontal approach.
+// Use the same forward and rotor clearance rays as on the main flight.
+unsafe fn path_blocked(image: usize, f: &Flight, course: Pos, left: f32) -> bool {
+    let t = (100.0 / left).min(1.0);
+    let ahead = [f.pos[0] + (course[0] - f.pos[0]) * t, f.pos[1] + (course[1] - f.pos[1]) * t, f.pos[2]];
+    let dx = (course[0] - f.pos[0]) / left;
+    let dy = (course[1] - f.pos[1]) / left;
+    [0.0, -f.rotor, f.rotor].into_iter().any(|side| {
+        let offset = |p: Pos| [p[0] - side * dy, p[1] + side * dx, p[2] - 4.0];
+        // SAFETY: called in flight, checking only the next 100 m of the route.
+        unsafe { !clear(image, offset(f.pos), offset(ahead), f.heli) }
+    })
+}
+
 unsafe fn travel(image: usize, f: &mut Flight, now: u64, dt: f32) {
     let course = f.course();
     let left = distance(f.pos, course);
@@ -748,7 +898,9 @@ unsafe fn travel(image: usize, f: &mut Flight, now: u64, dt: f32) {
         match f.phase {
             Phase::Climb => {
                 if vertical(f, f.altitude, 18.0, dt) {
-                    f.change(Phase::Cruise, now);
+                    // After an obstructed descent, continue the same search.
+                    // Takeoff and a cancelled trip both start with zero trials.
+                    f.change(if f.trial == 0 { Phase::Cruise } else { Phase::SearchLanding }, now);
                 }
             }
             Phase::Cruise => {
@@ -757,42 +909,27 @@ unsafe fn travel(image: usize, f: &mut Flight, now: u64, dt: f32) {
                     if left <= 400.0 {
                         call(image + REQUEST_COLLISION_AT_COORD, &place(course));
                     }
-                    if left > 12.0 {
-                        let t = (100.0 / left).min(1.0);
-                        let ahead = [f.pos[0] + (course[0] - f.pos[0]) * t, f.pos[1] + (course[1] - f.pos[1]) * t, f.pos[2]];
-                        let dx = (course[0] - f.pos[0]) / left;
-                        let dy = (course[1] - f.pos[1]) / left;
-                        let blocked = [0.0, -f.rotor, f.rotor].into_iter().any(|side| {
-                            let offset = |p: Pos| [p[0] - side * dy, p[1] + side * dx, p[2] - 4.0];
-                            !clear(image, offset(f.pos), offset(ahead), f.heli)
-                        });
-                        if blocked {
-                            if f.altitude < 600.0 {
-                                f.altitude += 60.0;
-                                f.change(Phase::Climb, now);
-                            } else if !f.returning {
-                                f.returning = true;
-                                f.trial = 0;
-                                menu::status("Flight path blocked. Returning to the pickup point.");
-                            } else {
-                                f.target = [f.pos[0], f.pos[1], f.pickup[2]];
-                                f.returning = false;
-                                f.trial = 0;
-                                f.change(Phase::SearchLanding, now);
-                                menu::status("Route blocked. Looking for a place to land.");
-                            }
-                            return;
+                    if left > 12.0 && path_blocked(image, f, course, left) {
+                        if f.altitude < 600.0 {
+                            f.altitude += 60.0;
+                            f.change(Phase::Climb, now);
+                        } else if !f.returning {
+                            f.returning = true;
+                            f.trial = 0;
+                            menu::status("Flight path blocked. Returning to the pickup point.");
+                        } else {
+                            f.target = [f.pos[0], f.pos[1], f.pickup[2]];
+                            f.returning = false;
+                            f.trial = 0;
+                            f.change(Phase::SearchLanding, now);
+                            menu::status("Route blocked. Looking for a place to land.");
                         }
+                        return;
                     }
                     prompt(0.0, format!("{} · {left:.0} m", if f.returning { "Pickup point" } else { "Waypoint" }));
                 }
                 if horizontal(f, course, 58.0, dt) {
                     f.change(Phase::SearchLanding, now);
-                    call(image + REQUEST_COLLISION_AT_COORD, &place(course));
-                    let q = place(course);
-                    call(image + STREAM_AT, &[q[0], q[1], 0, 0]);
-                    f.streaming = true;
-                    f.next = now + 2500;
                     menu::status("Looking for a clear landing area.");
                 }
             }
@@ -800,34 +937,49 @@ unsafe fn travel(image: usize, f: &mut Flight, now: u64, dt: f32) {
                 if now < f.next {
                     return;
                 }
+                let (spot, focus) = if !f.returning && f.trial == 0 {
+                    owned_pad(course, false).map(|p| (p, p)).unwrap_or_else(|| landing_probe(course, f.trial))
+                } else { landing_probe(course, f.trial) };
+                let radius = distance(course, spot);
+                prompt(0.0, format!("Looking for a landing spot within {radius:.0} m"));
+                if f.stream_focus != Some(focus) {
+                    let initial = f.stream_focus.is_none();
+                    focus_ground(image, f, focus);
+                    f.next = now + if initial { 2500 } else { 600 };
+                    if f.trial == LOCAL_PROBES {
+                        menu::status("No clear spot nearby. Widening the landing search.");
+                    }
+                    tracing::info!("air: streaming landing search at {focus:.1?}, radius {radius:.0} m, trial {}", f.trial);
+                    return;
+                }
+                // Only advance after probing. A go-around resumes at the
+                // next point, while an explicit cancellation starts at pickup.
                 f.next = now + 90;
-                let spot = candidate(course, false, f.trial);
                 f.trial += 1;
                 call(image + REQUEST_COLLISION_AT_COORD, &place(spot));
                 if let Some(site) = pad(image, f, spot, false) {
                     f.landing = site;
+                    focus_ground(image, f, site);
                     f.change(Phase::LineUp, now);
                     menu::status(format!(
                         "Landing {:.0} m from the {}.",
                         distance(course, site),
                         if f.returning { "pickup point" } else { "waypoint" }
                     ));
-                } else if f.trial >= 71 {
-                    f.trial = 0;
-                    if !f.returning {
-                        f.returning = true;
-                        f.change(Phase::Cruise, now);
-                        menu::status("No safe landing near the waypoint. Returning to the pickup point.");
-                    } else {
-                        // Don't release or eject a passenger over unstreamed ground.
-                        f.next = now + 2000;
-                        menu::status("The pickup point is blocked. Holding until a landing area clears.");
-                    }
                 }
                 return;
             }
             Phase::LineUp => {
                 let site = f.landing;
+                let remaining = distance(f.pos, site);
+                if now >= f.next {
+                    f.next = now + 240;
+                    if remaining > 12.0 && path_blocked(image, f, site, remaining) {
+                        f.change(Phase::SearchLanding, now);
+                        menu::status("Approach blocked. Looking for another spot.");
+                        return;
+                    }
+                }
                 if horizontal(f, site, 15.0, dt) {
                     f.change(Phase::Descent, now);
                 }
@@ -889,6 +1041,11 @@ unsafe fn step(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<
                 if !f.returning && !driver_in_seat(image, f) {
                     f.abort(now);
                 }
+                if matches!(f.phase, Phase::LineUp | Phase::Descent) && f.stream_focus.is_none() {
+                    // A cutscene or pause released the landing focus.
+                    let site = f.landing;
+                    focus_ground(image, f, site);
+                }
                 if f.phase == Phase::Descent {
                     return descend(image, f, now, dt);
                 }
@@ -910,7 +1067,7 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
     let mut flight = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     if flight.as_ref().is_some_and(|f| f.generation != crate::modsave::generation()) {
         // Never use stale script handles or native task pointers across loads.
-        if flight.as_ref().is_some_and(|f| f.streaming) && image + CLEAR_STREAM != 0 {
+        if flight.as_ref().is_some_and(|f| f.stream_focus.is_some()) && image + CLEAR_STREAM != 0 {
             // SAFETY: releases our global stream request, no entity arguments.
             unsafe { call(image + CLEAR_STREAM, &[]) };
         }
@@ -959,9 +1116,8 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
             || call(image + CUTSCENE, &[])[0] & 255 != 0
             || call(image + SWITCHING, &[])[0] & 255 != 0
         {
-            if f.streaming {
+            if f.stream_focus.take().is_some() {
                 call(image + CLEAR_STREAM, &[]);
-                f.streaming = false;
             }
             f.since += now.saturating_sub(f.last);
             f.last = now;
@@ -982,9 +1138,10 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
         } else {
             step(image, native, f, now)
         };
-        if f.streaming && (ended.is_some() || !matches!(f.phase, Phase::SearchLanding | Phase::LineUp | Phase::Descent)) {
+        if (ended.is_some() || !matches!(f.phase, Phase::SearchLanding | Phase::LineUp | Phase::Descent))
+            && f.stream_focus.take().is_some()
+        {
             call(image + CLEAR_STREAM, &[]);
-            f.streaming = false;
         }
         if let Some(reason) = ended {
             tracing::info!("air: {:?}: {reason}", f.phase);
@@ -1003,6 +1160,79 @@ mod tests {
 
     fn flight() -> Flight {
         Flight::new([1, 2], [0.0, 0.0, 2.0], [2500.0, -2200.0, 0.0], 0)
+    }
+
+    #[test]
+    fn a_parachute_is_given_only_once_and_confirmed_by_inventory() {
+        assert_eq!(crate::shopmoney::PARACHUTE, 0x0287_4ce7);
+        assert!(!crate::shopmoney::BAG_ITEMS.contains(&crate::shopmoney::PARACHUTE));
+        let mut state = Parachute::Checking;
+        for unknown in [None, Some(-1)] {
+            state.check(unknown, false, || panic!("inventory is not ready"));
+            assert!(state.pending());
+        }
+        state.check(Some(0), false, || true);
+        assert_eq!(state, Parachute::Requested);
+        state.check(Some(0), false, || panic!("duplicate request"));
+        assert!(state.pending());
+        state.check(Some(1), false, || panic!("already issued"));
+        assert_eq!(state, Parachute::Issued);
+        assert!(!state.pending());
+    }
+
+    #[test]
+    fn existing_and_unconfirmed_parachutes_are_left_alone() {
+        let mut owned = Parachute::Checking;
+        owned.check(Some(1), false, || panic!("would replace the player's parachute"));
+        assert_eq!(owned, Parachute::Carried);
+        for accepted in [false, true] {
+            let mut state = Parachute::Checking;
+            state.check(Some(0), false, || accepted);
+            state.check(Some(0), true, || panic!("no retry on timeout or rejection"));
+            assert_eq!(state, Parachute::Unconfirmed);
+        }
+    }
+
+    #[test]
+    fn the_island_pad_requires_its_own_purchase_and_clear_pickup_space() {
+        let site = crate::shopisland::SITE;
+        let pad = super::super::islandclear::PAD;
+        assert_eq!(island_candidate(site, false, false), None);
+        assert_eq!(island_candidate(site, true, false), None);
+        assert_eq!(island_candidate(site, true, true), Some(pad));
+        assert_eq!(island_candidate(pad, true, true), None);
+        assert_eq!(island_candidate(pad, false, true), Some(pad));
+        assert_eq!(island_candidate([0.0; 3], false, true), None);
+    }
+
+    #[test]
+    fn landing_search_keeps_expanding_and_streams_each_arc() {
+        let here = [-5552.098, -6568.8457, 0.0];
+        for i in 0..71 {
+            assert_eq!(landing_probe(here, i), (candidate(here, false, i), here));
+        }
+        let mut prev = 86.0;
+        for i in 71..10_000 {
+            let (spot, focus) = landing_probe(here, i);
+            let radius = distance(here, spot);
+            assert!(radius >= prev - 0.002 && radius <= prev + 24.002);
+            assert!(distance(focus, spot) < 60.0);
+            assert_eq!(focus, landing_probe(here, i - (i - 71) % 4).1);
+            prev = radius;
+        }
+        assert!((distance(here, landing_probe(here, 71).0) - 98.0).abs() < 0.01);
+        assert!(prev > 1500.0);
+    }
+
+    #[test]
+    fn cancelling_a_distant_search_restarts_at_pickup() {
+        let mut f = flight();
+        f.phase = Phase::SearchLanding;
+        f.trial = 560;
+        f.abort(123);
+        assert_eq!(f.phase, Phase::Climb);
+        assert_eq!(f.course(), f.pickup);
+        assert_eq!(landing_probe(f.course(), f.trial).0, f.pickup);
     }
 
     #[test]

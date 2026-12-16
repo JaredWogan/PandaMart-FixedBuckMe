@@ -19,6 +19,10 @@ static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
 static WANT: AtomicU64 = AtomicU64::new(0);
 static STATUS: Mutex<String> = Mutex::new(String::new());
 
+/// The company listing and its owner badge, shared with the phone home page.
+pub const PANDAMART: u32 = 0x504d_434f; // PMCO
+pub const CHAIRMAN: &str = "Chairman";
+
 // One poll, including its time, in one atomic load. The ship only reads it
 // during a crossing, so a lost controller must not leave a direction held.
 static WALK: AtomicU64 = AtomicU64::new(0);
@@ -624,6 +628,7 @@ pub fn set_screen(s: Screen) {
         set_reminders(false);
     }
     super::phoneapp::screen_changed();
+    super::menu::hint();
 }
 
 /// A test's flat picture of the phone's screen (`larp_gpu::phonescreen`).

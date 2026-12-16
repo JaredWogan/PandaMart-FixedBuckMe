@@ -44,7 +44,7 @@ const OUTER: [Deck; 6] = [
     Deck { title: "stairs deck", offset: stretch::STAIR_LANDING, z: 36.76, half: [1.25, 3.] },
     Deck { title: "theatre deck", offset: [26.4, 10.4], z: 33.76, half: [1.45, 4.] },
     Deck { title: "deck 14 track", offset: [32.5, 27.3], z: 36.76, half: [6., 1.15] },
-    Deck { title: "sun deck", offset: [-113.4, 10.4], z: 39.76, half: [2.25, 4.35] },
+    Deck { title: "sun deck", offset: stretch::AFT_TERRACE, z: 39.76, half: [2.25, 4.35] },
     Deck { title: "pool deck", offset: [-145.6, 25.2], z: 37.86, half: [5.8, 1.85] },
     // Run 793 measured the pad itself. The 15.76 m point from run
     // 1032 is the lower approach behind it, below the painted H.

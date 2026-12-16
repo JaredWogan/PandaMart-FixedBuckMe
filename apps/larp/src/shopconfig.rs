@@ -67,12 +67,13 @@ pub(crate) const SECTIONS: &[(&str, &str)] = &[
         "fixtures",
         "Things for your homes and garages (Customize). A home's fixture price goes by the home's class:\n\
          budget = Leonida Keys Trailer, Port Gellhorn Motel Room, Motel Suite, Gellhorn Motor Lodge, Little Cuba Upstairs\n\
-         mid = Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House\n\
-         upper = Vice Seven Condo, Key Lento Beach House, Star Point House;\n\
+         mid = Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House, Vice Seven Condo\n\
+         upper = Key Lento Beach House, Star Point House\n\
          luxury = Pegassi Penthouse, Vice Seven Sky Loft.\n\
          0 makes it free.",
     ),
     ("staff", "House staff. The fee is taken once; there is no wage. 0 makes it free."),
+    ("pets", "Pay once per pet at each home. 0 makes it free. Cats and dogs are available at every home. Other pets require an upper or luxury home."),
     ("home_life", "Sleeping, eating, the shower and working out."),
     ("businesses", "Businesses: the price, the takings each in-game day before upgrades, and how long takings wait."),
     ("business_upgrades", "The three upgrades on each business's Upgrades page, and what they do."),
@@ -97,6 +98,12 @@ tunables! {
     HOME_MOTOR_LODGE: "homes" "motor_lodge" 35_000 [0, MONEY] 0 "dollars" "Gellhorn Motor Lodge.";
     HOME_STAR_POINT: "homes" "star_point_house" 1_650_000 [0, MONEY] 0 "dollars" "Star Point House.";
     HOME_CUBA_UPSTAIRS: "homes" "little_cuba_upstairs" 65_000 [0, MONEY] 0 "dollars" "Little Cuba Upstairs.";
+    PRIVATE_ISLAND: "homes" "private_island" 8_500_000 [0, MONEY] 0 "dollars" "Panda Key Private Island.";
+    ISLAND_MANSION: "homes" "island_mansion" 3_500_000 [0, MONEY] 0 "dollars" "Panda Key mansion.";
+    ISLAND_HELIPAD: "homes" "island_helipad" 350_000 [0, MONEY] 0 "dollars" "Panda Key helipad.";
+    ISLAND_DOCK: "homes" "island_dock" 250_000 [0, MONEY] 0 "dollars" "Panda Key private dock.";
+    ISLAND_SECURITY: "homes" "island_security" 450_000 [0, MONEY] 0 "dollars" "Panda Key private security.";
+    ISLAND_GYM: "homes" "island_gym" 150_000 [0, MONEY] 0 "dollars" "Panda Key gym.";
     HOME_SKY_LOFT: "homes" "sky_loft" 1_800_000 [0, MONEY] 0 "dollars" "Vice Seven Sky Loft.";
     HOME_KEY_LENTO_BEACH_HOUSE: "homes" "key_lento_beach_house" 650_000 [0, MONEY] 0 "dollars" "Key Lento Beach House.";
     HOME_VICE_SEVEN_CONDO: "homes" "vice_seven_condo" 850_000 [0, MONEY] 0 "dollars" "Vice Seven Condo.";
@@ -184,12 +191,66 @@ tunables! {
     GARAGE_TOOLS: "fixtures" "garage_tool_cabinet" 1_200 [0, MONEY] 0 "dollars" "Tool cabinet, in a garage.";
     GARAGE_BENCH: "fixtures" "garage_bench_vice" 900 [0, MONEY] 0 "dollars" "Bench vice and grinder, in a garage.";
 
-    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House or Little Cuba Upstairs.";
-    HOUSEKEEPER_UPPER: "staff" "housekeeper_upper" 30_000 [0, MONEY] 0 "dollars" "Housekeeper in Vice Seven Condo, Key Lento Beach House or Star Point House.";
+    HOUSEKEEPER_MID: "staff" "housekeeper_mid" 20_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento House, Bayside Apartment, Watson Bay House, RASPUTIN's vacation home, East Grace House, Vice Seven Condo or Little Cuba Upstairs.";
+    HOUSEKEEPER_UPPER: "staff" "housekeeper_upper" 30_000 [0, MONEY] 0 "dollars" "Housekeeper in Key Lento Beach House or Star Point House.";
     HOUSEKEEPER_LUXURY: "staff" "housekeeper_luxury" 40_000 [0, MONEY] 0 "dollars" "Housekeeper in Pegassi Penthouse or Vice Seven Sky Loft.";
     BUTLER: "staff" "butler" 50_000 [0, MONEY] 0 "dollars" "Butler in Pegassi Penthouse.";
     COOK: "staff" "cook" 30_000 [0, MONEY] 0 "dollars" "Cook in Vice Seven Condo.";
     ROOM_SERVICE: "staff" "room_service" 5_000 [0, MONEY] 0 "dollars" "Room service in Port Gellhorn Motel Room, Motel Suite or Gellhorn Motor Lodge.";
+
+    CAT: "pets" "cat" 1_500 [0, MONEY] 0 "dollars" "Rescue cat.";
+    DOG: "pets" "dog" 3_000 [0, MONEY] 0 "dollars" "Labrador.";
+    MACAW: "pets" "macaw" 15_000 [0, MONEY] 0 "dollars" "Blue-and-yellow macaw.";
+    IGUANA: "pets" "iguana" 10_000 [0, MONEY] 0 "dollars" "Green iguana.";
+    PET_BENGAL_TIGER: "pets" "pet_bengal_tiger" 3_000_000 [0, MONEY] 0 "dollars" "Bengal tiger.";
+    PET_BLACK_PANTHER: "pets" "pet_black_panther" 1_500_000 [0, MONEY] 0 "dollars" "Black panther.";
+    PET_FLORIDA_PANTHER: "pets" "pet_florida_panther" 1_000_000 [0, MONEY] 0 "dollars" "Florida panther.";
+    PET_BOBCAT: "pets" "pet_bobcat" 175_000 [0, MONEY] 0 "dollars" "Bobcat.";
+    PET_BLACK_BEAR: "pets" "pet_black_bear" 750_000 [0, MONEY] 0 "dollars" "Black bear.";
+    PET_POLAR_BEAR: "pets" "pet_polar_bear" 2_500_000 [0, MONEY] 0 "dollars" "Polar bear.";
+    PET_COYOTE: "pets" "pet_coyote" 85_000 [0, MONEY] 0 "dollars" "Coyote.";
+    PET_GOLDEN_FOX: "pets" "pet_golden_fox" 500_000 [0, MONEY] 0 "dollars" "Rare golden fox.";
+    PET_TWO_HEADED_ALLIGATOR: "pets" "pet_two_headed_alligator" 5_000_000 [0, MONEY] 0 "dollars" "Two-headed alligator.";
+    PET_ALLIGATOR: "pets" "pet_alligator" 250_000 [0, MONEY] 0 "dollars" "American alligator.";
+    PET_CROCODILE: "pets" "pet_crocodile" 350_000 [0, MONEY] 0 "dollars" "American crocodile.";
+    PET_CAIMAN: "pets" "pet_caiman" 125_000 [0, MONEY] 0 "dollars" "Spectacled caiman.";
+    PET_BURMESE_PYTHON: "pets" "pet_burmese_python" 95_000 [0, MONEY] 0 "dollars" "Burmese python.";
+    PET_CORN_SNAKE: "pets" "pet_corn_snake" 5_000 [0, MONEY] 0 "dollars" "Corn snake.";
+    PET_KING_SNAKE: "pets" "pet_king_snake" 8_000 [0, MONEY] 0 "dollars" "King snake.";
+    PET_SNAPPING_TURTLE: "pets" "pet_snapping_turtle" 35_000 [0, MONEY] 0 "dollars" "Snapping turtle.";
+    PET_RED_IGUANA: "pets" "pet_red_iguana" 45_000 [0, MONEY] 0 "dollars" "Red iguana.";
+    PET_BEDAZZLED_TORTOISE: "pets" "pet_bedazzled_tortoise" 250_000 [0, MONEY] 0 "dollars" "Bedazzled tortoise.";
+    PET_GERMAN_SHEPHERD: "pets" "pet_german_shepherd" 4_500 [0, MONEY] 0 "dollars" "German shepherd.";
+    PET_ROTTWEILER: "pets" "pet_rottweiler" 5_000 [0, MONEY] 0 "dollars" "Rottweiler.";
+    PET_DOBERMAN: "pets" "pet_doberman" 5_250 [0, MONEY] 0 "dollars" "Doberman.";
+    PET_PIT_BULL: "pets" "pet_pit_bull" 3_000 [0, MONEY] 0 "dollars" "Pit bull.";
+    PET_FRENCH_BULLDOG: "pets" "pet_french_bulldog" 4_500 [0, MONEY] 0 "dollars" "French bulldog.";
+    PET_BOXER: "pets" "pet_boxer" 3_500 [0, MONEY] 0 "dollars" "Boxer.";
+    PET_CHIHUAHUA: "pets" "pet_chihuahua" 2_500 [0, MONEY] 0 "dollars" "Chihuahua.";
+    PET_DACHSHUND: "pets" "pet_dachshund" 2_750 [0, MONEY] 0 "dollars" "Dachshund.";
+    PET_BORDER_COLLIE: "pets" "pet_border_collie" 4_250 [0, MONEY] 0 "dollars" "Border collie.";
+    PET_AUSTRALIAN_SHEPHERD: "pets" "pet_australian_shepherd" 4_500 [0, MONEY] 0 "dollars" "Australian shepherd.";
+    PET_BELGIAN_MALINOIS: "pets" "pet_belgian_malinois" 5_500 [0, MONEY] 0 "dollars" "Belgian Malinois.";
+    PET_POODLE: "pets" "pet_poodle" 3_750 [0, MONEY] 0 "dollars" "Poodle.";
+    PET_YORKSHIRE_TERRIER: "pets" "pet_yorkshire_terrier" 3_250 [0, MONEY] 0 "dollars" "Yorkshire terrier.";
+    PET_MALTESE: "pets" "pet_maltese" 3_500 [0, MONEY] 0 "dollars" "Maltese.";
+    PET_AMERICAN_SHORTHAIR: "pets" "pet_american_shorthair" 2_500 [0, MONEY] 0 "dollars" "American shorthair.";
+    PET_SCARLET_MACAW: "pets" "pet_scarlet_macaw" 22_500 [0, MONEY] 0 "dollars" "Scarlet macaw.";
+    PET_COCKATOO: "pets" "pet_cockatoo" 20_000 [0, MONEY] 0 "dollars" "Cockatoo.";
+    PET_AMAZON_PARROT: "pets" "pet_amazon_parrot" 18_000 [0, MONEY] 0 "dollars" "Amazon parrot.";
+    PET_PARAKEET: "pets" "pet_parakeet" 7_500 [0, MONEY] 0 "dollars" "Parakeet.";
+    PET_CAPUCHIN: "pets" "pet_capuchin" 75_000 [0, MONEY] 0 "dollars" "Capuchin monkey.";
+    PET_CHIMPANZEE: "pets" "pet_chimpanzee" 300_000 [0, MONEY] 0 "dollars" "Chimpanzee.";
+    PET_RHESUS_MONKEY: "pets" "pet_rhesus_monkey" 120_000 [0, MONEY] 0 "dollars" "Rhesus monkey.";
+    PET_PEACOCK: "pets" "pet_peacock" 35_000 [0, MONEY] 0 "dollars" "Peacock.";
+    PET_FLAMINGO: "pets" "pet_flamingo" 30_000 [0, MONEY] 0 "dollars" "Flamingo.";
+    PET_BARN_OWL: "pets" "pet_barn_owl" 25_000 [0, MONEY] 0 "dollars" "Barn owl.";
+    PET_BALD_EAGLE: "pets" "pet_bald_eagle" 150_000 [0, MONEY] 0 "dollars" "Bald eagle.";
+    PET_RIVER_OTTER: "pets" "pet_river_otter" 60_000 [0, MONEY] 0 "dollars" "River otter.";
+    PET_RACCOON: "pets" "pet_raccoon" 15_000 [0, MONEY] 0 "dollars" "Raccoon.";
+    PET_RED_FOX: "pets" "pet_red_fox" 40_000 [0, MONEY] 0 "dollars" "Red fox.";
+    PET_ARMADILLO: "pets" "pet_armadillo" 12_500 [0, MONEY] 0 "dollars" "Armadillo.";
+    PET_RABBIT: "pets" "pet_rabbit" 5_000 [0, MONEY] 0 "dollars" "Rabbit.";
 
     SLEEP_HOURS: "home_life" "sleep_hours" 8 [1, 23] 0 "in-game hours" "How far ahead the wake time starts when you sleep in a bed (Left and Right change it there).";
     MEAL_MINUTES: "home_life" "meal_minutes" 15 [0, 240] 0 "in-game minutes" "Time that passes when you eat at a fridge, have a meal from staff or a drink at a bar.";
@@ -225,6 +286,8 @@ tunables! {
     BIZ_PEEWEES_DAY: "businesses" "peewees_belville_per_day" 4_200 [0, DAILY] 0 "dollars a day" "Peewees - Belville partnership takings.";
     BIZ_SALON_PRICE: "businesses" "salon_belle_price" 50_000 [0, MONEY] 0 "dollars" "Salon Belle partnership.";
     BIZ_SALON_DAY: "businesses" "salon_belle_per_day" 1_600 [0, DAILY] 0 "dollars a day" "Salon Belle partnership takings.";
+    BIZ_PANDAMART_PRICE: "businesses" "pandamart_price" 500_000_000 [0, MONEY] 0 "dollars" "Buy PandaMart outright.";
+    BIZ_PANDAMART_DAY: "businesses" "pandamart_per_day" 2_500_000 [0, DAILY] 0 "dollars a day" "PandaMart dividend paid into BuckMe.";
     TAKINGS_WAIT_DAYS: "businesses" "takings_wait_days" 2 [1, 30] 0 "in-game days" "The most days of takings a business keeps for you to collect.";
 
     UP_BUMP_1: "business_upgrades" "bump_and_grind_coffee_upgrade_1" 3_400 [0, MONEY] 0 "dollars" "Bump & Grind Coffee: Longer opening hours.";
@@ -702,6 +765,27 @@ mod tests {
     }
 
     #[test]
+    fn island_security_and_gym_prices_are_independent_in_old_and_new_files() {
+        let prices = [K::ISLAND_DOCK, K::ISLAND_SECURITY, K::ISLAND_GYM];
+        let old = parse("[homes]\nisland_dock = 123\n");
+        assert!(old.faults.is_empty());
+        assert_eq!(prices.map(|k| old.values[k as usize]), [123., 450_000., 150_000.]);
+        let custom = parse("[homes]\nisland_security = 0\nisland_gym = 12500\n");
+        assert!(custom.faults.is_empty());
+        assert_eq!(prices.map(|k| custom.values[k as usize]), [250_000., 0., 12_500.]);
+    }
+
+    #[test]
+    fn pandamart_terms_are_independent_of_storefronts_and_support_old_files() {
+        let terms = [K::BIZ_PANDAMART_PRICE, K::BIZ_PANDAMART_DAY, K::BIZ_SALON_PRICE];
+        let old = parse("[businesses]\nsalon_belle_price = 19\n");
+        assert_eq!(terms.map(|k| old.values[k as usize]), [500_000_000., 2_500_000., 19.]);
+        let custom = parse("[businesses]\npandamart_price = 1234\npandamart_per_day = 0\n");
+        assert!(custom.faults.is_empty());
+        assert_eq!(terms.map(|k| custom.values[k as usize]), [1_234., 0., 50_000.]);
+    }
+
+    #[test]
     fn every_spec_has_an_independent_price_and_legacy_files_still_work() {
         let mut ini = String::from("[vehicles]\n");
         let mut expected = BTreeMap::new();
@@ -722,6 +806,30 @@ mod tests {
         let priced = parse("BMX=0\nmammatus=$7,654\ncoquette4=12.5\nyakuruna=1_000_000_001\nairbus=1\nairbus=default\n");
         assert_eq!(priced.faults.len(), 3);
         assert_eq!(priced.vehicle_prices, BTreeMap::from([(0x45b721d7,0), (0xcb7d618d,7654), (0xd7bea08e,MONEY as u32)]));
+    }
+
+    #[test]
+    fn pet_prices_are_independent_and_older_settings_keep_the_defaults() {
+        let pets = [K::CAT, K::DOG, K::MACAW, K::IGUANA];
+        let old = parse("[staff]\nbutler = 1\n");
+        assert_eq!(pets.map(|k| old.values[k as usize]), [1_500., 3_000., 15_000., 10_000.]);
+        let custom = parse("[pets]\ncat = 0\ndog = 50\nmacaw = 7500\niguana = 12000\n");
+        assert!(custom.faults.is_empty());
+        assert_eq!(pets.map(|k| custom.values[k as usize]), [0., 50., 7_500., 12_000.]);
+        // Editing an older file must leave every newly added price at its default.
+        let mut overrides = String::from("[pets]\n");
+        let all: Vec<_> = TABLE.iter().filter(|t| t.section == "pets").collect();
+        for (i, pet) in all.iter().enumerate() {
+            if !pets.contains(&pet.id) {
+                assert_eq!(custom.values[pet.id as usize], pet.default);
+            }
+            overrides.push_str(&format!("{} = {i}\n", pet.key));
+        }
+        let edited = parse(&overrides);
+        assert!(edited.faults.is_empty());
+        for (i, pet) in all.iter().enumerate() {
+            assert_eq!(edited.values[pet.id as usize], i as f64);
+        }
     }
 
     #[test]

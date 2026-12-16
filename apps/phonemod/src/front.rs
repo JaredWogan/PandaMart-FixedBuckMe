@@ -132,7 +132,11 @@ fn run(dir: &Path) {
         return;
     }
     match larp_hle::input::install(base) {
-        Ok(()) => {}
+        Ok(()) => {
+            if crate::shopphonepage::enable_test_dnd() {
+                larp_hle::input::set_test_call_clock(crate::shopphonepage::test_call_age);
+            }
+        }
         Err(e) => tracing::warn!("phonemod: input: {e}; the shop page cannot be opened from the pad"),
     }
     if let Ok(d) = std::env::var("PHONEMOD_PANEL_DUMP") {

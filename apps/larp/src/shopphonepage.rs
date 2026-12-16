@@ -14,7 +14,7 @@
 
 use crate::modaddr::Addr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use larp_hle::settings::shop::{self as menu, Screen};
 
@@ -51,6 +51,63 @@ fn closing(stack: &[(u64, u32)], homes: &[u64], kind: u64, view: u64) -> Option<
     }
     let nth = homes.iter().rposition(|&h| h == view)?;
     stack.iter().enumerate().filter(|(_, s)| s.1 == HOME).nth(nth).map(|(i, _)| i)
+}
+
+// Stock UiCallScreen, observed while Pete rings (run 224 and IslandScout).
+// Incoming calls can appear with no phone peek, so track the registration
+// itself. Only the isolated DLL runner installs the pad callback.
+const CALL: u32 = 0xdd43_96c6;
+const CALL_CLASS: u32 = 0x15d1_7818;
+static TEST_DND: AtomicBool = AtomicBool::new(false);
+static CALL_BEGAN: AtomicU64 = AtomicU64::new(0);
+
+fn requested(dnd: Option<&str>) -> bool {
+    dnd == Some("1")
+}
+
+pub(crate) fn enable_test_dnd() -> bool {
+    let dnd = std::env::var("LARP_TEST_DND").ok();
+    if !requested(dnd.as_deref()) { return false; }
+    TEST_DND.store(true, Ordering::Release);
+    tracing::info!("test DND: on, auto-decline only while the stock call screen is active");
+    true
+}
+
+pub(crate) fn test_call_age() -> Option<u64> {
+    let started = CALL_BEGAN.load(Ordering::Acquire);
+    if started == 0 { return None; }
+    crate::shop::now_ms().checked_sub(started)
+}
+
+fn call_screen(hash: u32, class: Option<u64>) -> bool {
+    hash == CALL && class.is_some_and(|c| c as u32 == CALL_CLASS)
+}
+
+// A ringing notification has no home-screen peeks. The last app peek
+// can predate the call by minutes. Preserve only the live call so the
+// matching close can still disarm the test, with a cap for a lost close.
+fn discard_stale_apps(stack: &mut Vec<(u64, u32)>, call_age: Option<u64>) {
+    if call_age.is_some_and(|age| age < 30_000) {
+        stack.retain(|&(_, hash)| hash == CALL);
+    } else {
+        stack.clear();
+    }
+}
+
+fn disarm_call(reason: &str) {
+    let started = CALL_BEGAN.swap(0, Ordering::AcqRel);
+    if started != 0 {
+        let elapsed = crate::shop::now_ms().saturating_sub(started);
+        // Pete rings for about 15.4 s untouched. A view disappearing
+        // on its own or being replaced is not evidence of a rejection.
+        if elapsed >= 12_000 {
+            tracing::warn!("test DND: timeout after {elapsed} ms ({reason}), rejection failed");
+        } else if elapsed > 2600 || reason != "closed" {
+            tracing::warn!("test DND: {reason} after {elapsed} ms, rejection unconfirmed");
+        } else {
+            tracing::info!("test DND: call screen closed after {elapsed} ms");
+        }
+    }
 }
 
 // Observed on Request: Home closes underneath My Vehicles, followed
@@ -131,6 +188,15 @@ fn opened(hash: u32, view: u64) {
         if hash == HOME {
             HOMES.lock().unwrap_or_else(|e| e.into_inner()).push(view);
         }
+        if TEST_DND.load(Ordering::Relaxed) {
+            if hash == CALL && call_screen(hash, kind.checked_add(0x18).and_then(word)) {
+                CALL_BEGAN.store(crate::shop::now_ms().max(1), Ordering::Release);
+                tracing::info!("test DND: call screen registered, declining");
+            } else {
+                // Do not send Back to a newer screen, even if unregister is late.
+                disarm_call("another screen opened");
+            }
+        }
         tracing::info!("phone page: screen {hash:#010x} opened (view type {kind:#x}; {} open)", stack.len());
     }
 }
@@ -163,6 +229,7 @@ fn closed(view: u64) {
         {
             homes.remove(i);
         }
+        if hash == CALL { disarm_call("closed"); }
         tracing::info!("phone page: screen {hash:#010x} closed ({} open)", stack.len());
     }
 }
@@ -218,7 +285,7 @@ pub(crate) fn install_shared(image: usize) {
     }
     // SAFETY: before gameplay, on the verified build. This observer uses
     // the same context and handler ABI as shoprooms' existing observer.
-    match unsafe { shoprooms::observe_phone(image, phone_event as *const () as usize) } {
+    match unsafe { shoprooms::observe_scripts(image, phone_event as *const () as usize) } {
         Ok(()) => {
             phonegrid::enable_shared();
             visephone::enable(true);
@@ -240,7 +307,9 @@ extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
         let original: extern "win64" fn(*mut Context) = std::mem::transmute(handler);
         let Some(c) = SHARED.get() else { return original(ctx) };
         if handler != c.peek && handler != c.open && handler != c.close && handler != c.clear && handler != c.text {
-            return original(ctx);
+            original(ctx);
+            crate::shoprooms::ship_poll(handler);
+            return;
         }
         if ctx.is_null() || (*ctx).args.is_null() || (*ctx).argc < 1 {
             return original(ctx);
@@ -275,6 +344,32 @@ extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dnd_requires_an_explicit_test_switch_and_the_exact_call_view() {
+        assert!(requested(Some("1")));
+        assert!(!requested(Some("true")));
+        assert!(!requested(None));
+        assert!(!requested(Some("0")));
+        assert!(call_screen(CALL, Some(0x5a1_15d1_7818)));
+        assert!(!call_screen(CALL, None));
+        assert!(!call_screen(CALL, Some(0x910d_6a0f)));
+        assert!(!call_screen(HOME, Some(CALL_CLASS as u64)));
+        assert!(!call_screen(MY_VEHICLES, Some(CALL_CLASS as u64)));
+    }
+
+    #[test]
+    fn stale_home_peek_does_not_cancel_a_new_ringing_notification() {
+        let screens = vec![(1, HOME), (2, MY_VEHICLES), (3, CALL)];
+        let mut stack = screens.clone();
+        discard_stale_apps(&mut stack, Some(2));
+        assert_eq!(stack, [(3, CALL)]);
+        discard_stale_apps(&mut stack, Some(30_000));
+        assert!(stack.is_empty());
+        let mut regular = screens;
+        discard_stale_apps(&mut regular, None);
+        assert!(regular.is_empty());
+    }
 
     #[test]
     fn vehicle_close_pair_requires_the_same_top_view() {
@@ -368,8 +463,10 @@ pub(crate) fn tick(image: usize) {
             VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
         }
         if !out && peek != 0 && now > peek + 7000 && !stack.is_empty() {
-            stack.clear();
+            discard_stale_apps(&mut stack, test_call_age());
+            // Only a call can be left, never a home screen.
             HOMES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            if stack.is_empty() { disarm_call("registration lost"); }
         }
         match stack.iter().rposition(|s| s.1 == HOME) {
             _ if !out => Screen::Away,

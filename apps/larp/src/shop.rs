@@ -654,6 +654,10 @@ fn work(original: usize) {
         // SAFETY: as above.
         step(&"shoppacks");
         unsafe { crate::shoppacks::tick(image, original) };
+        // Pets being bought (shoppets.rs).
+        // SAFETY: as above.
+        step(&"shoppets");
+        unsafe { crate::shoppets::tick(image, original) };
         // A yacht's crew being hired (shopyacht.rs).
         // SAFETY: as above.
         step(&"shoprooms::yacht");
@@ -1016,14 +1020,20 @@ pub(crate) fn install(image: usize) -> bool {
         list.extend(homes);
         list.extend(crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_deed(w.key))
             .map(|w| Entry { key: w.key, name: w.name.into() }));
+        if crate::shopisland::listed() {
+            list.push(Entry { key: crate::shopisland::KEY, name: crate::shopisland::NAME.into() });
+            list.extend(crate::shopisland::UPGRADES.iter().map(|&(key, name, _)| Entry { key, name: name.into() }));
+        }
         // The mod's businesses after the homes (business.rs), then the drug
         // empire's rows (shopempire.rs; listed once a business is owned).
         list.extend(crate::business::BUSINESSES.iter().map(|b| Entry { key: b.key, name: crate::business::row_name(b) }));
+        list.push(Entry { key: menu::PANDAMART, name: "PandaMart".into() });
         list.extend(crate::shopempire::rows());
         // The main home's rows (shopstash.rs).
         list.extend(crate::shopstash::rows());
         // The homes' packs: fixtures bought for an owned home (shoppacks.rs).
         list.extend(crate::shoppacks::rows());
+        list.extend(crate::shoppets::rows());
         // The businesses' privacy switches (business.rs).
         list.extend(crate::business::privacy_rows());
         // The yachts' crew rows (shopyacht.rs).
@@ -1107,6 +1117,7 @@ pub(crate) fn install(image: usize) -> bool {
             crate::shopphonepage::install_shared(image);
         } else {
             crate::shopphonepage::install(image);
+            crate::shoprooms::observe_voyages(image);
             let at = image + PHONE_PEEK_AT;
             // SAFETY: as above, for the UI event read.
             if let Err(e) = unsafe { larp_loader::detour_found(at, at + 0x30, phone_peek as *const () as usize, &PHONE_PEEK_ORIGINAL) } {
@@ -1252,6 +1263,8 @@ pub(crate) mod registration;
 mod removal;
 #[path = "shopgarageui.rs"]
 pub(crate) mod garage_ui;
+#[path = "shopwaypoint.rs"]
+pub(crate) mod waypoint;
 
 use crate::shoprooms::hangar;
 
@@ -1580,6 +1593,12 @@ fn buy_tick() {
                 if idle { HOUSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop() } else { None }
             });
             if let Some(key) = wanted {
+                // Navigation never reaches the purchase or vehicle request paths.
+                if waypoint::is_ours(key) {
+                    drop(guard);
+                    waypoint::mark(image, key);
+                    return;
+                }
                 if garage_ui::is_ours(key) {
                     drop(guard);
                     garage_ui::act(image, ORIGINAL.load(Ordering::Acquire), key, now);
@@ -1614,6 +1633,22 @@ fn buy_tick() {
                 }
                 if crate::shopstash::is_ours(key) {
                     crate::shopstash::ask(key);
+                    return;
+                }
+                if key == crate::shopisland::SELL {
+                    crate::shopisland::sell();
+                    return;
+                }
+                if key == crate::shopisland::MARK {
+                    crate::shopisland::mark(image);
+                    return;
+                }
+                if let Some(reason) = crate::shopisland::refusal(key) {
+                    menu::status(reason);
+                    return;
+                }
+                if crate::shoppets::is_ours(key) {
+                    crate::shoppets::ask(key);
                     return;
                 }
                 if crate::shoppacks::is_ours(key) {
@@ -1769,7 +1804,7 @@ fn buy_tick() {
 /// $400,000, the other account $85,000, the wallet $20,000): the beach house,
 /// the condo and the penthouse are beyond it there.
 /// The prices are shopconfig's (pandamart.ini).
-pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 15] = [
+pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 16] = [
     (0x3bbf_01dd, crate::shopconfig::K::HOME_LEONIDA_KEYS_TRAILER),
     (0x16aa_abe0, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_ROOM),
     (0x85e7_36e9, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_SUITE),
@@ -1782,6 +1817,7 @@ pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 15] = [
     (crate::shopentry::SKY_LOFT, crate::shopconfig::K::HOME_SKY_LOFT),
     (crate::shopentry::STAR_POINT, crate::shopconfig::K::HOME_STAR_POINT),
     (crate::shopentry::CUBA_UPSTAIRS, crate::shopconfig::K::HOME_CUBA_UPSTAIRS),
+    (crate::shopisland::KEY, crate::shopconfig::K::PRIVATE_ISLAND),
     (0xcb30_8c9e, crate::shopconfig::K::HOME_KEY_LENTO_BEACH_HOUSE),
     (0x5c9c_70e7, crate::shopconfig::K::HOME_VICE_SEVEN_CONDO),
     (0x01c6_75fb, crate::shopconfig::K::HOME_PEGASSI_PENTHOUSE),
@@ -1818,6 +1854,7 @@ pub(crate) const GARAGE_PRICES: [(u32, crate::shopconfig::K); 22] = [
 /// if it has one.
 pub(crate) fn home_price(key: u32) -> Option<u32> {
     HOME_PRICES.iter().chain(GARAGE_PRICES.iter()).find(|h| h.0 == key).map(|h| crate::shopconfig::money(h.1))
+        .or_else(|| crate::shopisland::upgrade(key).map(|(_, price)| crate::shopconfig::money(price)))
 }
 
 /// Vehicles the title never sells, lent the Sultan's cost (`lend_costs`):
@@ -3007,7 +3044,7 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
         let mut added = 0;
         for e in menu::catalog() {
             // The mod's businesses and empire rows are no items of the title.
-            if !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
+            if !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
                 let mut new = if HOUSES.contains(&e.key) { house } else { car };
                 new[..4].copy_from_slice(&e.key.to_le_bytes());
                 all.push(new);

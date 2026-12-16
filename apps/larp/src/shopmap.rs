@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::shop::call;
+use crate::{shop::call, shopisland};
 
 const BLIP_ADD_FOR_COORDS: Addr = Addr(0x44b_bfe0);
 const ADD_MODIFIER: Addr = Addr(0x44b_c2f0);
@@ -68,7 +68,7 @@ const OBJECTIVE_STYLE: u32 = crate::shop::joaat(b"blip_style_objective");
 const RESERVE: usize = 32;
 // All homes, partnerships, operations, buyers, the airfield and a marked
 // bay can be present together. Keep the title's own reserve unchanged.
-const LIMIT: usize = 44;
+fn limit() -> usize { 44 + shopisland::listed() as usize }
 const BATCH: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,6 +166,15 @@ fn airfield_marker(owned: bool) -> Marker {
     use crate::shoprooms::hangar::{AIRFIELD, PICKUP};
     let pin = Want { key: AIRFIELD, at: PICKUP, sprite: crate::business::SPRITE, label: 0 };
     Marker::new(pin, "Northern Airfield & Hangar", if owned { Status::Owned } else { Status::ForSale })
+}
+
+// Keep the island pin distinct from the pilot's waypoint. Only read the deed
+// when it is listed, so no door lock is needed while holding map state.
+fn island_marker(owned: impl FnOnce(u32) -> bool) -> Option<Marker> {
+    if !shopisland::listed() { return None; }
+    let pin = Want { key: shopisland::KEY, at: shopisland::SITE, sprite: HOME_SPRITE, label: 0 };
+    let status = if owned(pin.key) { Status::Owned } else { Status::ForSale };
+    Some(Marker::new(pin, shopisland::NAME, status))
 }
 
 fn catalog(mut all: Vec<Marker>) -> Vec<Marker> {
@@ -325,7 +334,7 @@ fn pool_usage(image: usize) -> Option<(usize, usize)> {
 
 fn allowance(pool: Option<(usize, usize)>, ours: usize) -> usize {
     let Some((live, slots)) = pool else { return 0 };
-    slots.saturating_sub(live).saturating_sub(RESERVE).min(LIMIT.saturating_sub(ours)).min(BATCH)
+    slots.saturating_sub(live).saturating_sub(RESERVE).min(limit().saturating_sub(ours)).min(BATCH)
 }
 
 fn place(v: [f32; 3]) -> [u64; 2] {
@@ -459,6 +468,7 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
             if s.homes_generation == Some(generation) {
                 wanted.extend(home_markers(&s.homes));
             }
+            wanted.extend(island_marker(crate::shopentry::owned));
             wanted.push(airfield_marker(crate::shoprooms::hangar::owned()));
             wanted.extend(crate::business::wanted_blips());
             wanted.extend(crate::shopempire::wanted_blips());
@@ -579,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn island_uses_one_home_pin_only_when_listed() {
+        if !shopisland::listed() {
+            assert!(island_marker(|_| unreachable!()).is_none());
+            return;
+        }
+        let sale = island_marker(|_| false).unwrap();
+        let owned = island_marker(|key| key == shopisland::KEY).unwrap();
+        assert_eq!(sale.pin.sprite, HOME_SPRITE);
+        assert_eq!(sale.name, format!("{} (For sale)", shopisland::NAME));
+        assert_eq!(owned.name, format!("{} (Owned)", shopisland::NAME));
+        assert!(sale.same_pin(&owned));
+        assert_ne!(sale.visibility(), owned.visibility());
+        assert_eq!(catalog(vec![sale, owned.clone()]), [owned]);
+    }
+
+    #[test]
     fn homes_follow_the_door_table_including_the_vacation_home() {
         let homes = home_markers(&[]);
         let count = crate::shopentry::WAYS.iter().filter(|way| crate::shopentry::is_home(way)).count();
@@ -593,6 +619,16 @@ mod tests {
         assert!(updated[0].same_pin(&homes[0]));
         assert!(updated[0].name.ends_with("(Owned)"));
         assert!(homes[0].name.ends_with("(For sale)"));
+    }
+
+    #[test]
+    fn condo_marker_stays_at_the_lobby_after_purchase() {
+        let listings = home_markers(&[]);
+        let condo = listings.iter().find(|m| m.pin.key == crate::shopentry::VICE_SEVEN_CONDO).unwrap();
+        let [x, y, z] = condo.pin.at;
+        assert_eq!([x, y], [-1050.49, -1049.05]);
+        assert!((z - 1.56).abs() < 0.001);
+        assert!(home_markers(&[condo.pin]).iter().any(|m| m.same_pin(condo) && m.status == Status::Owned));
     }
 
     #[test]
@@ -614,6 +650,7 @@ mod tests {
     #[test]
     fn all_sites_fit_alongside_buyers_and_a_marked_bay() {
         let mut markers = home_markers(&[]);
+        markers.extend(island_marker(|_| false));
         let home_count = markers.len();
         let businesses = crate::business::business_markers(&vec![false; crate::business::BUSINESSES.len()]);
         for (business, marker) in crate::business::BUSINESSES.iter().zip(&businesses) {
@@ -639,13 +676,14 @@ mod tests {
         markers.push(Marker::new(bay, "Bay 4", Status::Destination));
         let total = home_count + crate::business::BUSINESSES.len() + crate::shopempire::OPS.len() + buyers + 2;
         assert_eq!(catalog(markers).len(), total);
-        assert!(total <= LIMIT);
+        assert!(total <= limit());
     }
 
     #[test]
     fn full_map_listings_use_the_stock_property_style_in_the_native_call() {
         let mut sites = home_markers(&[]);
         assert_eq!(sites.len(), 15);
+        sites.extend(island_marker(|_| false));
         let home_count = sites.len();
         let businesses = crate::business::BUSINESSES.len();
         sites.push(airfield_marker(false));
@@ -731,7 +769,7 @@ mod tests {
         assert_eq!(allowance(Some((100, 99)), 0), 0);
         assert_eq!(allowance(Some((100, 100 + RESERVE)), 0), 0);
         assert_eq!(allowance(Some((100, 102 + RESERVE)), 0), 2);
-        assert_eq!(allowance(Some((100, 1000)), LIMIT - 1), 1);
+        assert_eq!(allowance(Some((100, 1000)), limit() - 1), 1);
         assert_eq!(allowance(Some((100, 1000)), 0), BATCH);
     }
 }
