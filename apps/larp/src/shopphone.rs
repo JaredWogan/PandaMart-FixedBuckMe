@@ -207,6 +207,18 @@ pub(crate) fn install() {
     // default Buy button, including on actions with no vehicle selected.
     let mut initial = Vec::new();
     for e in menu::catalog() {
+        if e.key == crate::shopisland::KEY {
+            crate::shopisland::details(&dir, &mut details);
+            crate::shopisland::live(&mut initial);
+            continue;
+        }
+        if crate::shopisland::upgrade(e.key).is_some() {
+            continue;
+        }
+        if crate::shoppets::is_ours(e.key) {
+            crate::shoppets::details(e.key, &mut details);
+            continue;
+        }
         if let Some(d) = crate::shop::garage_ui::detail(e.key) {
             initial.push((e.key, menu::Live { disabled: true, price: Some("Loading".into()), ..Default::default() }));
             details.push((14, d));
@@ -287,6 +299,9 @@ pub(crate) fn install() {
             // as buttons on the summary's page (shopguards.rs).
             parent = page;
             (10, about, "guards")
+        } else if e.key == menu::PANDAMART {
+            initial.push((e.key, crate::business::company_live(None)));
+            (8, crate::business::company_terms(), "buildings")
         } else if let Some(b) = crate::business::BUSINESSES.iter().find(|b| b.key == e.key) {
             let daily = u64::from(b.per_day());
             let earnings = if daily == 0 {
@@ -346,6 +361,7 @@ pub(crate) fn install() {
         let summary_row = (crate::shopempire::is_ours(e.key) && e.key & 0xfff0 == 0xfff0) || crate::shoppacks::is_ours(e.key) || crate::shopstash::is_ours(e.key) || crate::business::is_privacy(e.key)
             || (crate::shoprooms::guards::is_ours(e.key) && !dir.join("guards").join(format!("{:08x}.png", e.key)).exists())
             || (crate::business::upgrades::is_ours(e.key) && crate::business::upgrades::page_of(e.key).is_none())
+            || e.key == menu::PANDAMART
             || crate::shoprooms::yacht::is_ours(e.key)
             || crate::shoprooms::cruise::is_pack(e.key)
             || crate::shoprooms::cruise::is_dest(e.key)
@@ -381,7 +397,7 @@ pub(crate) fn install() {
         // and two unnamed garages' keys are not known for their pictures.)
         let picture = picture.filter(|p| p.exists() || std::env::var_os("LARP_SHOP_PICTURES_STRICT").is_some());
         // The names without the panel's prefixes and prices.
-        let name = if e.key == hangar::AIRFIELD {
+        let name = if e.key == hangar::AIRFIELD || e.key == menu::PANDAMART {
             Some(e.name.clone())
         } else if crate::shopempire::is_ours(e.key) {
             let op = (e.key >> 4 & 0xfff) as usize;
@@ -400,6 +416,10 @@ pub(crate) fn install() {
         let picture2 = ((homes.iter().any(|h| h.0 == e.key) || crate::business::is_business(e.key)) && inside.exists()).then_some(inside);
         details.push((group, Detail { key: e.key, group: GROUPS[group].0.to_owned(), icon: GROUPS[group].1, about, picture, parent, name, picture2 }));
     }
+    // Append navigation after existing actions so purchase and management
+    // buttons keep their order, including the lot's parked vehicle browser.
+    crate::shop::waypoint::install(&mut details);
+    crate::shop::waypoint::live(&mut initial);
     // In the groups' order (the app lists groups in the order of their
     // first detail).
     details.sort_by_key(|(g, _)| *g);
@@ -410,6 +430,9 @@ pub(crate) fn install() {
     tracing::info!("shop phone: {} rows described, {found} with a picture in {}", details.len(), dir.display());
     let (manager, hidden) = crate::shop::garage_ui::live();
     initial.extend(manager);
+    let (pets, pet_hidden) = crate::shoppets::live();
+    initial.extend(pets);
+    menu::set_hidden_part("pets", pet_hidden);
     menu::set_hidden_part("vehicle_manager", hidden);
     menu::set_live(initial, menu::money_now());
     menu::describe(details.into_iter().map(|(_, d)| d).collect());
@@ -514,6 +537,14 @@ pub(crate) fn tick(image: usize, handler: usize) {
     for e in menu::catalog() {
         if crate::shop::garage_ui::is_ours(e.key)
             || crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) {
+            continue;
+        }
+        if let Some(price) = crate::shoppets::price(e.key) {
+            prices.push((e.key,u64::from(price)));
+            continue;
+        }
+        if e.key == menu::PANDAMART {
+            prices.push((e.key, u64::from(crate::business::company_price())));
             continue;
         }
         if let Some(b) = crate::business::BUSINESSES.iter().find(|b| b.key == e.key) {
@@ -866,7 +897,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
         if inventory & 0xffff_fff0 != 0xc000_0000 {
             return;
         }
-        (inventory, crate::shopempire::phone_view(), crate::business::phone_view(image))
+        (inventory, crate::shopempire::phone_view(), crate::business::phone_accounts(image))
     };
     let mut live: Vec<(u32, menu::Live)> = Vec::new();
     let homes: Vec<u32> = crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_home(w)).map(|w| w.key).collect();
@@ -877,7 +908,14 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     for e in menu::catalog() {
         if crate::shop::garage_ui::is_ours(e.key) || crate::shopvalet::vehicle_key(e.key).is_some()
             || crate::shoprooms::rides::is_ours(e.key) { continue; }
-        if crate::shopempire::is_ours(e.key) || crate::business::is_business(e.key) || crate::shoppacks::is_ours(e.key) || crate::shoprooms::yacht::is_ours(e.key) {
+        if crate::shoppets::is_ours(e.key) || crate::shopempire::is_ours(e.key) || crate::business::is_business(e.key) || crate::shoppacks::is_ours(e.key) || crate::shoprooms::yacht::is_ours(e.key) {
+            continue;
+        }
+        if e.key == crate::shopisland::KEY {
+            crate::shopisland::live(&mut live);
+            continue;
+        }
+        if crate::shopisland::upgrade(e.key).is_some() {
             continue;
         }
         // The deed and aircraft belong to the save, outside the game's road garages.
@@ -937,7 +975,12 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     }
     menu::set_hidden_part("valet", valet_hidden);
     live.extend(crate::shoprooms::rides::live());
-    for (key, owned, takings) in businesses.unwrap_or_default() {
+    let (stores, company) = businesses.map_or_else(
+        || (Vec::new(), crate::business::company_live(None)),
+        |accounts| (accounts.stores, accounts.company),
+    );
+    live.push((menu::PANDAMART, company));
+    for (key, owned, takings) in stores {
         if owned {
             live.push((
                 key,
@@ -1034,6 +1077,9 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     let (packs, hidden) = crate::shoppacks::live();
     live.extend(packs);
     menu::set_hidden_part("packs", hidden);
+    let (pets, hidden) = crate::shoppets::live();
+    live.extend(pets);
+    menu::set_hidden_part("pets", hidden);
     // The businesses' privacy switches, likewise.
     let (privacy, hidden) = crate::business::privacy_live();
     live.extend(privacy);
@@ -1068,6 +1114,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     menu::set_hidden_part("lot", hidden);
     // The bribes' price for the stars now and the look-away's time left.
     live.extend(crate::shoprooms::bribes::live());
+    crate::shop::waypoint::live(&mut live);
     let payable = MONEY.load(Ordering::Relaxed);
     menu::set_live(live, (payable != u64::MAX).then_some(payable as i64));
 }

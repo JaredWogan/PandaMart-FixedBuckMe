@@ -126,6 +126,7 @@ fn owners_lines() -> Vec<String> {
     lines.extend(crate::shopstash::save_lines());
     lines.extend(crate::shopentry::save_deed());
     lines.extend(crate::shoprooms::fixture_save_lines());
+    lines.extend(crate::shoppets::save_lines());
     lines.extend(crate::shoprooms::yacht::save_lines());
     lines.extend(crate::shoprooms::cruise::save_lines());
     lines.extend(crate::shoprooms::guards::save_lines());
@@ -443,6 +444,7 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     crate::shopstash::restore(&lines);
     crate::shopentry::restore_deed(&lines);
     crate::shoprooms::fixture_restore(&lines);
+    crate::shoppets::restore(&lines);
     crate::shoprooms::yacht::restore(&lines);
     crate::shoprooms::cruise::restore(&lines);
     crate::shoprooms::guards::restore(&lines);
@@ -552,9 +554,13 @@ pub(crate) unsafe fn tick(image: usize, handler: usize, now: u64) {
     s.ped = me;
     let stable = s.noticed.is_none();
     drop(s);
+    // Resolve physical safe interactions against the same idle cash sample
+    // and save guard used for daily business deposits.
+    let collect = crate::shopisland::listed()
+        && unsafe { crate::shoprooms::islandcollect::prompt(image, me, stable, now) };
     // A sample of (cash, state) when they agree: no request out.
     let ended = crate::shopmoney::ended();
-    if READY.load(Ordering::Acquire) && (now >= SAMPLE_NEXT.load(Ordering::Relaxed) || ended != SAMPLE_ENDED.load(Ordering::Relaxed)) && crate::shopmoney::idle() {
+    if READY.load(Ordering::Acquire) && (collect || now >= SAMPLE_NEXT.load(Ordering::Relaxed) || ended != SAMPLE_ENDED.load(Ordering::Relaxed)) && crate::shopmoney::idle() {
         // A native save may have captured the cash just before a deposit.
         // Keep both observations until its callback can choose by cash.
         // Never wait on the saving thread from a game native.
@@ -565,7 +571,9 @@ pub(crate) unsafe fn tick(image: usize, handler: usize, now: u64) {
         unsafe {
             let all = crate::shopmoney::stacks(image, inventory);
             sample(image, inventory, &all);
-            if stable && let Some(after) = crate::business::deposit_due(image, inventory, &all, now) {
+            if stable && collect && let Some(after) = crate::shoprooms::islandcollect::deposit(image, inventory, &all, now) {
+                sample(image, inventory, &after);
+            } else if stable && let Some(after) = crate::business::deposit_due(image, inventory, &all, now) {
                 sample(image, inventory, &after);
             }
         }

@@ -2,21 +2,98 @@
 //! Apply only already checked motion between those commands. All pieces
 //! of a moving floor, the passenger and the car share one frame sample.
 use super::Walk;
+use super::super::cruise::HelmOrder;
+
+// Fraction of a missed update still to pay after each callback.
+// Average two nine-step payouts, starting two updates apart. This
+// softens both edges of a burst without retaining a permanent offset.
+const RECOVERY: [f32; 10] = [17., 16., 14., 12., 10., 8., 6., 4., 2., 1.];
+
+#[derive(Clone, Copy, Default)]
+struct Increment {
+    delta: [f32; 3],
+    cruise: f32,
+    extra: f32,
+}
+
+impl Increment {
+    fn remaining(self, age: usize) -> f32 {
+        let k = (age + 1) as f32;
+        let slow = (1. - k / 6.).max(0.);
+        let regular = (1. - k / 5.).max(0.);
+        let delayed = RECOVERY[age] / 18.;
+        slow * (1. - self.cruise) + regular * (self.cruise - self.extra) + delayed * self.extra
+    }
+}
+
+const OPEN_RADIUS: f32 = 200.;
+const TURN_DPS: f32 = 2.15;
+const RUDDER_DPS2: f32 = 0.65;
+
+// At the wheel the native boat still supplies propulsion, brake and
+// reverse. Constrain its fast powerboat yaw before placing the ship.
+#[derive(Default)]
+pub(super) struct Wheel {
+    until: u64,
+    cap: f32,
+    last: Option<([f32; 3], f32, u64)>,
+    rate: f32,
+}
+
+impl Wheel {
+    pub(super) fn step(&mut self, p: [f32; 3], h: f32, right: f32, speed: f32, now: u64) -> Option<(f32, f32)> {
+        let (prev, old, at) = self.last.replace((p, h, now))?;
+        let elapsed = now.saturating_sub(at);
+        if !speed.is_finite() || elapsed == 0 || elapsed > 250 {
+            self.rate = 0.;
+            return None;
+        }
+        let dt = elapsed.min(80) as f32 * 0.001;
+        let (s, c) = old.sin_cos();
+        let advance = (p[1] - prev[1]) * c - (p[0] - prev[0]) * s;
+        let (s, c) = (h - old).sin_cos();
+        let native = s.atan2(c);
+        let signed = if advance.abs() > 0.0001 {
+            speed.clamp(0., self.cap).copysign(advance)
+        } else { 0. };
+        let lock = if right.is_finite() && right.abs() > 0.18 {
+            -((right.abs() - 0.18) / 0.82).min(1.) * right.signum() * signed.signum()
+        } else {
+            // Keyboard or remapped controls can turn the boat without
+            // a stick sample. Discard small wave-induced course changes.
+            let native_rate = (native / dt).to_degrees();
+            ((native_rate.abs() - 4.) / 28.).clamp(0., 1.) * native_rate.signum()
+        };
+        let limit = (signed.abs() / OPEN_RADIUS).min(TURN_DPS.to_radians());
+        let change = RUDDER_DPS2.to_radians() * dt;
+        self.rate += (lock * limit - self.rate).clamp(-change, change);
+        let arc = (advance.abs() / OPEN_RADIUS).min(limit * dt);
+        let delta = (self.rate * dt).clamp(-arc, arc);
+        let next = (old + delta).rem_euclid(std::f32::consts::TAU);
+        self.last = Some((p, next, now));
+        ((native - delta).abs() > 1e-6 || speed > self.cap).then_some((next, signed))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Motion {
+    wheel: Option<Wheel>,
     stride: Option<(Walk, Option<Walk>, Walk)>,
     sent: u64,
     span: u64,
-    rudder: Option<(f32, f32, u64)>,
-    frame: u64,
+    rudder: Option<(HelmOrder, u64)>,
+    fix: Option<([f32; 3], u64)>,
+    yaw_rate: f32,
     sample_frame: Option<u32>,
     fallback_at: u64,
     missed_frames: u64,
     helm: Option<(u32, [f32; 3], f32)>,
-    recent: [[f32; 3]; 5],
+    recent: [Increment; RECOVERY.len()],
     input: Option<([f32; 2], u64)>,
+    settle_until: u64,
+    stop_reads: u64,
     idle: Option<(Walk, f32, u64)>,
+    planted: bool,
     facing: Option<(f32, f32)>,
 }
 
@@ -106,16 +183,15 @@ impl Motion {
         (-120. - pad..=-103. + pad).contains(&f) && (-3. - pad..=5. + pad).contains(&r)
     }
 
-    // Average six *accepted* poses. Spreading each physical increment over
-    // six callbacks also damps irregular physics ticks with consecutive IDs.
-    // Store short deltas in hull-independent world axes, avoiding sums of
-    // large map coordinates and interpolation through north. This is a
-    // finite history: after five still frames there is exactly zero debt.
+    // Distribute each physical increment once. At cruising speed
+    // separate the extra travel across a missing callback from the
+    // normal stride. Use identical weights for translation and yaw,
+    // including across north. Never interpolate the passenger's input.
     pub(super) fn display_pose(&mut self, b: [f32; 3], h: f32) -> ([f32; 3], f32) {
         let old = self.helm;
         self.helm = self.sample_frame.map(|id| (id, b, h));
         let Some((id, (previous, at, yaw))) = self.sample_frame.zip(old) else {
-            self.recent = [[0.; 3]; 5];
+            self.recent.fill(Increment::default());
             return (b, h);
         };
         let gap = id.wrapping_sub(previous);
@@ -124,14 +200,24 @@ impl Motion {
         let turn = s.atan2(c);
         // Never sweep the ship across a teleport or a long stall.
         if !(1..=5).contains(&gap) || dx.hypot(dy) > 1.25 || turn.abs() > 2_f32.to_radians() {
-            self.recent = [[0.; 3]; 5];
+            self.recent.fill(Increment::default());
             return (b, h);
         }
+        // Leave the initial push and tight, low-speed turns on the
+        // six-sample filter. Crossfade from 6 to 10.5 cm per game frame.
+        let stride = dx.hypot(dy) / gap as f32;
+        let cruise = if self.recent[0].delta == [0.; 3] { 0. }
+            else { ((stride - 0.06) / 0.045).clamp(0., 1.) };
         self.recent.rotate_right(1);
-        self.recent[0] = [dx, dy, turn];
-        let lag = |axis: usize| self.recent.iter().enumerate()
-            .map(|(i, step)| step[axis] * (5 - i) as f32).sum::<f32>() / 6.;
-        let (x, y, angle) = (lag(0), lag(1), lag(2));
+        self.recent[0] = Increment {
+            delta: [dx, dy, turn], cruise, extra: cruise * (1. - 1. / gap as f32),
+        };
+        let mut lag = [0.; 3];
+        for (i, step) in self.recent.iter().enumerate() {
+            let weight = step.remaining(i);
+            for (v, d) in lag.iter_mut().zip(step.delta) { *v += d * weight; }
+        }
+        let [x, y, angle] = lag;
         // Bound both axes together, inside the 3 m / 5 degree helm guard.
         // Do not interpolate the floor height or any local controller step.
         let scale = (x.hypot(y) / 1.35).max(angle.abs() / 3.0_f32.to_radians()).max(1.);
@@ -141,11 +227,27 @@ impl Motion {
     // Hysteresis at the edge of the walk dead zone, then a short low pass
     // for small thumb tremors. Never delay a new intent, stop or reversal.
     pub(super) fn walk_input(&mut self, raw: [f32; 2], now: u64, active: bool) -> [f32; 2] {
+        if now > self.stop_reads { self.stop_reads = 0; }
         let prev = self.input.take().filter(|(_, t)| now.saturating_sub(*t) <= 75);
         let radius = raw[0].hypot(raw[1]);
         if !active || !radius.is_finite() || radius <= 0.18 || (prev.is_none() && radius < 0.205) {
+            // Stop local travel immediately. Let the slow-walk stop
+            // finish turning the player before adding idle deck yaw.
+            if !active {
+                self.settle_until = 0;
+                self.stop_reads = 0;
+            } else if let Some((v, _)) = prev {
+                // Follow both running and slow stops. Extra read callbacks
+                // do not change the heading or the duration of the stop.
+                self.stop_reads = now + 2600;
+                if v[0].hypot(v[1]) < 0.96 {
+                    self.settle_until = now + 1350;
+                }
+            }
             return [0.; 2];
         }
+        self.settle_until = 0;
+        self.stop_reads = 0;
         let mut out = raw;
         if let Some((v, t)) = prev {
             let change = (raw[0] - v[0]).hypot(raw[1] - v[1]);
@@ -173,6 +275,7 @@ impl Motion {
     // The moving floor supplies translation. Add just its change in yaw
     // to a stationary passenger. Release on movement or loss of contact.
     pub(super) fn deck_turn(&mut self, walk: Walk, h: f32, now: u64, grounded: bool, stick: [f32; 2]) -> Option<f32> {
+        self.planted = false;
         let previous = self.idle.take();
         let pending = self.facing.take();
         if !grounded || !h.is_finite() || !walk.rise.is_finite() || walk.rise.abs() > 0.001
@@ -186,8 +289,26 @@ impl Motion {
         let (sin, cos) = (h - old).sin_cos();
         let delta = sin.atan2(cos);
         if delta.abs() > 1_f32.to_radians() { return None; }
+        // Two grounded samples on the same support with no input.
+        // Apply only during a live voyage, never on a lift or a step.
+        self.planted = !walk.riding && walk.support.is_some()
+            && self.rudder.is_some_and(|(_, until)| now <= until);
+        // Do not submit a competing desired heading while a decelerating
+        // player is still turning into their idle stance. Keep horizontal
+        // carriage live and resume from the new facing without a catch-up.
+        if now < self.settle_until { return None; }
         self.facing = pending;
         (delta.abs() > 1e-6).then_some(delta)
+    }
+
+    pub(super) fn planted(&self) -> bool { self.planted }
+
+    pub(super) fn stop_reads_until(&self) -> u64 {
+        if self.planted { self.stop_reads } else { 0 }
+    }
+
+    pub(super) fn settling(&self, now: u64) -> bool {
+        self.planted && now < self.settle_until
     }
 
     pub(super) fn publish(&mut self, applied: &mut Option<Walk>, goal: Option<Walk>, now: u64) {
@@ -247,28 +368,73 @@ impl Motion {
         *applied = Some(to);
     }
 
-    pub(super) fn steer(&mut self, order: Option<(f32, f32)>, now: u64) {
-        if self.rudder.is_none() {
-            self.frame = now;
+    pub(super) fn at_wheel(&mut self, cap: f32, now: u64) {
+        if self.wheel.as_ref().is_none_or(|wheel| now > wheel.until) {
+            self.steer(None, now);
+            self.wheel = Some(Wheel::default());
         }
-        self.rudder = order.filter(|(a, v)| a.is_finite() && v.is_finite())
-            .map(|(a, v)| (a, v, now + 250));
+        if let Some(wheel) = self.wheel.as_mut() {
+            wheel.cap = cap;
+            wheel.until = now + 250;
+        }
     }
 
-    pub(super) fn turn(&mut self, heading: f32, now: u64) -> Option<(f32, f32)> {
-        let (aim, speed, until) = self.rudder?;
+    pub(super) fn wheel(&mut self, now: u64) -> Option<&mut Wheel> {
+        self.wheel.as_mut().filter(|wheel| now <= wheel.until)
+    }
+
+    pub(super) fn steer(&mut self, order: Option<HelmOrder>, now: u64) {
+        self.wheel = None;
+        let next = order.filter(|o| o.aim.is_finite() && o.speed.is_finite() && o.speed > 0.
+            && o.radius.is_finite() && o.radius > 0.);
+        if next.is_none() || self.rudder.is_none_or(|(_, until)| now > until) {
+            self.fix = None;
+            self.yaw_rate = 0.;
+        }
+        self.rudder = next.map(|o| (o, now + 250));
+    }
+
+    pub(super) fn steering_until(&self) -> u64 {
+        self.rudder.map_or(0, |(_, until)| until)
+    }
+
+    pub(super) fn turn(&mut self, point: [f32; 3], heading: f32, now: u64) -> Option<(f32, f32)> {
+        let (order, until) = self.rudder?;
         if now > until {
-            self.rudder = None;
+            self.steer(None, now);
             return None;
         }
-        // Preserve the observed turn rate on the promenade regardless
-        // of temporary changes to the maker's callback frequency.
-        let dt = now.saturating_sub(self.frame).min(50);
-        self.frame = now;
-        let limit = 5_f32.to_radians() * dt as f32 / 1000.;
-        let (s, c) = (aim - heading).sin_cos();
-        let delta = s.atan2(c).clamp(-limit, limit);
-        (delta.abs() > 1e-6).then_some((heading + delta, speed))
+        let (last, at) = self.fix.replace((point, now))?;
+        let dt = now.saturating_sub(at).min(80) as f32 * 0.001;
+        let (s, c) = heading.sin_cos();
+        let advance = (point[1] - last[1]) * c - (point[0] - last[0]) * s;
+        // Measure headway at the physical drive point, never from the
+        // commanded speed. No steering from bobbing, sliding or a relocation.
+        let change = RUDDER_DPS2.to_radians() * dt;
+        if dt <= 0. || advance <= 0. || advance > order.speed * dt + 1. {
+            self.yaw_rate -= self.yaw_rate.clamp(-change, change);
+            return None;
+        }
+        let (sin, cos) = (order.aim - heading).sin_cos();
+        let mut error = sin.atan2(cos);
+        // When the mark is dead astern a tiny position correction must
+        // not change the side on which we have started rounding.
+        if error.abs() > 165_f32.to_radians() && self.yaw_rate != 0. {
+            error = error.abs().copysign(self.yaw_rate);
+        }
+        let max_rate = (0.86 / order.radius).clamp(TURN_DPS.to_radians(), 4.8_f32.to_radians());
+        let limit = (order.speed / order.radius).min(max_rate);
+        let desired = (error * 0.45).clamp(-limit, limit);
+        // Build rudder pressure over several seconds and unwind through
+        // zero on a reversal, even if a new sounding changes the order.
+        self.yaw_rate += (desired - self.yaw_rate).clamp(-change, change);
+        let arc = (advance / order.radius).min(limit * dt);
+        let mut delta = (self.yaw_rate * dt).clamp(-arc, arc);
+        if delta.signum() == error.signum() && delta.abs() >= error.abs() {
+            delta = error;
+            self.yaw_rate = 0.;
+        }
+        (delta.abs() > 1e-7).then_some((heading + delta, order.speed))
     }
 }
 
@@ -314,6 +480,23 @@ mod tests {
         }
         assert_eq!(m.missed(), 10);
         assert_eq!(prev, 21.);
+    }
+
+    #[test]
+    fn clustered_gaps_at_cruise_speed_pay_back_without_a_surge() {
+        let mut m = Motion::default();
+        let mut prev = 0.;
+        let mut id = 0;
+        for n in 0..40 {
+            id += match n { 12 | 14 => 2, 13 => 3, _ => 1 };
+            let x = if n <= 14 { (id - 1) as f32 * 0.125 } else { 2.25 };
+            let at = show(&mut m, id, [x, 0.], 0.).0[0];
+            assert!((0.0..=0.182).contains(&(at - prev)), "step {n}: {}", at - prev);
+            assert!(at <= x);
+            if n >= 24 { assert_eq!(at, x); }
+            prev = at;
+        }
+        assert_eq!(m.missed(), 4);
     }
 
     #[test]
@@ -432,6 +615,74 @@ mod tests {
         assert_eq!(m.deck_turn(target(-50.95,34.78), 1.001, 237, true, zero), None);
         m.publish(&mut Some(w), None, 239);
         assert_eq!(m.deck_turn(w, 1.002, 254, true, zero), None);
+    }
+
+    #[test]
+    fn fixed_post_carriage_only_for_a_resting_passenger_underway() {
+        let mut m = Motion::default();
+        let mut w = target(22.98, 31.78);
+        w.riding = false;
+        let neutral = [0.; 2];
+        m.steer(Some(HelmOrder { aim: 1., speed: 7.5, radius: 200. }), 1);
+        m.deck_turn(w, 0., 10, true, neutral);
+        assert!(!m.planted());
+        m.deck_turn(w, 0.001, 27, true, neutral);
+        assert!(m.planted());
+        m.deck_turn(w, 0.002, 44, true, [0.45, 0.]);
+        assert!(!m.planted());
+        for t in [61, 78] { m.deck_turn(w, 0.003, t, true, neutral); }
+        assert!(m.planted());
+        m.deck_turn(w, 0.004, 95, false, neutral);
+        assert!(!m.planted());
+        w.riding = true;
+        for t in [112, 129] { m.deck_turn(w, 0.005, t, true, neutral); }
+        assert!(!m.planted());
+        w.riding = false;
+        for t in [146, 163] { m.deck_turn(w, 0.006, t, true, neutral); }
+        assert!(m.planted());
+        m.deck_turn(w, 0.007, 255, true, neutral);
+        assert!(!m.planted());
+    }
+
+    #[test]
+    fn extra_stop_reads_are_bounded_and_require_a_grounded_passenger() {
+        for speed in [0.45, 1.0] {
+            let mut m = Motion::default();
+            let mut w = target(0., 0.);
+            w.riding = false;
+            m.walk_input([speed, 0.], 1, true);
+            for t in [21, 41, 60, 81] {
+                m.steer(Some(HelmOrder { aim: 1., speed: 7.5, radius: 200. }), t);
+                let stick = m.walk_input([0., 0.], t, true);
+                m.deck_turn(w, 0., t, t != 81, stick);
+                assert_eq!(m.stop_reads_until(), if t == 41 || t == 60 { 2621 } else { 0 });
+            }
+            m.walk_input([0.55, 0.], 90, true);
+            assert_eq!(m.stop_reads_until(), 0);
+        }
+    }
+
+    #[test]
+    fn partial_release_keeps_carriage_without_fighting_the_stop_animation() {
+        let mut m = Motion::default();
+        let mut w = target(8., 34.78);
+        w.riding = false;
+        let order = HelmOrder { aim: 1., speed: 7.5, radius: 200. };
+        m.walk_input([0.45, 0.], 0, true);
+        for now in (20..=1400).step_by(20) {
+            m.steer(Some(order), now);
+            let stick = m.walk_input([0.17, 0.], now, true);
+            assert_eq!(stick, [0.; 2]);
+            let turn = m.deck_turn(w, now as f32 * 0.00004, now, true, stick);
+            assert_eq!(m.planted(), now > 20);
+            assert_eq!(turn.is_some(), now >= 1370);
+            assert_eq!(m.settling(now), now > 20 && now < 1370);
+            if let Some(delta) = turn { assert!((delta - 0.0008).abs() < 1e-6); }
+        }
+        let stick = m.walk_input([-0.55, 0.], 1420, true);
+        m.deck_turn(w, 0., 1420, true, stick);
+        assert_eq!(stick, [-0.55, 0.]);
+        assert!(!m.planted());
     }
 
     #[test]
@@ -564,20 +815,116 @@ mod tests {
 
     #[test]
     fn turn_is_time_based_across_north_and_expires() {
+        let order = HelmOrder { aim: 1_f32.to_radians(), speed: 7.5, radius: 200. };
         for period in [10, 20, 40] {
-            let mut motion = Motion::default();
-            motion.steer(Some((1_f32.to_radians(), 3.)), 0);
+            let mut m = Motion::default();
             let mut h = 359_f32.to_radians();
+            m.steer(Some(order), 0);
+            assert_eq!(m.steering_until(), 250);
+            assert!(m.turn([0.; 3], h, 0).is_none());
             for ms in (period..=200).step_by(period as usize) {
-                let (next, speed) = motion.turn(h, ms).unwrap();
-                assert_eq!(speed, 3.);
+                let (next, speed) = m.turn([0., ms as f32 * 0.0075, 0.], h, ms).unwrap();
+                assert_eq!(speed, 7.5);
                 h = next;
             }
-            assert!((h.to_degrees() - 360.).abs() < 0.001);
-            assert!(motion.turn(h, 251).is_none());
-            motion.steer(Some((1., 12.)), 300);
-            motion.steer(None, 320);
-            assert!(motion.turn(h, 330).is_none());
+            assert!((h.to_degrees() - 359.014).abs() < 0.003);
+            assert!(m.turn([0.; 3], h, 251).is_none());
+            assert_eq!(m.steering_until(), 0);
+            m.steer(Some(order), 300);
+            m.steer(None, 320);
+            assert!(m.turn([0.; 3], h, 330).is_none());
         }
+    }
+
+    #[test]
+    fn captain_rounds_a_mark_without_orbiting_or_pivoting_in_place() {
+        use super::super::super::cruise::{PIVOT, deck, throttle, turn_radius, turn_speed};
+        for (d, angle, custom) in [(19., 180_f32, true), (41., -90., false), (282., -175., false), (750., 65., true)] {
+            let mut b = [1500., -3200., 0.];
+            let goal = deck::world(b, angle.to_radians(), [d, 0.], 0.);
+            let mut p = deck::world(b, 0., [PIVOT, 0.], 0.);
+            let mut m = Motion::default();
+            let mut h = 0_f32;
+            let mut engine = None;
+            let mut arrived = false;
+            let mut progress = (b, 0);
+            for i in 0..4200 {
+                let now = i * 50;
+                let distance = (goal[0] - b[0]).hypot(goal[1] - b[1]);
+                if distance < if custom { 18. } else { 40. } {
+                    arrived = true;
+                    break;
+                }
+                if (b[0] - progress.0[0]).hypot(b[1] - progress.0[1]) > 10. {
+                    progress = (b, now);
+                }
+                assert!(now - progress.1 <= 15_000);
+                let aim = (b[0] - goal[0]).atan2(goal[1] - b[1]);
+                let (s, c) = (aim - h).sin_cos();
+                let error = s.atan2(c);
+                let radius = turn_radius(p, h, error, distance);
+                let speed = throttle(engine, turn_speed(7.5, distance, error, radius, custom), now);
+                engine = Some((speed, now));
+                m.steer(Some(HelmOrder { aim, speed, radius }), now);
+                if let Some((next, _)) = m.turn(p, h, now) {
+                    assert!((next - h).abs() <= 4.8_f32.to_radians() * 0.05 + 1e-6);
+                    h = next;
+                }
+                p = deck::world(p, h, [speed * 0.05, 0.], 0.);
+                b = deck::world(p, h, [-PIVOT, 0.], 0.);
+            }
+            assert!(arrived, "failed to round {angle} degrees at {d} m");
+        }
+    }
+
+    #[test]
+    fn manual_helm_tracks_headway_in_both_directions_and_expires() {
+        for sign in [1_f32, -1.] {
+            let mut m = Motion::default();
+            m.at_wheel(7.5, 0);
+            let w = m.wheel(0).unwrap();
+            assert!(w.step([0.; 3], 0., 1., 0., 0).is_none());
+            assert_eq!(w.step([0.; 3], -0.02, 1., 0., 20), Some((0., 0.)));
+            let mut h = 0.;
+            for i in 1..=200 {
+                let now = 20 + i * 20;
+                m.at_wheel(7.5, now);
+                let w = m.wheel(now).unwrap();
+                let (next, speed) = w.step([0., sign * i as f32 * 0.15, 0.], h - sign * 0.014, 1., 12., now).unwrap();
+                let (s, c) = (next - h).sin_cos();
+                assert!(s.atan2(c) * sign < 0. && s.abs() < 0.00076);
+                assert_eq!(speed, 7.5 * sign);
+                h = next;
+            }
+            assert!(m.wheel(4271).is_none());
+            m.at_wheel(12., 4280);
+            assert_eq!(m.wheel(4280).unwrap().rate, 0.);
+            m.steer(None, 4290);
+            assert!(m.wheel(4290).is_none());
+        }
+    }
+
+    #[test]
+    fn a_held_ship_cannot_spin_and_a_rudder_reversal_takes_time() {
+        let mut m = Motion::default();
+        let mut order = HelmOrder { aim: 3.13, speed: 7.5, radius: 200. };
+        m.steer(Some(order), 0);
+        for (i, p) in [[0.; 3], [0., 0., 1.], [0.1, 0., 1.], [0., -0.1, 0.], [0., 100., 0.]].into_iter().enumerate() {
+            assert!(m.turn(p, 0., i as u64 * 40).is_none());
+        }
+        let mut h = 0.;
+        for i in 1..=100 {
+            let now = 160 + i * 50;
+            if i == 2 { order.aim = -3.13; }
+            if i == 81 { order.aim = -1.; }
+            m.steer(Some(order), now);
+            let (next, _) = m.turn([0., 100. + i as f32 * 0.375, 0.], h, now).unwrap();
+            assert!(next > h && next - h <= 0.375 / 200. + 1e-6);
+            h = next;
+        }
+        assert!(m.yaw_rate > 0. && m.yaw_rate < 1.6_f32.to_radians());
+        m.steer(Some(order), 6000);
+        assert_eq!(m.yaw_rate, 0.);
+        assert!(m.turn([0.; 3], h, 6000).is_none());
     }
 }

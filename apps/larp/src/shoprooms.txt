@@ -301,11 +301,9 @@ prop veg_pot_snakeplant_int_02         1361.35 1382.30 11.41 0
 prop veg_tree_palm_date_sml_03         1364.00 1382.45 11.41 0
 # on the flat's shelf unit (north wall, its top at about z 12.11). Unchanged.
 prop prop_am_vase_01a                  1359.45 1386.10 12.11 0 nosnap
-# The dining corner converts to a bench station. The table, chairs and fruit return together when the bench is off.
-prop prop_am_table_dining_01a          1358.40 1384.00 11.41 0 unless workout:bench
-prop prop_am_chair_wood_01a            1358.40 1383.20 11.31 0 nosnap unless workout:bench
-prop prop_am_chair_wood_01a            1358.40 1384.80 11.31 180 nosnap unless workout:bench
-prop prop_am_con_bowl_fruit_01a        1358.40 1384.00 12.09 15 nosnap unless workout:bench
+# Run 194, condo_map_living. Face west from the clear strip between the kitchen counter and armchair.
+prop prop_am_chair_wood_01a            1359.20 1383.50 11.34 270 nosnap unless workout:bench
+prop prop_am_chair_wood_01a            1359.20 1384.40 11.34 270 nosnap unless workout:bench
 # bedroom (x 1359.37..1364.38, y 1376.64..1381.54 by run 194's rays). The bed, both bedside units, the lamp, the
 # alarm clock, the striped rug, the flower pot, the floor lamp and the tall plant keep their places; the bed is
 # turned the right way round (revision 2). The bed foot (y 1378.91) leaves 1.0 m of floor to the stash floor.

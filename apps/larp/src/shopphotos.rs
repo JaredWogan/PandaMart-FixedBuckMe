@@ -422,7 +422,7 @@ struct Site {
 /// 846ae545 (its blip, FINDINGS.md run 91); Diablo Roofing and Pegassi
 /// Residences Garage are 1d285cdb / 3bb3ec12 in an order not known, so
 /// they are photographed under their place names (key 0).
-const LOOSE_GARAGES: [(u32, &str, [f32; 3]); 3] = [
+pub(crate) const LOOSE_GARAGES: [(u32, &str, [f32; 3]); 3] = [
     (0x846a_e545, "Persistence Road Garage", [-1709.16, 2633.99, 14.01]),
     (0, "Diablo Roofing", [-1364.96, -378.16, 4.17]),
     (0, "Pegassi Residences Garage", [-2.88, -1002.5, 5.33]),

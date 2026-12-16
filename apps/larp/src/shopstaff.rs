@@ -47,6 +47,99 @@ const CRUISE: u32 = 0x4352_5553;
 const PENTHOUSE: u32 = 0x01c6_75fb;
 const BUTLER: &str = "staff:butler";
 
+/// Pets share the maker, ownership checks and ambient cleanup protection
+/// with home staff. They retain their species' own idle and have no services.
+#[path = "shoppetspots.rs"]
+mod petspots;
+#[path = "shoppetspace.rs"]
+mod space;
+pub(super) use space::PetSearch;
+#[path = "shopetpassive.rs"]
+mod passive;
+
+pub(crate) fn pets_ready(image: usize) -> bool {
+    passive::available(image) && space::available(image)
+}
+
+#[path = "shoppettrial.rs"]
+mod trial;
+use crate::shoppets;
+const LARGE: Pet = Pet { name: "large pet", group: &["pet:large"], model: "" };
+
+
+struct Pet {
+    name: &'static str,
+    group: &'static [&'static str],
+    model: &'static str,
+}
+
+const CAT: Pet = Pet { name: "cat", group: &["pet:cat"], model: "crm_cat_feral_m_00" };
+const DOG: Pet = Pet { name: "Labrador", group: &["pet:dog"], model: "crm_dog_retrieverlabrador_m_00" };
+const MACAW: Pet = Pet { name: "macaw", group: &["pet:macaw"], model: "crb_parrot_macawblueyellow_m_00" };
+const IGUANA: Pet = Pet { name: "iguana", group: &["pet:iguana"], model: "crr_iguana_green_m_00" };
+
+const fn pet(home: u32, species: Pet, at: [f32; 4]) -> Post {
+    Post { home, at, who: species.name, model: species.model, groups: species.group,
+        when: When::InHome, line: None, scen: "" }
+}
+
+impl Post {
+    fn is_pet(&self) -> bool {
+        self.groups[0].starts_with("pet:")
+    }
+
+    fn pet_slot(&self) -> Option<usize> {
+        match self.groups[0] {
+            "pet:macaw" => Some(0),
+            "pet:cat" => Some(1),
+            "pet:dog" => Some(2),
+            "pet:iguana" => Some(3),
+            "pet:large" => Some(4),
+            _ => None,
+        }
+    }
+
+    fn variant(&self, slots: &[Option<usize>; 5]) -> Option<usize> {
+        slots[self.pet_slot()?]
+    }
+
+    fn stand(&self) -> super::Extra {
+        // Same table and floor snap as the living-room lamp in Vice Seven.
+        let [x, y, floor, heading] = self.at;
+        super::Extra { model: mm3("prop_am_table_side_02a"), at: [x, y, floor + 0.10],
+            heading, nosnap: false, tilt: 0.0 }
+    }
+
+    /// Do not request the bird until this home's actual stand is in place.
+    /// Height is relative to the placed table, including the game's ground snap.
+    unsafe fn spawn_at(&self, image: usize, rooms: &Rooms) -> Option<[f32; 4]> {
+        if self.groups != MACAW.group {
+            return Some(self.at);
+        }
+        let stand = self.stand();
+        let prop = rooms.props.iter().find(|p| p.extra == Some(self.home) && p.channel == 1
+            && p.model == stand.model && p.at == stand.at && p.state == super::PropState::Made)?;
+        let [a, b] = prop.entity;
+        // SAFETY: only a live prop belonging to the current room, on its maker thread.
+        unsafe {
+            if call(image + DOES_EXIST, &[a, b])[0] & 255 == 0 { return None; }
+            let [x, y, z] = unplace(&call(image + GET_COORDS, &[a, b, 1]));
+            let top = super::dims(image, stand.model).map_or(0.62, |(_, hi)| hi[2]);
+            let height = z + top;
+            if !((height - self.at[2]) > 0.25 && (height - self.at[2]) < 1.2) { return None; }
+            Some([x, y, height, self.at[3]])
+        }
+    }
+}
+
+pub(super) fn macaw_stands() -> impl Iterator<Item = (u32, super::Extra)> {
+    POSTS.iter().filter(|p| p.groups == MACAW.group).map(|p| (p.home, p.stand()))
+}
+
+static POSTS: std::sync::LazyLock<Vec<Post>> = std::sync::LazyLock::new(|| {
+    STAFF_POSTS.into_iter().chain(petspots::SPOTS).collect()
+});
+
 /// Key Lento House's housekeeper (runs 681-686), the cruise ship's crew
 /// (design\cruise-ship.txt crew lines; inside the ship the formal servers in
 /// white shirt and black tie, lead 2026-12-12: run 691's yacht crew steward
@@ -56,7 +149,7 @@ const BUTLER: &str = "staff:butler";
 /// staff in the trailer, a cook (the formal kitchen staff, run 733) in the condo
 /// only (the penthouse's and the beach house's were dropped: a cook bought there
 /// has no post, so nobody is made and the flag is left as it is).
-const POSTS: [Post; 20] = [
+const STAFF_POSTS: [Post; 20] = [
     // Key Lento House, revision 3 (R31): back inside at run 681's spot, facing east-north-east over the rug (at 30
     // the fridge's Eat took the Y in front of her, 736; on the porch she was outside the interior, 747).
     Post { who: "housekeeper", home: 0x2bfc_1c7d, groups: &["staff"], model: "s_f_x_aa_mansionstaffhousekeeper_00", at: [-2346.90, -5570.00, 3.43, 295.0], when: When::InHome, line: Some(("Hold Y   Have a meal", "You had a meal. Health restored.")) , scen: "stand_sweep_withpushbroom" },
@@ -170,19 +263,39 @@ fn report(rows: &[(u32, bool, u32)]) -> Option<String> {
 
 struct Staff {
     post: usize,
+    variant: Option<usize>,
+    watch: passive::Watch,
+    failed: bool,
+    same_room: bool,
     task: Option<(usize, [u64; 4], u64)>,
     entity: [u64; 2],
     set_up: bool,
     thread: u32,
-    /// Where she stands once made (for her line).
+    /// Service location for staff, reserved foot position for a pending or live pet.
     at: Option<[f32; 3]>,
     /// When she was set up, and whether her interior was checked (3 s on).
     set_at: u64,
     checked: bool,
-    /// Let go on the next tick to be made again (not in his interior).
+    /// A failed pet creation can retry once after the room finishes streaming.
+    retry_at: Option<u64>,
+    /// Let go on the next tick to be made again.
     redo: bool,
     /// How often her idle was looked at (5: done).
     idle_checked: u8,
+}
+
+impl Staff {
+    /// # Safety
+    /// Only for a verified owned pet on the maker thread.
+    unsafe fn remove_pet(&mut self, image: usize, id: usize) {
+        self.failed = true;
+        let old = self.entity;
+        // SAFETY: retain only the original, revalidated handle for a retry.
+        unsafe {
+            call(image + DELETE_PED, &[self.entity.as_mut_ptr() as u64]);
+            self.entity = if passive::live(image, old, mm3(shoppets::model(id))) { old } else { [0; 2] };
+        }
+    }
 }
 
 /// A post's idle (its `scen`, or LARP_STAFF_IDLE's for its role).
@@ -320,6 +433,8 @@ pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
     ped == [0; 2]
         || is_staff(ped)
         || super::guards::is_mod_actor(ped)
+        || super::islandcouriers::is_courier(ped)
+        || super::islandsecurity::is_guard(ped)
         || super::rides::is_mod_actor(ped)
         || super::air::is_mod_actor(ped)
         || super::yacht::is_mod_actor(ped)
@@ -333,18 +448,23 @@ pub(crate) fn pressed(post: usize) {
 }
 
 /// The posts staffed now: their home's flags on, he in the home or near.
-fn wanted(s: &Rooms, pos: [f32; 3]) -> Vec<usize> {
+fn wanted(s: &Rooms, pos: [f32; 3], slots: &mut [Option<usize>;5]) -> Vec<usize> {
     let room_home = s.room.and_then(|i| s.table.get(i)).and_then(|r| r.home);
+    let inside = room_home.filter(|&home| crate::shopentry::inside_home() == Some(home));
+    let owned = inside.filter(|&home| crate::modsave::ready() && crate::shopentry::owned(home));
+    if let Some(home) = owned { *slots = shoppets::current(home); }
+    trial::choice(owned,slots);
     POSTS
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.groups.iter().all(|g| super::has_fixture(p.home, g)) && (p.home != CRUISE || super::cruise::owned()))
         .filter(|(_, p)| match p.when {
             // Once he is inside, not while the door's room loads (run 741: the
             // condo's two made 0.6 s before it was entered were not drawn).
-            When::InHome => room_home == Some(p.home) && crate::shopentry::inside_home() == Some(p.home),
+            When::InHome if p.is_pet() => owned == Some(p.home) && p.variant(slots).is_some(),
+            When::InHome => inside == Some(p.home),
             When::Near => ((p.at[0] - pos[0]).powi(2) + (p.at[1] - pos[1]).powi(2)).sqrt() < NEAR_POST && (p.at[2] - pos[2]).abs() < NEAR_POST_UP,
         })
+        .filter(|(_, p)| p.is_pet() || p.groups.iter().all(|g| super::has_fixture(p.home, g)) && (p.home != CRUISE || super::cruise::owned()))
         .map(|(i, _)| i)
         .collect()
 }
@@ -359,12 +479,18 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
     // SAFETY: by contract, throughout.
     unsafe {
         let pos = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
-        let want = wanted(s, pos);
+        let mut slots = [None;5];
+        let want = wanted(s, pos, &mut slots);
+        if slots == [None; 5] { s.pet_search = PetSearch::default(); }
+        let mut released = true;
         let mut staff = STAFF.lock().unwrap_or_else(|e| e.into_inner());
         // Let go: posts no longer wanted.
         let mut kept = Vec::new();
         for mut st in std::mem::take(&mut *staff) {
-            if want.contains(&st.post) && !st.redo {
+            // Let a pending pet request complete, even on a quick exit. The
+            // next pass then deletes its handle instead of orphaning a pet.
+            let p = &POSTS[st.post];
+            if (want.contains(&st.post) && !st.redo && st.variant == p.variant(&slots)) || (st.task.is_some() && p.is_pet()) {
                 kept.push(st);
                 continue;
             }
@@ -373,17 +499,36 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 let mut h = holder;
                 unpin(h.as_mut_ptr());
             }
-            if st.entity != [0; 2] && call(image + DOES_EXIST, &[st.entity[0], st.entity[1]])[0] & 0xff != 0 {
-                call(image + SET_MISSION_ENTITY, &[st.entity[0], st.entity[1], 1, 1]);
+            let old = st.entity;
+            if old != [0; 2] && match st.variant {
+                Some(id) => passive::live(image, old, mm3(shoppets::model(id))),
+                None => call(image + DOES_EXIST, &old)[0] & 255 != 0,
+            } {
+                call(image + SET_MISSION_ENTITY, &[old[0], old[1], 1, 1]);
                 call(image + DELETE_PED, &[st.entity.as_mut_ptr() as u64]);
+                if let Some(id) = st.variant
+                    && passive::live(image, old, mm3(shoppets::model(id)))
+                {
+                    // Don't abandon a live pet or admit its replacement if
+                    // the title deferred deletion to the following frame.
+                    released = false;
+                    st.entity = old;
+                    st.redo = true;
+                    kept.push(st);
+                    continue;
+                }
             }
-            tracing::info!("staff: the {} let go", POSTS[st.post].who);
+            if st.variant != p.variant(&slots) {
+                REMADE.lock().unwrap_or_else(|e|e.into_inner()).retain(|&i|i != st.post);
+            }
+            tracing::info!("staff: the {} let go", st.variant.map_or(p.who,shoppets::name));
         }
         *staff = kept;
         REMADE.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| want.contains(p));
         // Polls, set-ups.
         for st in staff.iter_mut() {
             let p = &POSTS[st.post];
+            let who = st.variant.map_or(p.who,shoppets::name);
             if let Some((task, holder, since)) = st.task {
                 let Some(b) = read(task, 0x40) else { continue };
                 let status = b.get(0x12).copied().unwrap_or(0);
@@ -395,15 +540,40 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     st.task = None;
                     if e[0] != 0 && call(image + DOES_EXIST, &[e[0], e[1]])[0] & 0xff != 0 {
                         st.entity = e;
-                        tracing::info!("staff: the {} made after {} ms; script entity table {:?}", p.who, now - since, super::script_pool(image));
+                        tracing::info!("staff: the {} made after {} ms; script entity table {:?}", who, now - since, super::script_pool(image));
                     } else {
-                        tracing::warn!("staff: the {} not made (status {status})", p.who);
+                        tracing::warn!("staff: the {} not made (status {status})", who);
+                        // Only retry a completed request. A timed-out task could still
+                        // produce a second animal. Share the once-per-visit retry limit.
+                        if p.is_pet() && matches!(status, 5..=7) && e[0] == 0 {
+                            let mut remade = REMADE.lock().unwrap_or_else(|e| e.into_inner());
+                            if !remade.contains(&st.post) {
+                                remade.push(st.post);
+                                st.retry_at = Some(now + 2000);
+                            }
+                        }
                     }
                 }
-                continue;
+                if !p.is_pet() || st.task.is_some() {continue;}
             }
             if st.entity == [0; 2] {
+                st.redo = st.retry_at.is_some_and(|retry| now >= retry);
                 continue;
+            }
+            if let Some(id) = st.variant {
+                if !passive::live(image, st.entity, mm3(shoppets::model(id))) {
+                    tracing::warn!("home pet: {who} no longer a valid owned actor in {:08x}",p.home);
+                    st.entity = [0;2];
+                    st.failed = true;
+                    continue;
+                }
+                // Protect the actor immediately, even when the player leaves
+                // before an asynchronous request finishes.
+                if st.failed || !st.watch.tick(image,me,st.entity,now,who) {
+                    st.remove_pet(image, id);
+                    continue;
+                }
+                if !want.contains(&st.post) || p.variant(&slots) != Some(id) {continue;}
             }
             if st.thread != maker.thread {
                 call(image + SET_MISSION_ENTITY, &[st.entity[0], st.entity[1], 1, 1]);
@@ -414,31 +584,45 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 st.checked = true;
                 let e = st.entity;
                 let (hers, his) = (call(image + super::GET_INTERIOR_FROM_ENTITY, &[e[0], e[1]])[0] as u32, call(image + super::GET_INTERIOR_FROM_ENTITY, &[me[0], me[1]])[0] as u32);
+                if p.is_pet() {
+                    st.same_room = hers == his && his != 0;
+                    let at = unplace(&call(image + GET_COORDS, &[e[0], e[1], 1]));
+                    tracing::info!("home pet: {} in {:08x} at ({:.2} {:.2} {:.2}) interior {hers:#x} player {his:#x}", who, p.home, at[0], at[1], at[2]);
+                }
                 let mut remade = REMADE.lock().unwrap_or_else(|e| e.into_inner());
                 if p.when == When::InHome && his != 0 && hers != his && !remade.contains(&st.post) {
                     remade.push(st.post);
                     st.redo = true;
-                    tracing::warn!("staff: the {} is in interior {hers:#x}, not his {his:#x}: made again", p.who);
+                    tracing::warn!("staff: the {} is in interior {hers:#x}, not his {his:#x}: made again", who);
                 } else {
-                    tracing::info!("staff: the {} is in interior {hers:#x} (his {his:#x})", p.who);
+                    tracing::info!("staff: the {} is in interior {hers:#x} (his {his:#x})", who);
                 }
             }
             if !st.set_up {
                 st.set_up = true;
                 st.set_at = now;
                 let e = st.entity;
+                call(image + SET_HEADING, &[e[0], e[1], f(p.at[3])]);
+                if p.is_pet() {
+                    let at = unplace(&call(image + GET_COORDS, &[e[0], e[1], 1]));
+                    if let Some(foot) = &mut st.at {
+                        foot[..2].copy_from_slice(&at[..2]);
+                    }
+                    tracing::info!("home pet: {} placed in {:08x} at ({:.2} {:.2} {:.2})", who, p.home, at[0], at[1], at[2]);
+                    continue;
+                }
                 call(image + BLOCK_EVENTS, &[e[0], e[1], 1]);
                 call(image + KEEP_TASK, &[e[0], e[1], 1]);
                 call(image + FLEE_ATTRIBUTES, &[e[0], e[1], 0, 0]);
                 call(image + INVINCIBLE, &[e[0], e[1], 1]);
-                call(image + SET_HEADING, &[e[0], e[1], f(p.at[3])]);
                 let idle = idle_of(p);
                 call(image + SCENARIO_IN_PLACE, &[e[0], e[1], u64::from(joaat(&idle)), 0, 1, 0, f(-1.0), 0]);
-                tracing::info!("staff: the {} idles with {idle}", p.who);
+                tracing::info!("staff: the {} idles with {idle}", who);
                 let at = unplace(&call(image + GET_COORDS, &[e[0], e[1], 1]));
                 st.at = Some([p.at[0], p.at[1], p.at[2] + 1.0]);
-                tracing::info!("staff: the {} stands at ({:.2} {:.2} {:.2}) facing {:.0}", p.who, at[0], at[1], at[2], p.at[3]);
+                tracing::info!("staff: the {} stands at ({:.2} {:.2} {:.2}) facing {:.0}", who, at[0], at[1], at[2], p.at[3]);
             }
+            if p.is_pet() { continue; }
             // Her idle not taken: the plain stand. Looked at once a second from
             // 4 s to 8 s (a scenario reads "not in use" between its parts:
             // run 879's sweeping housekeeper, broom in hand, read 0 at 5 s).
@@ -449,12 +633,12 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     st.idle_checked = 5;
                 } else if call(image + USING_SCENARIO, &[e[0], e[1], 0])[0] & 0xff != 0 {
                     st.idle_checked = 5;
-                    tracing::info!("staff: the {} keeps {idle}", p.who);
+                    tracing::info!("staff: the {} keeps {idle}", who);
                 } else {
                     st.idle_checked += 1;
                     if st.idle_checked == 5 {
                         call(image + SCENARIO_IN_PLACE, &[e[0], e[1], u64::from(joaat("dps_stand")), 0, 1, 0, f(-1.0), 0]);
-                        tracing::warn!("staff: the {} did not take {idle}; dps_stand", p.who);
+                        tracing::warn!("staff: the {} did not take {idle}; dps_stand", who);
                     }
                 }
             }
@@ -462,6 +646,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 sweep(image, st.entity, p);
             }
         }
+        trial::record(&staff,slots[4],released);
         // A press can land a tick after the player leaves the room.
         if let Some(post) = PRESSED.lock().unwrap_or_else(|e| e.into_inner()).take() {
             if let Some((_, done)) = line_of(post).filter(|_| want.contains(&post)) {
@@ -490,11 +675,27 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             }
         }
         // Ask one missing person a tick, inside the guard.
-        let Some(&post) = want.iter().find(|i| !staff.iter().any(|st| st.post == **i)) else { return };
+        let Some((post, at)) = want.iter().find_map(|&i| {
+            if staff.iter().any(|st| st.post == i) { return None; }
+            let p = &POSTS[i];
+            if !p.is_pet() { return Some((i, p.at)); }
+            let id = p.variant(&slots)?;
+            if !pets_ready(image) { return None; }
+            let index = s.pet_search.candidate(p, id, now)?;
+            // Every route, including switching animals and remakes, passes here.
+            let at = space::check(image, me, s, &staff, p, id, index, now);
+            if at.is_none() && index == 24 {
+                tracing::info!("home pet: no clear spot for {} in {:08x}, retry later", shoppets::name(id), p.home);
+            }
+            at.map(|at| (i, at))
+        }) else { return };
         let p = &POSTS[post];
-        let Some((task, holder)) = ask(image, maker, mm3(p.model), p.at) else { return };
-        staff.push(Staff { post, task: Some((task, holder, now)), entity: [0; 2], set_up: false, thread: maker.thread, at: None, set_at: 0, checked: false, redo: false, idle_checked: 0 });
-        tracing::info!("staff: the {} asked ({}) at ({:.2} {:.2} {:.2})", p.who, p.model, p.at[0], p.at[1], p.at[2]);
+        let variant = p.variant(&slots);
+        let model = variant.map_or(p.model,shoppets::model);
+        let Some((task, holder)) = ask(image, maker, mm3(model), at) else { return };
+        if variant.is_some() { s.pet_search.placed(p); }
+        staff.push(Staff { post, variant, watch: passive::Watch::default(), failed:false, same_room:false, task: Some((task, holder, now)), entity: [0; 2], set_up: false, thread: maker.thread, at: variant.map(|_| [at[0], at[1], at[2]]), set_at: 0, checked: false, retry_at: None, redo: false, idle_checked: 0 });
+        tracing::info!("staff: the {} asked ({}) at ({:.2} {:.2} {:.2})", variant.map_or(p.who,shoppets::name), model, at[0], at[1], at[2]);
     }
 }
 
@@ -573,12 +774,27 @@ mod tests {
     }
 
     #[test]
+    fn pet_spots_are_home_only_and_never_offer_human_interactions() {
+        assert_eq!(macaw_stands().count(), 5);
+        for p in POSTS.iter().filter(|p| p.is_pet()) {
+            assert!(p.when == When::InHome && p.line.is_none() && p.scen.is_empty());
+            assert!(p.at.iter().all(|v| v.is_finite()));
+            assert!(crate::shopentry::WAYS.iter().any(|w| w.key == p.home && crate::shopentry::is_home(w)));
+            for other in POSTS.iter().filter(|q| q.home == p.home && q.groups != p.groups) {
+                let [x, y, z, _] = other.at;
+                assert!((p.at[2] - z).abs() > 1.0 || (p.at[0] - x).hypot(p.at[1] - y) > 0.65,
+                    "{} overlaps {} at {:08x}", p.who, other.who, p.home);
+            }
+        }
+    }
+
+    #[test]
     fn posts() {
         // Every post's groups are fixture groups; one post a group in a home
         // (the cruise ship's crew share theirs).
         for (i, p) in POSTS.iter().enumerate() {
             for g in p.groups {
-                assert!(super::super::FIXTURE_GROUPS.contains(g), "{g}");
+                assert!(*g == "pet:large" || super::super::FIXTURE_GROUPS.contains(g), "{g}");
             }
             if p.when == When::InHome {
                 assert!(!POSTS[i + 1..].iter().any(|q| q.home == p.home && q.groups == p.groups), "{} {:08x}", p.who, p.home);

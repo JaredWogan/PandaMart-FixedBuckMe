@@ -56,14 +56,28 @@ impl Post {
         }
     }
 
-    // Both theatre landing plates follow the passenger down the aisle.
     // The game's scenario task samples a floor even with contact disabled.
-    // Hold only the routines over a displaced landing until it clears.
-    // Keep the actor, attached point and rig carriage live throughout.
+    // Hold only routines over a displaced landing. Keep the actor, attached
+    // point and rig carriage live. Allow for one 200 ms crew check on entry.
     fn crossing_stairs(self, [f, r, z]: [f32; 3]) -> bool {
+        let [forward, side, floor, _] = self.at();
+        if forward < -90. && floor <= super::car::HEIGHT && (5.5..=10.5).contains(&z) {
+            // The lift-side post is just inside the opposite rim. The
+            // lobby plate slides at R 1.5625. Stop its floor-seeking
+            // routine one crew check early and keep the post in place.
+            if floor == super::car::HEIGHT && side > 12.5 && r < 2.25 { return true; }
+            // Both plates descend from F -114 to -110. On deck 3 the
+            // lobby is still three metres below its posts, but the stores
+            // apron is clear again. The forward lobby uses another plate.
+            return f > -114.75 && (floor == super::car::HEIGHT || f < -109.25);
+        }
+        if floor == 39.76 && f < -91. && z > 33. {
+            // Aft followers include the sun terrace even when walking
+            // the promenade underneath. Resume on the terrace itself.
+            return z < floor - 0.18;
+        }
         if self.role != Role::Party || !(9.4..=11.6).contains(&r)
             || !(33.0..=37.5).contains(&z) { return false; }
-        let [forward, _, floor, _] = self.at();
         if forward == -6.5 && floor == super::PROMENADE_Z {
             // The upper bar loses its floor as soon as the descent starts.
             (9.6..=28.5).contains(&f)
@@ -195,7 +209,7 @@ struct Member {
     variation: usize,
     point: Handle,
     paused: bool,
-    retried: bool,
+    routine: Routine,
 }
 
 impl Member {
@@ -251,12 +265,13 @@ impl Member {
         unsafe { call(image + staff::SCENARIO_IN_PLACE, &[a, b, u64::from(scenario), 0, 1, 0, f(-1.), 0]) };
     }
 
-    // The theatre stairs lower a broad contact plate by up to three metres.
-    // Frozen dancers can still be snapped onto that surface by their task.
-    // Their roots already follow the rig. Isolate just these performers,
-    // leaving the passenger's walking plates and the security posts alone.
-    unsafe fn isolate_dancer(&self, image: usize) {
-        if self.post.role != Role::Party { return; }
+    // Even a frozen actor with no task can get swept along by a
+    // moving plate. Isolate the performers and only those guards over
+    // the paired aft landings. The rig carries their roots directly.
+    unsafe fn isolate_post(&self, image: usize) {
+        let [forward, _, floor, _] = self.post.at();
+        if self.post.role == Role::Security
+            && !(forward < -90. && (floor <= super::car::HEIGHT || floor == 39.76)) { return; }
         let set = image + SET_COLLISION;
         let get = image + COLLISION_DISABLED;
         if set == 0 || get == 0 { return; }
@@ -265,7 +280,7 @@ impl Member {
             if call(get, &self.entity)[0] & 255 == 0 {
                 call(set, &[a, b, 0, 1, 0]);
                 if call(get, &self.entity)[0] & 255 == 0 {
-                    tracing::warn!("cruise dancer: contact still active at {:?}", self.post);
+                    tracing::warn!("cruise crew: contact still active at {:?}", self.post);
                 }
             }
         }
@@ -275,9 +290,8 @@ impl Member {
         let [a, b] = self.entity;
         let linked = self.point != [0; 2];
         let active = unsafe { call(image + staff::USING_SCENARIO, &[a, b, 0])[0] } & 255 != 0;
-        let action = dance_action(sailing, linked, active, self.retried);
+        let action = self.routine.observe(sailing, linked, active, self.paused);
         if action == Dance::Continue {
-            self.retried = false;
             self.check_at = now + 200;
             return;
         }
@@ -291,9 +305,8 @@ impl Member {
                 self.point = self.moving_point(image, plate, origin, h);
             }
             self.paused = pause_post(sailing, self.post.role, self.point != [0; 2]);
-            self.retried = action == Dance::Restart;
             if !self.paused {
-                self.isolate_dancer(image);
+                self.isolate_post(image);
                 self.start_idle(image);
             }
         }
@@ -319,7 +332,7 @@ impl Member {
             if self.post.role == Role::Security {
                 guards::posted_security(image, self.entity);
             }
-            self.isolate_dancer(image);
+            self.isolate_post(image);
             self.start_idle(image);
         }
     }
@@ -332,15 +345,42 @@ enum Dance {
     ReplacePoint,
 }
 
-// A scenario can briefly report inactive between clips. Try the same
-// point first. Only rebuild a missing point or one that failed to resume.
-fn dance_action(sailing: bool, linked: bool, active: bool, retried: bool) -> Dance {
-    // A world-space fallback is safe only at anchor.
-    if active && (linked || !sailing) {
-        Dance::Continue
-    } else if !linked || retried {
-        Dance::ReplacePoint
-    } else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Routine {
+    Starting,
+    Playing,
+    BetweenClips,
+    Retrying,
+}
+
+impl Routine {
+    fn observe(&mut self, sailing: bool, linked: bool, active: bool, paused: bool) -> Dance {
+        // At sea a world-space fallback would pull the actor off the deck.
+        if !linked && (sailing || paused || !active) {
+            *self = Self::Starting;
+            return Dance::ReplacePoint;
+        }
+        // A stair hold explicitly cleared the task. Start once, even if
+        // the previous task's active flag is still set. This isn't a retry.
+        if paused {
+            *self = Self::Starting;
+            return Dance::Restart;
+        }
+        if active {
+            *self = Self::Playing;
+            return Dance::Continue;
+        }
+        // A running scenario can briefly go inactive between clips.
+        // Give it one 200 ms poll before reissuing the task under sail.
+        if sailing && *self == Self::Playing {
+            *self = Self::BetweenClips;
+            return Dance::Continue;
+        }
+        if *self == Self::Retrying {
+            *self = Self::Starting;
+            return Dance::ReplacePoint;
+        }
+        *self = Self::Retrying;
         Dance::Restart
     }
 }
@@ -430,17 +470,19 @@ impl Crew {
                     m.point = [0; 2];
                     m.check_at = now;
                 }
-                if m.post.role == Role::Party {
-                    if m.post.crossing_stairs(local) {
-                        if !m.paused {
-                            call(image + super::CLEAR_NOW, &[a, c, 0, 0]);
-                            m.paused = true;
-                            m.retried = false;
-                        }
-                        m.check_at = now;
-                        continue;
+                if m.post.crossing_stairs(local) {
+                    if !m.paused {
+                        call(image + super::CLEAR_NOW, &[a, c, 0, 0]);
+                        m.isolate_post(image);
+                        m.paused = true;
                     }
-                    if now >= m.check_at || sailing_changed {
+                    m.check_at = now;
+                    continue;
+                }
+                if m.post.role == Role::Party {
+                    // An attached point stays valid through departure and
+                    // arrival. Honour its startup window across both.
+                    if now >= m.check_at || (sailing_changed && m.point == [0; 2]) {
                         m.dance(image, plate, b, h, sailing, now);
                     }
                     continue;
@@ -471,7 +513,7 @@ impl Crew {
                     remove(image, entity, model);
                 } else {
                     let mut m = Member { post, model, entity, thread: maker.thread, check_at: now + 8000,
-                        variation: 0, point: [0; 2], paused: false, retried: false };
+                        variation: 0, point: [0; 2], paused: false, routine: Routine::Starting };
                     m.point = m.moving_point(image, plate, b, h);
                     m.paused = pause_post(sailing, post.role, m.point != [0; 2]) || post.crossing_stairs(local);
                     if post.role == Role::Party { m.check_at = now + if m.paused { 0 } else { 600 }; }
@@ -565,17 +607,75 @@ mod tests {
     }
 
     #[test]
-    fn live_dances_keep_their_point_and_failed_restarts_get_a_new_one() {
+    fn aft_landing_routines_resume_on_their_own_floor() {
+        let lobby = [-117., 1.1, car::HEIGHT];
+        let stairs = [-112., 1.1, 7.93];
+        let stores = [-106., 3.5, 6.53];
+        let posts = nearby(lobby, [true; 2], |_| true);
+        assert_eq!(posts.len(), 5);
+        for post in posts {
+            assert!(!post.crossing_stairs([-119., 8., car::HEIGHT]));
+            assert_eq!(post.crossing_stairs(lobby), post.at()[1] > 12.5);
+            assert!(post.crossing_stairs(stairs));
+            assert_eq!(post.crossing_stairs(stores), post.at()[2] == car::HEIGHT);
+        }
+        for post in nearby([48., 6., car::HEIGHT], [true; 2], |_| true) {
+            assert!(!post.crossing_stairs(stairs));
+        }
+        let terrace = [-114., 10., 39.76];
+        for post in nearby(terrace, [true; 2], |_| true) {
+            assert!(!post.crossing_stairs(terrace));
+            assert_eq!(post.crossing_stairs([-114., 10., super::super::PROMENADE_Z]),
+                       post.at()[2] == 39.76);
+        }
+    }
+
+    #[test]
+    fn lift_guard_keeps_clear_of_the_near_rim_without_stopping_the_lobby_dance() {
+        let by_lift = [-117.5, 13., car::HEIGHT];
+        let posts = nearby(by_lift, [true; 2], |_| true);
+        for y in [2.15, 1.56, 1.1, 0.85] {
+            let held: Vec<_> = posts.iter().filter(|p| p.crossing_stairs([-117.5, y, car::HEIGHT])).collect();
+            assert_eq!(held.len(), 1);
+            assert_eq!(held[0].role, Role::Security);
+            assert!(!held[0].crossing_stairs(by_lift));
+        }
+    }
+
+    #[test]
+    fn underway_clip_transitions_keep_the_routine_and_its_point() {
+        let mut routine = Routine::Starting;
+        for active in [true, false, true, true, false, true, false] {
+            assert_eq!(routine.observe(true, true, active, false), Dance::Continue);
+        }
+        // A second consecutive miss is a real interruption. Give the same
+        // point one retry, and accept recovery without restarting it again.
+        assert_eq!(routine.observe(true, true, false, false), Dance::Restart);
+        assert_eq!(routine.observe(true, true, true, false), Dance::Continue);
+        assert_eq!(routine, Routine::Playing);
+    }
+
+    #[test]
+    fn leaving_a_stair_hold_starts_once_and_preserves_a_full_retry() {
         for sailing in [false, true] {
-            assert_eq!(dance_action(sailing, true, false, false), Dance::Restart);
-            assert_eq!(dance_action(sailing, true, false, true), Dance::ReplacePoint);
-            for retried in [false, true] {
-                assert_eq!(dance_action(sailing, true, true, retried), Dance::Continue);
-                assert_eq!(dance_action(sailing, false, false, retried), Dance::ReplacePoint);
+            for active in [false, true] {
+                let mut routine = Routine::Retrying;
+                assert_eq!(routine.observe(sailing, true, active, true), Dance::Restart);
+                assert_eq!(routine.observe(sailing, true, false, false), Dance::Restart);
+                assert_eq!(routine.observe(sailing, true, false, false), Dance::ReplacePoint);
             }
         }
-        assert_eq!(dance_action(false, false, true, false), Dance::Continue);
-        assert_eq!(dance_action(true, false, true, false), Dance::ReplacePoint);
+    }
+
+    #[test]
+    fn losing_a_point_at_sea_never_gets_clip_grace() {
+        for mut routine in [Routine::Starting, Routine::Playing, Routine::BetweenClips, Routine::Retrying] {
+            assert_eq!(routine.observe(true, false, false, false), Dance::ReplacePoint);
+        }
+        let mut routine = Routine::Starting;
+        assert_eq!(routine.observe(false, false, true, false), Dance::Continue);
+        assert_eq!(routine.observe(true, false, true, false), Dance::ReplacePoint);
+        assert_eq!(routine.observe(false, false, false, false), Dance::ReplacePoint);
     }
 
     #[test]

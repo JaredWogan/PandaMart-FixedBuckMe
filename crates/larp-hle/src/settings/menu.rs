@@ -839,9 +839,18 @@ fn act_on(s: &mut State, act: u32) {
     }
 }
 
+/// The text panel confirms by row number. The company can only be
+/// acquired on the phone, which confirms the price as well as the item.
+/// Use the same filtered list for drawing and dispatching the selection.
+fn panel_entries() -> Vec<&'static shop::Entry> {
+    let mut list = shop::listed();
+    list.retain(|e| e.key != shop::PANDAMART && e.key & 0xffff_0000 != 0x5054_0000);
+    list
+}
+
 /// An action on the Vehicles page: the list moves, A twice buys the row.
 fn shop_act(s: &mut State, act: u32) {
-    let list = shop::listed();
+    let list = panel_entries();
     // Row 0 is the price; the vehicles follow.
     let n = list.len() + 1;
     let m = &mut s.menu;
@@ -1152,7 +1161,7 @@ fn show_controls(s: &State) {
 
 /// The Vehicles page.
 fn show_shop(s: &State) {
-    let list = shop::listed();
+    let list = panel_entries();
     let m = &s.menu;
     let at = m.shop_at.min(list.len());
     let mut rows = vec![title_bar(SHOP)];

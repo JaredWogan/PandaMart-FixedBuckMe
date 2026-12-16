@@ -74,6 +74,7 @@ struct Pace {
     period: f32,
     last: [f32; 2],
     carry: u64,
+    previous_ms: u64,
     moving: u32,
     trimmed: u32,
     peak_ms: u64,
@@ -87,6 +88,18 @@ impl Pace {
     fn stop(&mut self) {
         self.last = [0.; 2];
         self.carry = 0;
+        self.previous_ms = 0;
+    }
+
+    // Keep timing when a rail clips only the small cross-axis component.
+    // A blocked stride, forced slide or collision with a seat must not
+    // bank time for a jump as soon as the player clears the obstacle.
+    fn contact(&mut self, requested: [f32; 2], actual: [f32; 2]) {
+        let axis = usize::from(requested[1].abs() > requested[0].abs());
+        if (actual[axis] - requested[axis]).abs() > 0.0001
+            || (actual[1 - axis] - requested[1 - axis]).abs() > 0.35 * requested[axis].abs() + 0.0001 {
+            self.stop();
+        }
     }
 
     // 'wish' is the full camera-relative displacement in 100 ms. Its
@@ -115,13 +128,25 @@ impl Pace {
             dt.min(self.period.round() as u64)
         } else {
             let owing = dt + if continuing { self.carry } else { 0 };
-            let ms = owing.min(limit);
+            // A missed sample used to jump straight to the maximum
+            // stride, then drop back just as abruptly. Ease the surplus
+            // out over about 100 ms, scaling with the frame rate. Only
+            // time is smoothed. The current stick picks the direction.
+            let ms = if continuing && owing as f32 > self.period {
+                let extra = (owing as f32 - self.period) * self.period / 100.;
+                let ramp = (self.period / 17.).round().max(1.) as u64;
+                owing.min(limit).min((self.period + extra).ceil() as u64)
+                    .min(self.previous_ms.max(self.period.floor() as u64) + ramp)
+            } else {
+                owing.min(limit)
+            };
             // A new direction begins now. No credit for the time before
             // the first sample of that direction, or for blocked travel.
             self.carry = if continuing { (owing - ms).min(35) } else { 0 };
             ms
         };
         self.last = wish;
+        self.previous_ms = ms;
         self.moving += 1;
         self.trimmed += u32::from(ms < dt);
         self.peak_ms = self.peak_ms.max(dt);
@@ -316,8 +341,7 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
         let delta = wish.map(|v| v * (ms as f32 / 100.));
         let to = walkway::manual_advance(stop, watch.at, delta, l.car_handle().is_some());
         let actual = unsafe { l.around_seats(image, watch.at, to) };
-        let [df, dr] = walkway::sub(walkway::sub(actual, watch.at), delta);
-        if df.hypot(dr) > 0.0001 { watch.pace.stop(); }
+        watch.pace.contact(delta, walkway::sub(actual, watch.at));
         watch.at = actual;
     }
     let at = walkway::add(stop.offset(), watch.at);
@@ -433,7 +457,13 @@ pub(super) unsafe fn walk(image: usize, w: &mut World, me: [u64; 2], b: [f32; 3]
         if let Some([a,b]) = car.filter(|_|in_transit) {
             floor[2] = unplace(&call(image + GET_COORDS, &[a,b,1]))[2]-PLATE_TOP;
         }
-        let point = local(p, floor, heading);
+        // Near the aft stairs the hidden lobby rim slides sideways.
+        // Keep the same ship axes for player measurements as the room
+        // and doorway, while still checking the real plate and height.
+        let reference = if support.is_some() && stop.offset() == stretch::AFT_LOBBY && !in_transit {
+            [center[0], center[1], floor[2]]
+        } else { floor };
+        let point = local(p, reference, heading);
         if w.walk.is_none() {
             let setting = switch("LARP_CRUISE_WALK");
             if setting.as_deref() == Some("0") || image + CAMERA_ROTATION == 0 {
@@ -731,6 +761,57 @@ mod tests {
             assert_eq!(pace.elapsed(Some(5), 16, next), if next == [0.; 2] { 0 } else { 16 });
             assert_eq!(pace.carry, 0);
         }
+    }
+
+    #[test]
+    fn rail_grazes_keep_stride_but_a_blocked_step_drops_the_remainder() {
+        for dir in [1., -1.] {
+            let mut pace = Pace::default();
+            let wish = [dir * 0.15, 0.03];
+            assert_eq!(pace.elapsed(Some(1), 17, wish), 17);
+            pace.contact([dir * 0.0255, 0.0051], [dir * 0.0255, 0.]);
+            assert_eq!(pace.elapsed(Some(3), 33, wish), 18);
+            assert!(pace.carry > 0);
+            pace.contact([dir * 0.027, 0.0054], [0., 0.0054]);
+            assert_eq!(pace.carry, 0);
+            assert_eq!(pace.elapsed(Some(4), 16, wish), 16);
+        }
+    }
+
+    #[test]
+    fn clustered_gaps_ramp_up_and_pay_back_without_a_speed_burst() {
+        let mut pace = Pace::default();
+        let mut frame = 0u32;
+        let mut total = 0;
+        let mut moved = 0;
+        let mut previous = 17;
+        for i in 0..64 {
+            let gap = if matches!(i, 10 | 12 | 27) { 2 } else { 1 };
+            frame += gap;
+            let dt = if gap == 2 { 33 } else { 17 };
+            let ms = pace.elapsed(Some(frame), dt, [0.08, 0.]);
+            assert!(ms.abs_diff(previous) <= 1, "sample {i}: {previous} to {ms}");
+            total += dt;
+            moved += ms;
+            previous = ms;
+        }
+        assert_eq!(total, moved);
+        assert_eq!(pace.carry, 0);
+    }
+
+    #[test]
+    fn a_short_frame_does_not_make_the_next_stride_start_from_zero() {
+        let mut pace = Pace::default();
+        let mut total = 0;
+        let mut moved = 0;
+        for frame in 0..48 {
+            let dt = match frame { 8 => 1, 9 => 33, _ => 17 };
+            let ms = pace.elapsed(Some(frame), dt, [0.16, 0.]);
+            if frame > 8 { assert!((16..=22).contains(&ms), "{frame}: {ms}"); }
+            total += dt;
+            moved += ms;
+        }
+        assert_eq!(total, moved);
     }
 
     #[test]

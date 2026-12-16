@@ -36,9 +36,10 @@ pub(crate) enum Source {
     Lot = 8,
     Ride = 9,
     Chauffeur = 10,
+    IslandSafe = 11,
 }
 
-const SOURCES: [Source; 11] = [Source::Door, Source::Business, Source::Empire, Source::Home, Source::Stash, Source::Yacht, Source::Guards, Source::Bribes, Source::Lot, Source::Ride, Source::Chauffeur];
+const SOURCES: [Source; 12] = [Source::Door, Source::Business, Source::Empire, Source::Home, Source::Stash, Source::Yacht, Source::Guards, Source::Bribes, Source::Lot, Source::Ride, Source::Chauffeur, Source::IslandSafe];
 
 /// An offer older than this is no longer shown (each source offers every
 /// 100-150 ms while it runs).
@@ -78,7 +79,7 @@ fn take_press(s: &mut State) {
 // expose a cached deck action for one frame while the phone already
 // owns Y. Drop those actions and their presses at selection time.
 fn clear_phone_actions(s: &mut State) {
-    for src in [Source::Stash, Source::Yacht] {
+    for src in [Source::Stash, Source::Yacht, Source::IslandSafe] {
         let i = src as usize;
         s.presses[i] = None;
         if s.offers[i].as_ref().is_some_and(|o| o.line.starts_with("Hold Y")) {
@@ -142,7 +143,7 @@ pub(crate) fn pressed(src: Source) -> bool {
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     take_press(&mut s);
     let fresh = s.presses[src as usize].take().is_some_and(|t| t.elapsed() < PRESS_KEPT);
-    fresh && !(matches!(src, Source::Yacht | Source::Stash) && phone_active())
+    fresh && !(matches!(src, Source::Yacht | Source::Stash | Source::IslandSafe) && phone_active())
 }
 
 #[test]

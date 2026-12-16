@@ -37,6 +37,8 @@ mod shopmoney;
 mod shopnames;
 mod shophome;
 mod shoppacks;
+mod shoppets;
+mod shopisland;
 mod shopphone;
 mod shopphonepage;
 mod shopphotos;

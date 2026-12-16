@@ -1,7 +1,7 @@
 //! Check new catalogue locations against every existing property and each other.
 //! Measure across the map so different floors of one building count as neighbours.
 
-use crate::{business::BUSINESSES, shopempire::OPS, shopentry::WAYS, shoprooms::hangar};
+use crate::{business::BUSINESSES, shopempire::OPS, shopentry::WAYS, shopisland, shoprooms::hangar};
 
 #[test]
 fn new_listings_respect_the_property_spacing_policy() {
@@ -40,6 +40,9 @@ fn new_listings_respect_the_property_spacing_policy() {
         let [x, y, ..] = op.spot;
         sites.push((op.name, [x, y], i >= OLD_OPS));
     }
+    // Check the selected site even while the listing is in development.
+    let [x, y, _] = shopisland::SITE;
+    sites.push((shopisland::NAME, [x, y], true));
 
     for (i, &(name, [x, y], new)) in sites.iter().enumerate() {
         for &(other, [u, v], other_new) in &sites[..i] {
