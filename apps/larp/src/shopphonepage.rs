@@ -33,6 +33,21 @@ static OPEN_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CLOSE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// The screens open, oldest first: (view type, screen hash).
 static STACK: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+/// The home screens open, oldest first, by their view: the title opens a new
+/// one before it closes the old one, and both have the same view type.
+static HOMES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Which of `stack` closes with `view`, of type `kind`: the newest of that
+/// type, but a home screen is found by its view (`homes`, as many as `stack`
+/// has). None: a home screen that is not in `stack` any more.
+fn closing(stack: &[(u64, u32)], homes: &[u64], kind: u64, view: u64) -> Option<usize> {
+    let newest = stack.iter().rposition(|s| s.0 == kind)?;
+    if stack[newest].1 != HOME {
+        return Some(newest);
+    }
+    let nth = homes.iter().rposition(|&h| h == view)?;
+    stack.iter().enumerate().filter(|(_, s)| s.1 == HOME).nth(nth).map(|(i, _)| i)
+}
 
 // Observed on Request: Home closes underneath My Vehicles, followed
 // immediately by that same vehicle view. Back closes the app first.
@@ -109,6 +124,9 @@ fn opened(hash: u32, view: u64) {
     if let Some(kind) = word(view) {
         let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
         stack.push((kind, hash));
+        if hash == HOME {
+            HOMES.lock().unwrap_or_else(|e| e.into_inner()).push(view);
+        }
         tracing::info!("phone page: screen {hash:#010x} opened (view type {kind:#x}; {} open)", stack.len());
     }
 }
@@ -128,13 +146,19 @@ fn closed(view: u64) {
     crate::phonegrid::closed(view);
     let kind = word(view);
     let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
-    let at = kind.and_then(|kind| stack.iter().rposition(|s| s.0 == kind));
+    let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = kind.and_then(|kind| closing(&stack, &homes, kind, view));
     let now = crate::shop::now_ms();
     let peek = crate::shop::PHONE_PEEK.load(Ordering::Relaxed);
     let live = peek != 0 && now < peek + 2000;
     VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).observe(now, &stack, at.filter(|_| live));
     if let Some(at) = at {
         let (_, hash) = stack.remove(at);
+        if hash == HOME
+            && let Some(i) = homes.iter().rposition(|&h| h == view)
+        {
+            homes.remove(i);
+        }
         tracing::info!("phone page: screen {hash:#010x} closed ({} open)", stack.len());
     }
 }
@@ -279,6 +303,15 @@ mod tests {
     }
 
     #[test]
+    fn an_old_home_screen_closes_under_the_new_one() {
+        let open = [(1, HOME), (2, 42), (1, HOME)];
+        assert_eq!(closing(&open, &[0x10, 0x20], 1, 0x10), Some(0));
+        assert_eq!(closing(&open, &[0x10, 0x20], 1, 0x20), Some(2));
+        assert_eq!(closing(&open, &[0x10, 0x20], 2, 0x30), Some(1));
+        assert_eq!(closing(&open[1..], &[0x20], 1, 0x10), None); // forgotten while the phone was away
+    }
+
+    #[test]
     fn shared_observer_forwards_unrelated_calls_and_short_frames_once() {
         extern "win64" fn record(frame: *mut Context) {
             // SAFETY: this test supplies a live frame with one writable result.
@@ -332,6 +365,7 @@ pub(crate) fn tick() {
         }
         if !out && peek != 0 && now > peek + 7000 && !stack.is_empty() {
             stack.clear();
+            HOMES.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
         match stack.iter().rposition(|s| s.1 == HOME) {
             _ if !out => Screen::Away,
