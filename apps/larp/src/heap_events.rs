@@ -1536,7 +1536,7 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
     crate::garages::install(base);
     crate::nativetrace::install(base);
     crate::nativeargs::install(base);
-    crate::shop::install(base);
+    crate::shop::install(base, None);
     crate::shoprooms::install(base);
     let e = &events;
     // The enqueues and the discard first, which take what the kicks note

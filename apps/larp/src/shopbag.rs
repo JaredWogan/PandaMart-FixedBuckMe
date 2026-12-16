@@ -32,12 +32,14 @@ const SOLD: u32 = 0x644a_fcbe;
 /// The game's item for each operation's product, in the order of
 /// shopempire's OPS (whose product names follow these items). Each carries
 /// 99 at most (run 122).
-pub(crate) const PRODUCT_ITEMS: [u32; 5] = [
+pub(crate) const PRODUCT_ITEMS: [u32; crate::shopempire::OPS.len()] = [
     0x8f9d_8cfa, // Pills
     0xbefb_879f, // Weed
     0xc406_8de5, // Half Brick Cocaine
     0xed5f_ee9f, // Ecstasy
     0xe60d_02f5, // Cocaine
+    0xb090_43fb, // Cannabis Vape Oil
+    0xd298_fd10, // Skimmed Brick of Cocaine
 ];
 /// The most of one kind a character carries [M run 122: definition +0x40].
 pub(crate) const CARRY_MOST: u32 = 99;

@@ -2,7 +2,7 @@
 //! All changes belong to one validated character in one save generation.
 
 use super::{DOES_ENTITY_EXIST, GET_ENTITY_MODEL, IS_MISSION_ENTITY, call, dist, people_within};
-use crate::{business, modaddr::Addr, shop::{INVENTORY_ID_FROM_PED, joaat}, shopempire, shopentry};
+use crate::{business, modaddr::Addr, shop::{INVENTORY_ID_FROM_PED, joaat}, shopempire, shopentry, shopisland};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,6 +73,7 @@ pub(super) enum Site {
     Operation(usize),
     UnmappedPair,
     Airfield,
+    Island,
     Parking,
 }
 
@@ -86,6 +87,7 @@ impl Site {
             Self::Operation(i) => shopempire::OPS[i].name,
             Self::UnmappedPair => "Diablo or Pegassi garage",
             Self::Airfield => "Northern Airfield",
+            Self::Island => shopisland::NAME,
             Self::Parking => "Vice Dock parking",
         }
     }
@@ -114,6 +116,7 @@ impl Site {
             // game data. Require every candidate deed at these two markers.
             Self::UnmappedPair => count(0x1d28_5cdb) && count(0x3bb3_ec12) && count(0x242f_09fb),
             Self::Airfield => super::hangar::owned(),
+            Self::Island => shopisland::listed() && shopentry::owned(shopisland::KEY),
             Self::Parking => larp_hle::settings::shop::lotlist::inventory().bays > 0,
         }
     }
@@ -162,13 +165,14 @@ impl Area {
             Site::Way(WATSON) if self.at == point(shopentry::WATSON_GATE) => (4., 3.),
             Site::Way(WATSON) => (32., 14.),
             Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => (6., 3.), // neighbouring motel doors
+            Site::Way(shopentry::CUBA_UPSTAIRS) => (5., 1.75), // keep the unit below independent
             Site::Way(_) if self.radius > 9. => (20., 12.),
             Site::Way(_) | Site::UnmappedPair => (14., 10.),
             Site::Business(_) => (24., 12.),
             Site::Operation(PALMER) => (65., 6.), // away check is at 72 m
             Site::Operation(_) => (30., 12.),
             Site::Airfield => (38., 8.),
-            Site::Parking => return None, // rotated rectangle
+            Site::Parking | Site::Island => return None, // exact footprints checked in locate
         })
     }
 
@@ -179,6 +183,7 @@ impl Area {
         match self.site {
             Site::Operation(PALMER) => 140.,
             Site::Parking => 96.,
+            Site::Island => (2. * self.radius).hypot(8.),
             Site::Airfield => 86.,
             Site::Way(WATSON) => 104.,
             _ => 76.,
@@ -207,7 +212,7 @@ fn areas() -> &'static [Area] {
             let at = point(w.door());
             let radius = match w.key {
                 WATSON => 18.0,
-                0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE => 5.0,
+                0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE | shopentry::CUBA_UPSTAIRS => 5.0,
                 _ if w.made.is_none() => 9.0,
                 _ => 12.0,
             };
@@ -264,7 +269,18 @@ fn locate(pos: [f32; 3]) -> Option<Area> {
         }
     }
     // The lot is a rotated rectangle. Its diameter is under 80 metres.
-    found.or_else(|| super::lot::on_lot(pos).then_some(lot_area(pos)))
+    found.or_else(|| super::lot::on_lot(pos).then_some(lot_area(pos))).or_else(|| island_area(pos))
+}
+
+// An owned pier adds only the walkable strip out to the pontoons.
+// Keep the normal island perimeter unchanged for every other purchase.
+fn island_area(pos: [f32; 3]) -> Option<Area> {
+    if !shopisland::listed() { return None; }
+    let at = shopisland::SITE;
+    let radius = shopisland::RADIUS;
+    let land = (pos[2] - at[2]).abs() <= 4. && (pos[0] - at[0]).hypot(pos[1] - at[1]) <= radius;
+    (land || (super::islandclear::on_dock(pos) && shopisland::has(shopisland::DOCK)))
+        .then_some(Area { site: Site::Island, at, radius, exterior: true })
 }
 
 fn lot_area(pos: [f32; 3]) -> Area {
@@ -315,11 +331,13 @@ fn grounds(area: Area, at: [f32; 3]) -> bool {
         // A curbside lift pickup isn't a yard.
         Site::Way(shopentry::SKY_LOFT | 0x5c9c_70e7 | 0x01c6_75fb) => return false,
         Site::Way(0x16aa_abe0 | 0x85e7_36e9 | shopentry::MOTOR_LODGE) => 2.2,
+        Site::Way(shopentry::CUBA_UPSTAIRS) => return (at[2] - a.at[2]).abs() < 1.75 && dist(at, a.at) <= 2.2,
         Site::Way(WATSON) => a.radius,
         Site::Way(shopentry::EAST_GRACE | shopentry::BELVILLE) => 5.0,
         Site::Way(_) | Site::Business(_) | Site::UnmappedPair => 4.0,
         Site::Operation(_) | Site::Airfield => a.radius,
         Site::Parking => return super::lot::on_lot(at),
+        Site::Island => return true, // locate already checked the full footprint
     };
     dist(at, a.at) <= radius
 }
@@ -658,6 +676,39 @@ mod tests {
 
     fn site(pos: [f32; 3]) -> Option<Site> {
         locate(pos).map(|a| a.site)
+    }
+
+    #[test]
+    fn island_protection_stops_at_the_deed_boundary() {
+        let landing = shopisland::SITE;
+        assert_eq!(Site::Island.owns_with(|_| unreachable!()), shopisland::listed() && shopentry::owned(shopisland::KEY));
+        if !shopisland::listed() {
+            assert_ne!(site(landing), Some(Site::Island));
+            return;
+        }
+        let [x, y, z] = landing;
+        let area = locate(landing).unwrap();
+        assert_eq!(area.site, Site::Island);
+        let inside = [x + shopisland::RADIUS * 0.9, y, z];
+        assert_eq!(on_property(Some(area), None, inside, 0), Some(shopisland::NAME));
+        assert_eq!(on_property(None, None, inside, 0), None);
+        assert_eq!(on_property(Some(area), None, inside, 0x5201), None);
+        for outside in [[x + shopisland::RADIUS + 0.5, y, z], [x, y, z + 5.], [x, y, z - 5.]] {
+            assert!(!local(area, landing, outside));
+            assert_ne!(approach_area(outside).map(|a| a.site), Some(Site::Island));
+            assert_eq!(on_property(Some(area), None, outside, 0), None);
+        }
+    }
+
+    #[test]
+    fn little_cuba_leaves_the_downstairs_flat_and_courtyard_alone() {
+        let balcony = [-1137.22, 207.24, 6.42];
+        let front = locate(balcony);
+        let room = Some(("Little Cuba Upstairs", 0x99a01, [-1140.80, 206.68, 6.01], 7.));
+        assert_eq!(on_property(front, room, balcony, 0), Some("Little Cuba Upstairs"));
+        assert_eq!(on_property(front, room, [-1137.22, 207.24, 3.42], 0), None);
+        assert_eq!(on_property(front, room, [-1140.62, 207.50, 3.42], 0x5201), None);
+        assert_eq!(on_property(front, room, [-1140.62, 207.50, 6.42], 0x99a01), Some("Little Cuba Upstairs"));
     }
 
     #[test]

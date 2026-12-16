@@ -606,6 +606,7 @@ fn pandamart_tick(original: usize) {
         // The homes' packs being bought (shoppacks.rs).
         // SAFETY: as above.
         unsafe { crate::shoppacks::tick(image, original) };
+        unsafe { crate::shoppets::tick(image, original) };
         // A yacht's crew being hired (shopyacht.rs).
         // SAFETY: as above.
         unsafe { crate::shoprooms::yacht::buy_tick(image, original) };
@@ -916,19 +917,17 @@ fn watch_request() {
     }
 }
 
-/// Places the probe when `LARP_SHOP_PROBE=1`. Call before the title runs,
-/// with the image at `image`.
+// Use the standalone script hook instead of detouring its PLAYER_PED_ID handler.
 #[cfg(windows)]
 mod vicehook_bridge {
     use super::*;
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
     use std::sync::OnceLock;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetModuleHandleA(name: *const u8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-        fn GetModuleHandleExA(flags: u32, address: *const u8, module: *mut *mut c_void) -> i32;
+        fn GetProcAddress(module: usize, name: *const c_char) -> *const c_void;
+        fn GetModuleHandleExA(flags: u32, name: *const c_char, out: *mut usize) -> i32;
     }
 
     type Register = unsafe extern "C" fn(*mut c_void, extern "C" fn());
@@ -981,18 +980,12 @@ mod vicehook_bridge {
         }
     }
 
-    pub(super) fn install() -> bool {
+    pub(super) fn install(host: usize) -> bool {
         unsafe {
-            let host = GetModuleHandleA(b"ViceHook.dll\0".as_ptr());
-
-            if host.is_null() {
-                return false;
-            }
-
-            let register = GetProcAddress(host, b"scriptRegister\0".as_ptr());
-            let wait = GetProcAddress(host, b"scriptWait\0".as_ptr());
-            let init = GetProcAddress(host, b"nativeInit\0".as_ptr());
-            let call = GetProcAddress(host, b"nativeCall\0".as_ptr());
+            let register = GetProcAddress(host, c"scriptRegister".as_ptr());
+            let wait = GetProcAddress(host, c"scriptWait".as_ptr());
+            let init = GetProcAddress(host, c"nativeInit".as_ptr());
+            let call = GetProcAddress(host, c"nativeCall".as_ptr());
 
             if register.is_null() || wait.is_null() ||
                 init.is_null() || call.is_null() {
@@ -1000,11 +993,11 @@ mod vicehook_bridge {
                 return false;
             }
 
-            let mut module = std::ptr::null_mut();
+            let mut module = 0usize;
 
             if GetModuleHandleExA(
                 0x00000004 | 0x00000001,
-                vicehook_script_main as *const () as *const u8,
+                vicehook_script_main as *const () as *const c_char,
                 &mut module
             ) == 0 {
                 tracing::warn!("ViceHook bridge: module lookup failed");
@@ -1012,9 +1005,9 @@ mod vicehook_bridge {
             }
 
             if API.set(Api {
-                wait: std::mem::transmute::<*mut c_void, Wait>(wait),
-                init: std::mem::transmute::<*mut c_void, Init>(init),
-                call: std::mem::transmute::<*mut c_void, Call>(call),
+                wait: std::mem::transmute::<*const c_void, Wait>(wait),
+                init: std::mem::transmute::<*const c_void, Init>(init),
+                call: std::mem::transmute::<*const c_void, Call>(call),
             }).is_err() {
                 return false;
             }
@@ -1025,7 +1018,7 @@ mod vicehook_bridge {
             );
 
             let register: Register = std::mem::transmute(register);
-            register(module, vicehook_script_main);
+            register(module as *mut c_void, vicehook_script_main);
 
             tracing::info!("ViceHook bridge: script registered");
             true
@@ -1035,23 +1028,35 @@ mod vicehook_bridge {
     pub(super) fn ready() {
         READY.store(true, Ordering::Release);
     }
+
+    pub(super) fn active() -> bool {
+        READY.load(Ordering::Acquire)
+    }
 }
 
-pub(crate) fn install(image: usize) {
+#[cfg(windows)]
+#[allow(dead_code)] // Only the standalone phonemod front end checks this.
+pub(crate) fn vicehook_active() -> bool {
+    vicehook_bridge::active()
+}
+
+/// Places the probe when `LARP_SHOP_PROBE=1`. Call before the title runs,
+/// with the image at `image`. Returns whether the script tick was installed.
+pub(crate) fn install(image: usize, standalone_vicehook: Option<usize>) -> bool {
     let probe = std::env::var("LARP_SHOP_PROBE").as_deref() == Ok("1");
     let shop = std::env::var("LARP_SHOP").as_deref() == Ok("1");
     if !probe && !shop {
-        return;
+        return false;
     }
     if !crate::modaddr::in_dll() && std::env::var("LARP_SHOP_BUILTIN").as_deref() == Ok("0") {
         tracing::info!("shop: the built-in mod is off (LARP_SHOP_BUILTIN=0)");
-        return;
+        return false;
     }
     // Every address from the resolver (modaddr.rs) before anything uses one.
     let resolve = std::env::var("LARP_SHOP_RESOLVE").as_deref() == Ok("1");
     if let Err(e) = crate::modaddr::init(image, larp_hle::runtime::image_path(image).as_deref(), resolve) {
         tracing::warn!("shop: off: {e}");
-        return;
+        return false;
     }
     PROBE.store(probe, Ordering::Relaxed);
     if shop {
@@ -1079,14 +1084,20 @@ pub(crate) fn install(image: usize) {
         list.extend(homes);
         list.extend(crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_deed(w.key))
             .map(|w| Entry { key: w.key, name: w.name.into() }));
+        if crate::shopisland::listed() {
+            list.push(Entry { key: crate::shopisland::KEY, name: crate::shopisland::NAME.into() });
+            list.extend(crate::shopisland::UPGRADES.iter().map(|&(key, name, _)| Entry { key, name: name.into() }));
+        }
         // The mod's businesses after the homes (business.rs), then the drug
         // empire's rows (shopempire.rs; listed once a business is owned).
         list.extend(crate::business::BUSINESSES.iter().map(|b| Entry { key: b.key, name: crate::business::row_name(b) }));
+        list.push(Entry { key: menu::PANDAMART, name: "PandaMart".into() });
         list.extend(crate::shopempire::rows());
         // The main home's rows (shopstash.rs).
         list.extend(crate::shopstash::rows());
         // The homes' packs: fixtures bought for an owned home (shoppacks.rs).
         list.extend(crate::shoppacks::rows());
+        list.extend(crate::shoppets::rows());
         // The businesses' privacy switches (business.rs).
         list.extend(crate::business::privacy_rows());
         // The yachts' crew rows (shopyacht.rs).
@@ -1130,21 +1141,21 @@ pub(crate) fn install(image: usize) {
     // found by decoding and refused if they hold or are the target of a
     // branch; the hook has the handler's signature; no title code runs yet.
     #[cfg(windows)]
-    let vicehook_active = crate::modaddr::in_dll() && vicehook_bridge::install();
+    let vicehook_active = crate::modaddr::in_dll() && standalone_vicehook.is_some_and(vicehook_bridge::install);
 
     #[cfg(not(windows))]
-    let vicehook_active = false;
+    let vicehook_active = { let _ = standalone_vicehook; false };
 
     if vicehook_active {
         tracing::info!("shop probe: ViceHook compatibility mode");
     } else {
-    match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
-        Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
-        Err(e) => {
-            tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
-            return;
+        match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
+            Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
+            Err(e) => {
+                tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
+                return false;
+            }
         }
-    }
     }
     if shop {
         let at = image + PHONE_LIST;
@@ -1180,6 +1191,7 @@ pub(crate) fn install(image: usize) {
             crate::shopphonepage::install_shared(image);
         } else {
             crate::shopphonepage::install(image);
+            crate::shoprooms::observe_voyages(image);
             let at = image + PHONE_PEEK_AT;
             // SAFETY: as above, for the UI event read.
             if let Err(e) = unsafe { larp_loader::detour_found(at, at + 0x30, phone_peek as *const () as usize, &PHONE_PEEK_ORIGINAL) } {
@@ -1193,15 +1205,15 @@ pub(crate) fn install(image: usize) {
     }
 
     if std::env::var_os("LARP_SHOP_SPAWN").is_none() {
-        return;
+        return true;
     }
     let at = image + CREATE_VEHICLE;
     // SAFETY: as above, for the spawn native's handler.
-
     match unsafe { larp_loader::detour_found(at, at + 0x30, create_vehicle as *const () as usize, &CREATE_ORIGINAL) } {
         Ok(()) => tracing::info!("shop spawn: the title's spawn calls are watched"),
         Err(e) => tracing::warn!("shop spawn: the spawn native at title+{CREATE_VEHICLE:#x} not detoured: {e}"),
     }
+    true
 }
 
 use larp_hle::settings::shop::{self as menu, Entry};
@@ -1330,6 +1342,8 @@ pub(crate) mod registration;
 mod removal;
 #[path = "shopgarageui.rs"]
 pub(crate) mod garage_ui;
+#[path = "shopwaypoint.rs"]
+pub(crate) mod waypoint;
 
 use crate::shoprooms::hangar;
 
@@ -1658,6 +1672,12 @@ fn buy_tick() {
                 if idle { HOUSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop() } else { None }
             });
             if let Some(key) = wanted {
+                // Navigation never reaches the purchase or vehicle request paths.
+                if waypoint::is_ours(key) {
+                    drop(guard);
+                    waypoint::mark(image, key);
+                    return;
+                }
                 if garage_ui::is_ours(key) {
                     drop(guard);
                     garage_ui::act(image, ORIGINAL.load(Ordering::Acquire), key, now);
@@ -1692,6 +1712,22 @@ fn buy_tick() {
                 }
                 if crate::shopstash::is_ours(key) {
                     crate::shopstash::ask(key);
+                    return;
+                }
+                if key == crate::shopisland::SELL {
+                    crate::shopisland::sell();
+                    return;
+                }
+                if key == crate::shopisland::MARK {
+                    crate::shopisland::mark(image);
+                    return;
+                }
+                if let Some(reason) = crate::shopisland::refusal(key) {
+                    menu::status(reason);
+                    return;
+                }
+                if crate::shoppets::is_ours(key) {
+                    crate::shoppets::ask(key);
                     return;
                 }
                 if crate::shoppacks::is_ours(key) {
@@ -1847,7 +1883,7 @@ fn buy_tick() {
 /// $400,000, the other account $85,000, the wallet $20,000): the beach house,
 /// the condo and the penthouse are beyond it there.
 /// The prices are shopconfig's (pandamart.ini).
-pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 13] = [
+pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 16] = [
     (0x3bbf_01dd, crate::shopconfig::K::HOME_LEONIDA_KEYS_TRAILER),
     (0x16aa_abe0, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_ROOM),
     (0x85e7_36e9, crate::shopconfig::K::HOME_PORT_GELLHORN_MOTEL_SUITE),
@@ -1858,6 +1894,9 @@ pub(crate) const HOME_PRICES: [(u32, crate::shopconfig::K); 13] = [
     (crate::shopentry::EAST_GRACE, crate::shopconfig::K::HOME_EAST_GRACE),
     (crate::shopentry::MOTOR_LODGE, crate::shopconfig::K::HOME_MOTOR_LODGE),
     (crate::shopentry::SKY_LOFT, crate::shopconfig::K::HOME_SKY_LOFT),
+    (crate::shopentry::STAR_POINT, crate::shopconfig::K::HOME_STAR_POINT),
+    (crate::shopentry::CUBA_UPSTAIRS, crate::shopconfig::K::HOME_CUBA_UPSTAIRS),
+    (crate::shopisland::KEY, crate::shopconfig::K::PRIVATE_ISLAND),
     (0xcb30_8c9e, crate::shopconfig::K::HOME_KEY_LENTO_BEACH_HOUSE),
     (0x5c9c_70e7, crate::shopconfig::K::HOME_VICE_SEVEN_CONDO),
     (0x01c6_75fb, crate::shopconfig::K::HOME_PEGASSI_PENTHOUSE),
@@ -1894,6 +1933,7 @@ pub(crate) const GARAGE_PRICES: [(u32, crate::shopconfig::K); 22] = [
 /// if it has one.
 pub(crate) fn home_price(key: u32) -> Option<u32> {
     HOME_PRICES.iter().chain(GARAGE_PRICES.iter()).find(|h| h.0 == key).map(|h| crate::shopconfig::money(h.1))
+        .or_else(|| crate::shopisland::upgrade(key).map(|(_, price)| crate::shopconfig::money(price)))
 }
 
 /// Vehicles the title never sells, lent the Sultan's cost (`lend_costs`):
@@ -3044,7 +3084,7 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
         let mut added = 0;
         for e in menu::catalog() {
             // The mod's businesses and empire rows are no items of the title.
-            if !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
+            if !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
                 let mut new = if HOUSES.contains(&e.key) { house } else { car };
                 new[..4].copy_from_slice(&e.key.to_le_bytes());
                 all.push(new);

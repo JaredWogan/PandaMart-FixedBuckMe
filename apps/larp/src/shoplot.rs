@@ -76,7 +76,7 @@ const OUT_KEPT: Duration = Duration::from_secs(60);
 /// widened to 6 rows (102; the first 100 used). Bay 0 at the south-west
 /// corner; along a row heading 333.4 (3 m apart), the next row 9 m to the
 /// right; the cars across the rows, heading 243.4 (odd rows 63.4).
-const ORIGIN: [f32; 3] = [-60.85, 17.16, 1.95];
+pub(crate) const ORIGIN: [f32; 3] = [-60.85, 17.16, 1.95];
 const CAR_H: f32 = 243.4;
 const ROW_DIR: f32 = 333.4;
 const STEP: f32 = 3.0;

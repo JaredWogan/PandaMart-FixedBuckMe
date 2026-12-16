@@ -37,6 +37,8 @@ mod shopmoney;
 mod shopnames;
 mod shophome;
 mod shoppacks;
+mod shoppets;
+mod shopisland;
 mod shopphone;
 mod shopphonepage;
 mod shopphotos;
@@ -46,6 +48,8 @@ mod shopvoice;
 mod shopvalet;
 mod shopprompt;
 mod shoprooms;
+#[cfg(test)]
+mod shopspacing;
 mod subrender;
 mod translate;
 mod weather;

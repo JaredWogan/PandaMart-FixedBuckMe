@@ -84,11 +84,14 @@ fn run(dir: &Path) {
         return;
     }
     let started = Instant::now();
+    // VODKA can load either mod first. Check just before installing the shop,
+    // and only warn if the experimental script bridge did not start.
     let base = loop {
         if let Some(b) = larp_hle::title::find() {
             break b;
         }
         if started.elapsed() > Duration::from_secs(600) {
+            crate::vicehook::warn_if_loaded();
             tracing::warn!("phonemod: no title image appeared in 10 minutes: off");
             return;
         }
@@ -98,11 +101,16 @@ fn run(dir: &Path) {
     tracing::info!("phonemod: the title is at {base:#x} after {} ms ({})", started.elapsed().as_millis(), file.as_deref().map_or("no file".into(), |f| f.display().to_string()));
     crate::modaddr::set_in_dll(crate::world::tick);
     if let Err(e) = crate::modaddr::init(base, file.as_deref(), true) {
+        crate::vicehook::warn_if_loaded();
         tracing::warn!("phonemod: off: {e}");
         return;
     }
     match larp_hle::input::install(base) {
-        Ok(()) => {}
+        Ok(()) => {
+            if crate::shopphonepage::enable_test_dnd() {
+                larp_hle::input::set_test_call_clock(crate::shopphonepage::test_call_age);
+            }
+        }
         Err(e) => tracing::warn!("phonemod: input: {e}; the shop page cannot be opened from the pad"),
     }
     if let Ok(d) = std::env::var("PHONEMOD_PANEL_DUMP") {
@@ -112,7 +120,14 @@ fn run(dir: &Path) {
         Ok(()) => {}
         Err(e) => tracing::warn!("phonemod: saves: {e}; businesses and the empire are not kept per save"),
     }
-    crate::shop::install(base);
+    let started_shop = crate::shop::install(base, crate::vicehook::standalone_module());
+    if !crate::shop::vicehook_active() {
+        crate::vicehook::warn_if_loaded();
+    }
+    if !started_shop {
+        tracing::warn!("phonemod: off: the shop did not start");
+        return;
+    }
     tracing::info!("phonemod: on after {} ms; {}", started.elapsed().as_millis(), crate::modaddr::summary());
     // The page on the phone's own screen (PHONEMOD_PHONE_SCREEN=1), once the
     // loader's device exists: after the world began.

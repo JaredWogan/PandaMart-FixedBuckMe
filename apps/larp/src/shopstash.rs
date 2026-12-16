@@ -85,6 +85,9 @@ const SPOTS: &[Spot] = &[
     Spot { home: crate::shopentry::EAST_GRACE, at: [-1423.17, 2991.44, 13.84], face: 270.0, wide: false, deep: false, room: Some([0.55, 0.75, 0.50]) },
     Spot { home: crate::shopentry::MOTOR_LODGE, at: [-5357.93, 3462.43, 65.80], face: 0.0, wide: false, deep: false, room: None },
     Spot { home: crate::shopentry::SKY_LOFT, at: [-1023.38, -1002.83, 35.51], face: 160.0, wide: false, deep: false, room: Some([0.80, 0.80, 0.50]) },
+    Spot { home: crate::shopentry::STAR_POINT, at: [-7442.29, 669.08, 6.67], face: 342.0, wide: false, deep: false, room: Some([0.72, 0.70, 0.46]) },
+    // Under the study window, clear of the desk and bedroom doorway.
+    Spot { home: crate::shopentry::CUBA_UPSTAIRS, at: [-1145.14, 208.61, 5.41], face: 280.0, wide: false, deep: false, room: Some([0.55, 0.75, 0.50]) },
 ];
 
 /// The stash spot of `home`: `LARP_STASH_SPOT=<key hex>:x,y,z,face,wide[,deep[,half width,front,back]]`

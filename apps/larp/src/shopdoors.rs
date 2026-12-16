@@ -1,8 +1,8 @@
-//! Owner access to the few streamed doors at two homes. Match the registry
+//! Owner access to the few streamed doors at owned homes. Match the registry
 //! to a live object first. Never call a door getter over a list of hashes.
 
 use super::{Addr, OBJECT_POOL, Pool, call, entity_place, pool_from, read, read_u64, u32_at, u64_at};
-use crate::shopentry::BELVILLE;
+use crate::shopentry::{BELVILLE, STAR_POINT};
 
 const DOOR_TABLE: Addr = Addr(0x7c2_2880);
 const REQUEST_DOOR_FLAGS: Addr = Addr(0x3cd_5ff0);
@@ -20,6 +20,8 @@ pub(crate) fn nearby([x, y, z]: [f32; 3]) -> Option<u32> {
         Some(PENTHOUSE)
     } else if (-1458.0..=-1415.0).contains(&x) && (2970.0..=3015.0).contains(&y) && (11.0..=20.0).contains(&z) {
         Some(BELVILLE)
+    } else if (-7447.0..=-7432.0).contains(&x) && (661.0..=676.0).contains(&y) && (9.0..=13.5).contains(&z) {
+        Some(STAR_POINT)
     } else {
         None
     }
@@ -35,15 +37,18 @@ const SLIDERS: [u64; 5] = [
     0xb605_d1ba_8418_86db,
 ];
 // Measured hinges, run trimbends-142845. The kitchen door model is reused.
-const GARAGE: [(u64, [f32; 3]); 2] = [
-    (0x70b7_4a41_ea47_b688, [-1436.45, 2997.01, 14.24]),
-    (0x3ec0_4287_db34_4401, [-1435.24, 2988.12, 14.23]),
+// Site, model, closed hinge and opening distance. A repeated model elsewhere
+// (in particular, the front door at Star Point) is not an owner entrance here.
+const PANELS: [(u32, u64, [f32; 3], f32); 3] = [
+    (BELVILLE, 0x70b7_4a41_ea47_b688, [-1436.45, 2997.01, 14.24], 2.5),
+    (BELVILLE, 0x3ec0_4287_db34_4401, [-1435.24, 2988.12, 14.23], 5.0),
+    (STAR_POINT, 0x97ad_e274_d15a_e599, [-7439.77, 668.77, 10.67], 3.0),
 ];
 
 fn matches_panel(key: u32, model: u64, at: [f32; 3]) -> bool {
     match key {
         PENTHOUSE => SLIDERS.contains(&model) && (-26.0..=13.0).contains(&at[0]) && (-926.0..=-901.0).contains(&at[1]) && (182.5..=186.5).contains(&at[2]),
-        BELVILLE => GARAGE.iter().any(|&(m, p)| model == m && (0..3).all(|i| (at[i] - p[i]).abs() <= 0.20)),
+        BELVILLE | STAR_POINT => PANELS.iter().any(|&(k, m, p, _)| key == k && model == m && (0..3).all(|i| (at[i] - p[i]).abs() <= 0.20)),
         _ => false,
     }
 }
@@ -74,7 +79,7 @@ struct Door {
     id: u64,
     record: usize,
     handle: u32,
-    garage: Option<usize>,
+    panel_index: Option<usize>,
 }
 
 // Physics stores half floats in the registry. Read the current and target
@@ -101,8 +106,8 @@ impl Status {
         self.flags & 0x28_0000 == 0x08_0000
     }
 
-    fn can_drive(self, at_garage: bool) -> bool {
-        at_garage && self.flags & 1 == 0 && !self.broken() && self.closed()
+    fn can_drive(self, in_range: bool) -> bool {
+        in_range && self.flags & 1 == 0 && !self.broken() && self.closed()
     }
 }
 
@@ -118,11 +123,11 @@ impl Door {
     }
 
     fn in_range(self, pos: [f32; 3], held: bool) -> bool {
-        let Some(i) = self.garage else { return false };
-        let p = GARAGE[i].1;
-        let r: f32 = if i == 0 { 2.5 } else { 5.0 };
+        let Some(i) = self.panel_index else { return false };
+        let (site, _, p, r) = PANELS[i];
+        let height = if site == STAR_POINT { 1.8 } else { 3.0 };
         let reach = if held { r + 2.0 } else { r };
-        (pos[2] - p[2]).abs() < 3.0 && (pos[0] - p[0]).powi(2) + (pos[1] - p[1]).powi(2) <= reach * reach
+        (pos[2] - p[2]).abs() < height && (pos[0] - p[0]).powi(2) + (pos[1] - p[1]).powi(2) <= reach * reach
     }
 }
 
@@ -156,11 +161,11 @@ fn listed(image: usize, key: u32, opening: &[Approach]) -> Option<Vec<Door>> {
                 continue;
             }
             let Some((model, at)) = panel(&pool, handle) else { continue };
-            let garage = if key == BELVILLE { GARAGE.iter().position(|p| p.0 == model) } else { None };
-            let door = Door { id, record, handle, garage };
+            let panel_index = PANELS.iter().position(|p| p.0 == key && p.1 == model);
+            let door = Door { id, record, handle, panel_index };
             // A rising overhead panel can leave the closed-position tolerance.
             // Track only the exact instance first verified while shut.
-            if matches_panel(key, model, at) || (garage == Some(1) && opening.iter().any(|o| o.door == door)) {
+            if matches_panel(key, model, at) || (panel_index == Some(1) && opening.iter().any(|o| o.door == door)) {
                 out.push(door);
             }
         }
@@ -168,10 +173,10 @@ fn listed(image: usize, key: u32, opening: &[Approach]) -> Option<Vec<Door>> {
     Some(out)
 }
 
-fn unlockable(flags: u32, at_garage: bool) -> bool {
+fn unlockable(flags: u32, in_range: bool) -> bool {
     // A hard lock gets one ordinary native request only at an exact,
-    // measured garage panel. Never drive through a refused lock.
-    flags & 1 != 0 && (flags != 0x0100_0001 || at_garage) && flags & 0x28_0000 != 0x08_0000
+    // measured panel. Never drive through a refused lock.
+    flags & 1 != 0 && (flags != 0x0100_0001 || in_range) && flags & 0x28_0000 != 0x08_0000
 }
 
 #[derive(Default)]
@@ -212,9 +217,9 @@ impl Access {
         }
         let Some(key) = self.key else { return };
         let restore = Some(key) != near_owned;
-        self.next = now + if key == BELVILLE { 500 } else { 1000 };
+        self.next = now + if matches!(key, BELVILLE | STAR_POINT) { 500 } else { 1000 };
         let request = image + REQUEST_DOOR_FLAGS;
-        let drive = if key == BELVILLE { image + SET_DOOR_OPEN_RATIO } else { 0 };
+        let drive = if matches!(key, BELVILLE | STAR_POINT) { image + SET_DOOR_OPEN_RATIO } else { 0 };
         let Some(doors) = listed(image, key, &self.opening) else {
             if restore {
                 *self = Self::default();
@@ -241,12 +246,12 @@ impl Access {
                 continue;
             };
             let flags = status.flags;
-            let at_garage = !restore && door.in_range(pos, false);
+            let in_range = !restore && door.in_range(pos, false);
             if first {
                 tracing::info!(
-                    "shop doors: {key:08x} id {:#018x} garage {:?} flags {flags:#010x} current {:#06x} target {:#06x} mode {} in range {at_garage} unlock {} drive {}",
+                    "shop doors: {key:08x} id {:#018x} panel_index {:?} flags {flags:#010x} current {:#06x} target {:#06x} mode {} in range {in_range} unlock {} drive {}",
                     door.id,
-                    door.garage,
+                    door.panel_index,
                     status.current,
                     status.target,
                     status.mode,
@@ -275,8 +280,8 @@ impl Access {
                     return;
                 }
             }
-            if status.can_drive(at_garage) && drive != 0 {
-                // SAFETY: the two Belville panels alone, after unlock was
+            if status.can_drive(in_range) && drive != 0 {
+                // SAFETY: only measured panels, after unlock was
                 // observed. The native takes a door id, f32 ratio, bool, mode.
                 unsafe { call(drive, &[door.id, u64::from(1f32.to_bits()), 0, 2]) };
                 let after = door.status();
@@ -295,7 +300,7 @@ impl Access {
                 if !self.changed.contains(&door) || flags & 1 != 0 || status.broken() {
                     continue;
                 }
-            } else if (key == BELVILLE && !at_garage) || !unlockable(flags, at_garage) || self.refused.contains(&door) {
+            } else if (door.panel_index.is_some() && !in_range) || !unlockable(flags, in_range) || self.refused.contains(&door) {
                 continue;
             }
             // SAFETY: exact streamed panel above. Native 395269f19e3f424e
@@ -345,13 +350,13 @@ mod tests {
         let at = [-4.71, -913.5, 183.33];
         assert!(matches_panel(PENTHOUSE, SLIDERS[0], at));
         assert!(!matches_panel(PENTHOUSE, SLIDERS[0], [-7.79, -963.35, 193.55]));
-        assert!(!matches_panel(PENTHOUSE, GARAGE[0].0, at));
+        assert!(!matches_panel(PENTHOUSE, PANELS[0].1, at));
         assert!(!matches_panel(BELVILLE, SLIDERS[0], at));
-        for (model, p) in GARAGE {
-            assert_eq!(nearby(p), Some(BELVILLE));
-            assert!(matches_panel(BELVILLE, model, p));
+        for (key, model, p, _) in PANELS {
+            assert_eq!(nearby(p), Some(key));
+            assert!(matches_panel(key, model, p));
             assert!(!matches_panel(PENTHOUSE, model, p));
-            assert!(!matches_panel(BELVILLE, model, [p[0] + 0.5, p[1], p[2]]));
+            assert!(!matches_panel(key, model, [p[0] + 0.5, p[1], p[2]]));
         }
     }
 
@@ -369,19 +374,31 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_measured_thresholds_drive_on_approach() {
+    fn roof_door_is_limited_to_the_top_landing() {
+        let roof = Door { id: 1, record: 2, handle: 3, panel_index: Some(2) };
+        let landing = [-7440.60, 669.61, 11.70];
+        assert!(roof.in_range(landing, false));
+        assert_eq!(nearby(landing), Some(STAR_POINT));
+        assert!(roof.in_range([-7436.22, 668.20, 11.70], true));
+        assert!(!roof.in_range([-7439.77, 668.77, 7.69], false));
+        assert!(!matches_panel(STAR_POINT, PANELS[2].1, [-7436.15, 667.18, 2.67]));
+        assert!(!matches_panel(BELVILLE, PANELS[2].1, PANELS[2].2));
+    }
+
+    #[test]
+    fn only_the_measured_thresholds_drive_on_approach() {
         let hall = Door {
             id: 1,
             record: 2,
             handle: 3,
-            garage: Some(0),
+            panel_index: Some(0),
         };
-        let drive = Door { garage: Some(1), ..hall };
+        let drive = Door { panel_index: Some(1), ..hall };
         let start = [-1436.92, 2998.47, 15.27]; // run 160733, before crossing
         assert!(hall.in_range(start, false));
         assert!(!drive.in_range(start, false));
         assert!(drive.in_range([-1435.24, 2985.20, 15.21], false));
-        assert!(!Door { garage: None, ..hall }.in_range(start, true));
+        assert!(!Door { panel_index: None, ..hall }.in_range(start, true));
         assert!(!hall.in_range([-1437.0, 2994.05, 15.27], false));
         assert!(hall.in_range([-1437.0, 2994.05, 15.27], true));
         assert!(!hall.in_range([-1437.0, 2989.93, 15.27], true));

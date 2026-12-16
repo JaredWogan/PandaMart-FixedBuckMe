@@ -55,10 +55,17 @@ mod phonegrid;
 mod memscan;
 #[path = "../../larp/src/shoprooms.rs"]
 mod shoprooms;
+#[cfg(test)]
+#[path = "../../larp/src/shopspacing.rs"]
+mod shopspacing;
 #[path = "../../larp/src/shophome.rs"]
 mod shophome;
 #[path = "../../larp/src/shoppacks.rs"]
 mod shoppacks;
+#[path = "../../larp/src/shoppets.rs"]
+mod shoppets;
+#[path = "../../larp/src/shopisland.rs"]
+mod shopisland;
 #[path = "../../larp/src/shopstash.rs"]
 mod shopstash;
 #[path = "../../larp/src/shopvoice.rs"]
@@ -67,6 +74,7 @@ mod shopvoice;
 mod shopvalet;
 
 mod front;
+mod vicehook;
 mod world;
 mod xinput;
 

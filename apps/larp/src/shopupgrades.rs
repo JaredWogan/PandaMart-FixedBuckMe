@@ -68,12 +68,14 @@ fn safe_text() -> String {
 
 /// An operation's upgrades' prices (bulk supplier, premium product, bigger
 /// stockroom), by its name in shopempire::OPS. The design's table.
-const OP_UPS: [(&str, [K; 3]); 5] = [
+const OP_UPS: [(&str, [K; 3]); OPS.len()] = [
     ("Sunrise RV Park Trailer", [K::UP_TRAILER_BULK, K::UP_TRAILER_PREMIUM, K::UP_TRAILER_STOCKROOM]),
     ("Northern Weed Grow", [K::UP_GROW_BULK, K::UP_GROW_PREMIUM, K::UP_GROW_STOCKROOM]),
     ("June Warehouse", [K::UP_WAREHOUSE_BULK, K::UP_WAREHOUSE_PREMIUM, K::UP_WAREHOUSE_STOCKROOM]),
     ("Farm Fix Lab", [K::UP_LAB_BULK, K::UP_LAB_PREMIUM, K::UP_LAB_STOCKROOM]),
     ("Palmer Fishing Dock", [K::UP_DOCK_BULK, K::UP_DOCK_PREMIUM, K::UP_DOCK_STOCKROOM]),
+    ("Westline Warehouse", [K::UP_WESTLINE_BULK, K::UP_WESTLINE_PREMIUM, K::UP_WESTLINE_STOCKROOM]),
+    ("Northwood Sawmill", [K::UP_NORTHWOOD_BULK, K::UP_NORTHWOOD_PREMIUM, K::UP_NORTHWOOD_STOCKROOM]),
 ];
 
 const OP_NAMES: [&str; 3] = ["Bulk supplier", "Premium product", "Bigger stockroom"];
@@ -89,7 +91,7 @@ const O_STOCKROOM: u8 = 4;
 
 /// The flags by business index (business::BUSINESSES) and operation index.
 static BIZ: [AtomicU8; 16] = [const { AtomicU8::new(0) }; 16];
-static OPF: [AtomicU8; 8] = [const { AtomicU8::new(0) }; 8];
+static OPF: [AtomicU8; OPS.len()] = [const { AtomicU8::new(0) }; OPS.len()];
 
 // ---------------------------------------------------------------------------
 // The arithmetic (pure; unit-tested against the design's table).
@@ -423,11 +425,10 @@ pub(crate) fn page_of(key: u32) -> Option<u32> {
     }
 }
 
-/// A line for an owned operation's page when an upgrade changes its prices.
+/// Show the effective prices once, including discounts on existing saves.
 pub(crate) fn op_line(i: usize) -> Option<String> {
     let op = OPS.get(i)?;
-    let b = OPF.get(i).map_or(0, |a| a.load(Ordering::Relaxed));
-    (b & (O_BULK | O_PREMIUM) != 0).then(|| format!("Supplies cost {} each. Buyers pay {} a {} before the distance bonus.", money(supply_cost(op)), money(unit(op)), op.one))
+    Some(format!("Supplies cost {} each. Buyers pay {} per {} before the distance bonus.", money(supply_cost(op)), money(unit(op)), op.one))
 }
 
 // ---------------------------------------------------------------------------
@@ -694,7 +695,10 @@ mod tests {
             ("June Warehouse", 38_400, 168, 935, 75),
             ("Farm Fix Lab", 60_000, 200, 1_100, 100),
             ("Palmer Fishing Dock", 100_000, 264, 1_463, 125),
+            ("Westline Warehouse", 120_000, 400, 2_200, 100),
+            ("Northwood Sawmill", 150_000, 500, 2_750, 100),
         ];
+        assert_eq!(table.len(), OPS.len());
         for (k, (name, day, cost, unit, cap)) in table.into_iter().enumerate() {
             let op = &OPS[k];
             assert_eq!(op.name, name);

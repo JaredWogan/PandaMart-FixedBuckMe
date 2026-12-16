@@ -42,9 +42,10 @@ enum Class {
 
 fn class_of(home: u32) -> Class {
     match home {
-        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE => Class::Budget,
-        0x2bfc_1c7d | 0x242f_09fb | 0x398a_64a7 | crate::shopentry::BELVILLE | crate::shopentry::EAST_GRACE => Class::Mid,
-        0x5c9c_70e7 | 0xcb30_8c9e => Class::Upper,
+        0x3bbf_01dd | 0x16aa_abe0 | 0x85e7_36e9 | crate::shopentry::MOTOR_LODGE | crate::shopentry::CUBA_UPSTAIRS => Class::Budget,
+        0x2bfc_1c7d | 0x242f_09fb | 0x398a_64a7 | crate::shopentry::VICE_SEVEN_CONDO
+        | crate::shopentry::BELVILLE | crate::shopentry::EAST_GRACE => Class::Mid,
+        0xcb30_8c9e | crate::shopentry::STAR_POINT => Class::Upper,
         _ => Class::Luxury,
     }
 }
@@ -107,6 +108,10 @@ fn gym_offer(home: u32, group: &str) -> bool {
         "workout:bench" | "workout:kettlebell2" => matches!(class_of(home), Class::Upper | Class::Luxury),
         _ => false,
     }
+}
+
+pub(crate) fn upper_home(home: u32) -> bool {
+    matches!(class_of(home), Class::Upper | Class::Luxury)
 }
 
 /// A pack's name inside a sentence: its first letter small, unless its first
@@ -187,6 +192,7 @@ fn parts(key: u32) -> Option<(usize, &'static crate::shopentry::Way, &'static st
     let i = (key >> 8 & 0xff) as usize;
     let w = way(i)?;
     let group = crate::shoprooms::FIXTURE_GROUPS.get((key & 0xff) as usize)?;
+    if group.starts_with("pet:") { return None; } // legacy fixture IDs can no longer submit orders
     // Old phone requests can refer to equipment a home no longer sells.
     if group.starts_with("workout:") && (!gym_offer(w.key, group)
         || !crate::shoprooms::fixture_groups_of(w.key).contains(group)) {
@@ -277,18 +283,22 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
             hidden.push(e.key);
             continue;
         }
-        let butler = group == "staff:butler";
         let l = if crate::shoprooms::gym_unavailable(group) {
             menu::Live { button: Some(p.name.to_owned()), tag: Some("Unavailable".into()), disabled: true, ..Default::default() }
         } else if crate::shoprooms::has_fixture(w.key, group) {
-            menu::Live { button: Some(p.name.to_owned()), tag: Some(if butler { "Hired" } else { "Installed" }.into()), disabled: true, ..Default::default() }
+            let tag = match group { "staff:butler" => "Hired", _ => "Installed" };
+            menu::Live { button: Some(p.name.to_owned()), tag: Some(tag.into()), disabled: true, ..Default::default() }
         } else if let Some(why) = blocked(w.key, p) {
             menu::Live { button: Some(format!("{}: {why}", p.name)), tag: Some(money(i64::from(price(w.key, p)))), disabled: true, ..Default::default() }
         } else {
-            match price(w.key, p) {
-                0 => menu::Live { button: Some(if butler { "Hire butler".to_owned() } else { format!("Add {}", lower(p.name)) }), price: Some("No charge".into()), ..Default::default() },
-                c => menu::Live { button: Some(if butler { "Hire butler".to_owned() } else { format!("Buy {}", lower(p.name)) }), price: Some(money(i64::from(c))), ..Default::default() },
-            }
+            let cost = price(w.key, p);
+            let verb = if cost == 0 { "Add" } else { "Buy" };
+            let button = match group {
+                "staff:butler" => "Hire butler".to_owned(),
+                _ => format!("{verb} {}", lower(p.name)),
+            };
+            let amount = if cost == 0 { "No charge".to_owned() } else { money(i64::from(cost)) };
+            menu::Live { button: Some(button), price: Some(amount), ..Default::default() }
         };
         live.push((e.key, l));
     }
@@ -313,7 +323,11 @@ pub(crate) fn ask(key: u32) {
         let list: Vec<String> = crate::shoprooms::fixture_groups_of(w.key)
             .into_iter()
             .filter_map(|g| pack_in(w.key, g).map(|p| (g, p)))
-            .map(|(g, p)| if crate::shoprooms::has_fixture(w.key, g) { format!("{} installed", lower(p.name)) } else { format!("{} {}", lower(p.name), money(i64::from(price(w.key, p)))) })
+            .map(|(g, p)| if !crate::shoprooms::has_fixture(w.key, g) {
+                format!("{} {}", lower(p.name), money(i64::from(price(w.key, p))))
+            } else {
+                format!("{} installed", lower(p.name))
+            })
             .collect();
         menu::status(format!("{}: {}.", w.name, list.join(", ")));
         return;
@@ -429,6 +443,18 @@ mod tests {
     }
 
     #[test]
+    fn pet_orders_have_moved_out_of_customize() {
+        let catalog = rows();
+        for (i, _) in crate::shopentry::WAYS.iter().enumerate() {
+            for bit in 23..=26 {
+                let old = key(i,bit);
+                assert!(!catalog.iter().any(|row| row.key==old));
+                assert!(parts(old).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn the_butler_has_one_penthouse_customize_row() {
         let all = rows();
         let hires: Vec<_> = all.iter().filter(|row| row.name.contains(": butler ")).collect();
@@ -445,8 +471,13 @@ mod tests {
     #[test]
     fn keys_and_prices() {
         assert!(is_ours(key(3, 1)) && !is_ours(0xe3e0_0010) && !is_ours(0x5354_4103));
-        // Classes as UPGRADES.md: the condo is upper, the trailer budget.
-        assert_eq!(price(0x5c9c_70e7, pack("fridge").unwrap()), 2_500);
+        let condo = crate::shopentry::VICE_SEVEN_CONDO;
+        assert!(class_of(condo) == Class::Mid && !upper_home(condo));
+        assert_eq!(price(condo, pack("fridge").unwrap()), 1_800);
+        assert_eq!(price(condo, pack_in(condo, "workout:kettlebell").unwrap()), 1_200);
+        assert_eq!(price(condo, pack_in(condo, "workout:treadmill").unwrap()), 4_500);
+        assert!(pack_in(condo, "workout:bench").is_none());
+        assert!(pack_in(condo, "workout:kettlebell2").is_none());
         assert_eq!(price(0x3bbf_01dd, pack("workout:kettlebell").unwrap()), 900);
         assert_eq!(price(0x2bfc_1c7d, pack("decor").unwrap()), 0);
         assert_eq!(lower("TV"), "TV");
@@ -480,11 +511,12 @@ mod tests {
         // housekeeper by the home's class, cooks where the designer placed them.
         assert_eq!(pack_in(0x16aa_abe0, "staff").unwrap().name, "Room service");
         assert_eq!(price(0x16aa_abe0, pack_in(0x16aa_abe0, "staff").unwrap()), 5_000);
-        for (home, fee) in [(crate::shopentry::MOTOR_LODGE, 5_000), (crate::shopentry::EAST_GRACE, 20_000), (crate::shopentry::SKY_LOFT, 40_000)] {
+        for (home, fee) in [(crate::shopentry::MOTOR_LODGE, 5_000), (crate::shopentry::EAST_GRACE, 20_000), (crate::shopentry::SKY_LOFT, 40_000),
+            (crate::shopentry::STAR_POINT, 30_000), (crate::shopentry::CUBA_UPSTAIRS, 20_000)] {
             assert_eq!(price(home, pack_in(home, "staff").unwrap()), fee);
         }
         assert_eq!(price(0x2bfc_1c7d, pack_in(0x2bfc_1c7d, "staff").unwrap()), 20_000);
-        assert_eq!(price(0x5c9c_70e7, pack_in(0x5c9c_70e7, "staff").unwrap()), 30_000);
+        assert_eq!(price(0x5c9c_70e7, pack_in(0x5c9c_70e7, "staff").unwrap()), 20_000);
         assert_eq!(price(0x01c6_75fb, pack_in(0x01c6_75fb, "staff").unwrap()), 40_000);
         // (Revision 3, R31: no cook in the beach house either.)
         assert!(!rows().iter().any(|e| e.name.starts_with("  Key Lento Beach House: cook")));

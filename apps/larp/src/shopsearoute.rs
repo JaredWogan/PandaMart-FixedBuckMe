@@ -63,7 +63,7 @@ fn reachable_step(a: usize, b: usize) -> bool {
         && marked(&OPEN, b / WIDTH * WIDTH + a % WIDTH)
 }
 
-fn straight(from: [f32; 2], to: [f32; 2]) -> bool {
+pub(super) fn straight(from: [f32; 2], to: [f32; 2]) -> bool {
     let Some(mut last) = cell(from).filter(|&i| marked(&OPEN, i)) else { return false };
     if cell(to).is_none() {
         return false;

@@ -9,7 +9,7 @@
 //!   list at run time, `vehicles.tsv` order: the rows whose key is
 //!   joaat("vehiclespec_<model>_base_spec_item")), from row `from` of them;
 //! - `buildings[:from[:count]]`: the garages and homes (the 30 property
-//!   rows), the businesses and the empire's five operations;
+//!   rows), the businesses and the empire's operations;
 //! - `scout`: a picture of each photo spot with nothing in it.
 //!
 //! A vehicle is made with the title's VI_CREATE_VEHICLE_ASYNC (0x4a80260)
@@ -422,7 +422,7 @@ struct Site {
 /// 846ae545 (its blip, FINDINGS.md run 91); Diablo Roofing and Pegassi
 /// Residences Garage are 1d285cdb / 3bb3ec12 in an order not known, so
 /// they are photographed under their place names (key 0).
-const LOOSE_GARAGES: [(u32, &str, [f32; 3]); 3] = [
+pub(crate) const LOOSE_GARAGES: [(u32, &str, [f32; 3]); 3] = [
     (0x846a_e545, "Persistence Road Garage", [-1709.16, 2633.99, 14.01]),
     (0, "Diablo Roofing", [-1364.96, -378.16, 4.17]),
     (0, "Pegassi Residences Garage", [-2.88, -1002.5, 5.33]),
@@ -432,17 +432,6 @@ fn slug(name: &str) -> String {
     let s: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
-
-/// The empire's five operations (base-larp-drug shopempire.rs OPS: map
-/// points of CptnTrainer's map data, CC BY 4.0) and their rows' keys there
-/// (0xe3e0_0000 | operation << 4).
-const OPERATIONS: [(&str, [f32; 3]); 5] = [
-    ("Sunrise RV Park Trailer", [-3478.90, -4494.40, 3.0]),
-    ("Northern Weed Grow", [-1383.70, 7131.30, 39.3]),
-    ("June Warehouse", [-6500.52, 3558.10, 6.0]),
-    ("Farm Fix Lab", [-1200.57, 3728.34, 35.43]),
-    ("Palmer Fishing Dock", [-5355.67, -3131.72, 4.0]),
-];
 
 fn sites() -> Vec<Site> {
     let mut v = Vec::new();
@@ -470,9 +459,12 @@ fn sites() -> Vec<Site> {
         // The spot's heading faces the building: out is the other way.
         v.push(Site { key: b.key, file: format!("{:08x}", b.key), name: b.name.to_owned(), at: [b.spot[0], b.spot[1], b.spot[2]], out: Some((b.spot[3] + 180.0).rem_euclid(360.0)), inside: None });
     }
-    for (i, (name, at)) in OPERATIONS.iter().enumerate() {
+    for (i, op) in crate::shopempire::OPS.iter().enumerate() {
         let key = 0xe3e0_0000 | (i as u32) << 4;
-        v.push(Site { key, file: format!("{key:08x}"), name: (*name).to_owned(), at: *at, out: None, inside: None });
+        // Photograph the greenhouses from their original roof position.
+        let [x, y, z, _] = op.spot;
+        let at = if i == 1 { [-1383.70, 7131.30, 39.3] } else { [x, y, z] };
+        v.push(Site { key, file: format!("{key:08x}"), name: op.name.to_owned(), at, out: None, inside: None });
     }
     v
 }

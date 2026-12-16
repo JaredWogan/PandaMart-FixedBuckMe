@@ -365,6 +365,7 @@ fn place(src: Source, pos: [f32; 3]) -> Option<[f32; 3]> {
             let door = if w.made.is_some() { [d[0], d[1], d[2] - 0.5] } else { w.mark };
             [door, [i[0], i[1], i[2] - 0.5]]
         })),
+        Source::IslandSafe => Some(crate::shoprooms::islandcouriers::SAFE),
         Source::Business => near(&mut crate::business::BUSINESSES.iter().map(|b| [b.spot[0], b.spot[1], b.spot[2]])),
         Source::Empire => near(&mut crate::shopempire::OPS.iter().map(|o| [o.spot[0], o.spot[1], o.spot[2]]).chain(crate::shopempire::SELL_POINTS.iter().map(|p| p.spot))),
         // A source added in another branch (a room's furniture): on the player.

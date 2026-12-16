@@ -17,6 +17,8 @@ pub(crate) fn pitch(key: u32, group: usize, name: &str) -> Option<&'static str> 
         crate::shopentry::BELVILLE => Some("The pool is private. The flamingo stays."),
         crate::shopentry::EAST_GRACE => Some("The neighbours already have a story for you."),
         crate::shopentry::MOTOR_LODGE => Some("No check-out time. No forwarding address."),
+        crate::shopentry::STAR_POINT => Some("Pool out back. Ocean just beyond it."),
+        crate::shopentry::CUBA_UPSTAIRS => Some("Upstairs in Little Cuba. The previous tenant left the computer."),
         crate::shopentry::SKY_LOFT => Some("The bar stays. The regulars have other plans."),
         0x398a_64a7 => Some("A quiet street. It stays quiet."),
         0x3bbf_01dd => Some("Modest, private, and a long way from anyone who might ask."),
@@ -50,6 +52,8 @@ pub(crate) fn pitch(key: u32, group: usize, name: &str) -> Option<&'static str> 
         "June Warehouse" => Some("Storage and distribution. The inventory is not itemised."),
         "Farm Fix Lab" => Some("Chemistry, practised a long way from town."),
         "Palmer Fishing Dock" => Some("Imports arrive by sea. Customs are not involved."),
+        "Westline Warehouse" => Some("The night shift keeps its own books."),
+        "Northwood Sawmill" => Some("On paper, the mill deals exclusively in timber."),
         "Summary" if group == 9 => Some("Your interests at a glance. Keep this page to yourself."),
         _ => None,
     };
