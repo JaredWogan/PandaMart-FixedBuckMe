@@ -1389,6 +1389,25 @@ fn script_stub(callback: usize) -> Vec<u8> {
     v
 }
 
+/// The voyages' stub on Linux: vzeroupper; sub rsp, 0x28; call r15;
+/// mov rcx, r15; mov rax, script_polled; call rax; add rsp, 0x28; ret.
+/// The stub lies beside the title's code and calls the native itself: a call
+/// from this library would not count as the title's own (pengvin_mod::gate),
+/// and the shop's work would never run.
+#[cfg(target_os = "linux")]
+fn poll_stub(callback: usize) -> Vec<u8> {
+    let mut v = vec![0xC5, 0xF8, 0x77, 0x48, 0x83, 0xEC, 0x28, 0x41, 0xFF, 0xD7, 0x4C, 0x89, 0xF9, 0x48, 0xB8];
+    v.extend_from_slice(&(callback as u64).to_le_bytes());
+    v.extend_from_slice(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+    v
+}
+
+#[cfg(target_os = "linux")]
+extern "win64" fn script_polled(handler: usize) {
+    // SAFETY: on this game's script, after the original native.
+    unsafe { ship_poll(handler) };
+}
+
 /// One interpreter observer shared by the VISE phone and deck motion.
 /// Never replace an active script tracer or a different game build.
 ///
@@ -1396,6 +1415,13 @@ fn script_stub(callback: usize) -> Vec<u8> {
 /// During DLL startup. The callback has script_native's ABI and forwards
 /// each call exactly once on the calling script thread.
 pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<(), String> {
+    // SAFETY: by contract.
+    unsafe { observe_with(image, &script_stub(callback)) }
+}
+
+/// # Safety
+/// As observe_scripts; `stub` calls the native in r15 once.
+unsafe fn observe_with(image: usize, stub: &[u8]) -> Result<(), String> {
     let site = image + SCRIPT_CALL_SITE;
     if !crate::modaddr::resolving() || site == 0 || site != image + SCRIPT_CALL_SITE.0 {
         return Err("unknown game build".into());
@@ -1404,7 +1430,7 @@ pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<()
         return Err("unexpected script dispatch".into());
     }
     // SAFETY: same adapter and call convention as the script observer.
-    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, &script_stub(callback)) }.map_err(|e| e.to_string())?;
+    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, stub) }.map_err(|e| e.to_string())?;
     let _ = SHIP_READS.set((image, stretch::movement_reads(image), stretch::stop_reads(image)));
     Ok(())
 }
@@ -1414,7 +1440,11 @@ pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<()
 pub(crate) fn observe_voyages(image: usize) {
     if SCRIPT_TRACE_ON.load(Ordering::Relaxed) || switch("LARP_SCRIPT_TRACE").is_some() { return; }
     // SAFETY: called during the shop's startup, before scripts run.
-    match unsafe { observe_scripts(image, script_native as *const () as usize) } {
+    #[cfg(target_os = "linux")]
+    let placed = unsafe { observe_with(image, &poll_stub(script_polled as *const () as usize)) };
+    #[cfg(not(target_os = "linux"))]
+    let placed = unsafe { observe_scripts(image, script_native as *const () as usize) };
+    match placed {
         Ok(()) => tracing::info!("cruise: extra script updates available"),
         Err(e) => tracing::info!("cruise: using ordinary script updates ({e})"),
     }
@@ -5846,4 +5876,39 @@ mod tests {
         // The trailer has no Kit bed (shophome.rs gives its own bed a spot).
         assert!(!BUILT_IN.lines().any(|l| l.starts_with("prop prop_am_bed_double_02a            -2678.70")));
     }
+}
+
+/// The title's script call through the stub: the native runs once, called
+/// from beside the title and not from this library, then the poll.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_native_under_the_voyages_stub_is_still_called_by_the_title() {
+    use larp_loader::pengvin_mod::{gate::is_title_code, native_hook};
+    static SEEN: Mutex<Vec<(&str, usize)>> = Mutex::new(Vec::new());
+    extern "win64" fn native(context: *mut std::ffi::c_void, caller: usize) {
+        assert_eq!(context as usize, 0x77);
+        SEEN.lock().unwrap().push(("native", caller));
+    }
+    native_hook!(fn hooked => native);
+    extern "win64" fn polled(handler: usize) {
+        SEEN.lock().unwrap().push(("poll", handler));
+    }
+    unsafe extern "C" {
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+    }
+    // push r15; sub rsp, 0x20; mov r15, rdx; call the stub; add rsp, 0x20; pop r15; ret
+    let mut code = vec![0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x49, 0x89, 0xD7, 0xE8, 7, 0, 0, 0, 0x48, 0x83, 0xC4, 0x20, 0x41, 0x5F, 0xC3];
+    code.extend(poll_stub(polled as *const () as usize));
+    // SAFETY: a new private page in the low 2 GB (MAP_32BIT), as the title's code is low, with whole code in it.
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 4096, 7, 0x62, -1, 0);
+        assert_ne!(page as isize, -1);
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        let script: extern "win64" fn(usize, usize) = std::mem::transmute(page);
+        script(0x77, hooked as *const () as usize);
+    }
+    let seen = SEEN.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].0 == "native" && is_title_code(seen[0].1));
+    assert_eq!(seen[1], ("poll", hooked as *const () as usize));
 }

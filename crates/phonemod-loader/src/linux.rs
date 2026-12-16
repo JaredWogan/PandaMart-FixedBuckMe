@@ -182,12 +182,12 @@ pub(crate) unsafe fn detour(target: usize, len: usize, hook: usize, original: &A
     if placed { Ok(()) } else { Err(DetourError::Refused(target)) }
 }
 
-/// The game's script call sent through `stub` (27 bytes, shoprooms.rs).
+/// The game's script call sent through `stub` (shoprooms.rs).
 ///
 /// # Safety
 /// As on Windows: the site was checked and the stub has its ABI.
 pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
-    if target == 0 || old != [0xc5, 0xf8, 0x77, 0x41, 0xff, 0xd7] || stub.len() != 27 {
+    if target == 0 || old != [0xc5, 0xf8, 0x77, 0x41, 0xff, 0xd7] || stub.is_empty() {
         return Err(DetourError::OtherCode(target));
     }
     // SAFETY: by contract the code is valid.
