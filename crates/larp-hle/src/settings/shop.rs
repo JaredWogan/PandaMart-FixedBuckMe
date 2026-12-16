@@ -526,6 +526,21 @@ pub enum Screen {
 
 static SCREEN: Mutex<Screen> = Mutex::new(Screen::Away);
 
+/// The reminders are open on the home screen: they take the place of the
+/// grid, and the title opens no screen of their own for them.
+static REMINDERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reminders() -> bool {
+    REMINDERS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The reminders opened or closed (the application's PEEK detour).
+pub fn set_reminders(open: bool) {
+    if REMINDERS.swap(open, std::sync::atomic::Ordering::AcqRel) != open {
+        super::phoneapp::reminders_changed(open);
+    }
+}
+
 /// The phone UI told its script the home screen's cursor is on `slot`
 /// (the application's PEEK detour; any thread).
 pub fn home_focus(slot: u8) {
@@ -593,6 +608,9 @@ pub fn screen() -> Screen {
 /// The phone's page changed. Not to be called from inside the menu's code.
 pub fn set_screen(s: Screen) {
     *SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    if s == Screen::Away {
+        set_reminders(false);
+    }
     super::phoneapp::screen_changed();
 }
 

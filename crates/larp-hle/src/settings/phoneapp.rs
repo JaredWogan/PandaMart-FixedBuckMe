@@ -396,9 +396,9 @@ pub(super) fn hint(_phone: bool) -> bool {
     usable()
 }
 
-/// Whether Y opens the app now: on the phone's home screen.
+/// Whether Y opens the app now: on the phone's home screen, with its grid.
 pub(super) fn on_home() -> bool {
-    shop::screen() == shop::Screen::Home
+    shop::screen() == shop::Screen::Home && !shop::reminders()
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +528,12 @@ pub(super) fn release_tile(old: u8) {
 /// Whether the title's cursor is on the shop as a real grid app.
 fn on_grid_app() -> bool {
     shop::grid_slot().is_some_and(|slot| cursor() == Some(slot))
+}
+
+/// The reminders came over the grid or went away: the icon with them.
+pub(super) fn reminders_changed(open: bool) {
+    tracing::info!("phone shop: the reminders are {}", if open { "open" } else { "closed" });
+    DIRTY.store(true, std::sync::atomic::Ordering::Release);
 }
 
 pub(super) fn grid_changed() {

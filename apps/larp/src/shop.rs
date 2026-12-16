@@ -2243,10 +2243,13 @@ pub(crate) unsafe fn on_phone_event(argc: i32, args: *mut u64, results: *mut u64
         // id: the title's own cursor, told to the shop's app.
         if argc >= 2 && !args.is_null() && !results.is_null() && *results & 0xff != 0 {
             let msg = *args.add(1) as usize;
-            if let Some(m) = Some(raw(msg, 12)).filter(|m| m.len() == 12) {
-                let (kind, slot) = (u32::from_le_bytes([m[0], m[1], m[2], m[3]]), u32::from_le_bytes([m[4], m[5], m[6], m[7]]));
-                let id = u32::from_le_bytes([m[8], m[9], m[10], m[11]]);
-                match grid_focus(kind, slot, id, menu::grid_slot()) {
+            if let Some(m) = Some(raw(msg, 16)).filter(|m| m.len() == 16) {
+                let [kind, slot, id, list] = std::array::from_fn(|i| u32::from_le_bytes([m[i * 4], m[i * 4 + 1], m[i * 4 + 2], m[i * 4 + 3]]));
+                if let Some(open) = reminders(kind, id, list) {
+                    menu::set_reminders(open);
+                }
+                let focus = if menu::reminders() && kind == PHONE_FOCUS { GridFocus::Release } else { grid_focus(kind, slot, id, menu::grid_slot()) };
+                match focus {
                     GridFocus::Move(slot) => menu::home_focus(slot),
                     GridFocus::Release => menu::release_grid_focus(),
                     GridFocus::Ignore => {}
@@ -2260,6 +2263,42 @@ pub(crate) unsafe fn on_phone_event(argc: i32, args: *mut u64, results: *mut u64
                 }
             }
         }
+    }
+}
+
+/// Whether a message of the phone's UI says the reminders are open on its
+/// home screen: the button that opens them or Back was pressed, or the
+/// cursor moved, in their list or in another.
+fn reminders(kind: u32, id: u32, list: u32) -> Option<bool> {
+    const PRESSED: u32 = 0xb841_988c;
+    const REMINDERS: u32 = 0x42ab_4b87;
+    const BACK: u32 = 0x728e_4b44;
+    const REMINDER_LIST: u32 = 0x2f36_5538;
+    match (kind, id) {
+        (PRESSED, REMINDERS) => Some(true),
+        (PRESSED, BACK) => Some(false),
+        (PHONE_FOCUS, _) => Some(list == REMINDER_LIST),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_reminders_open_and_close_on_the_home_screen() {
+    // The messages of a phone, in order: the first app, the reminders
+    // opened, a message's app opened from them and left, then back.
+    let messages = [
+        (PHONE_FOCUS, 0xde4c_1007, 0, Some(false)),
+        (0xb841_988c, 0x42ab_4b87, 0, Some(true)),
+        (PHONE_FOCUS, 0x8e36_148c, 0x2f36_5538, Some(true)),
+        (0xb841_988c, 0x5daf_dc72, 0, None),
+        (PHONE_FOCUS, 0x5861_611e, 0x2eda_f662, Some(false)),
+        (0xb841_988c, 0x728e_4b44, 0, Some(false)),
+        (0xda4d_50f6, 0x5861_611e, 0x2eda_f662, None),
+        (PHONE_FOCUS, 0x8e36_148c, 0x2f36_5538, Some(true)),
+        (0xb841_988c, 0x728e_4b44, 0, Some(false)),
+    ];
+    for (kind, id, list, open) in messages {
+        assert_eq!(reminders(kind, id, list), open, "{kind:08x} {id:08x}");
     }
 }
 
