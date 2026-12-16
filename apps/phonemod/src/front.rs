@@ -84,7 +84,14 @@ fn run(dir: &Path) {
         return;
     }
     let started = Instant::now();
+    // VODKA can load either mod first. Check during the title wait, then
+    // again after setup in case ViceHook loaded while we resolved addresses.
+    let mut next_check = Duration::ZERO;
     let base = loop {
+        if started.elapsed() >= next_check {
+            crate::vicehook::warn_if_loaded();
+            next_check = started.elapsed() + Duration::from_secs(1);
+        }
         if let Some(b) = larp_hle::title::find() {
             break b;
         }
@@ -98,6 +105,7 @@ fn run(dir: &Path) {
     tracing::info!("phonemod: the title is at {base:#x} after {} ms ({})", started.elapsed().as_millis(), file.as_deref().map_or("no file".into(), |f| f.display().to_string()));
     crate::modaddr::set_in_dll(crate::world::tick);
     if let Err(e) = crate::modaddr::init(base, file.as_deref(), true) {
+        crate::vicehook::warn_if_loaded();
         tracing::warn!("phonemod: off: {e}");
         return;
     }
@@ -112,7 +120,12 @@ fn run(dir: &Path) {
         Ok(()) => {}
         Err(e) => tracing::warn!("phonemod: saves: {e}; businesses and the empire are not kept per save"),
     }
-    crate::shop::install(base);
+    let started_shop = crate::shop::install(base);
+    crate::vicehook::warn_if_loaded();
+    if !started_shop {
+        tracing::warn!("phonemod: off: the shop did not start");
+        return;
+    }
     tracing::info!("phonemod: on after {} ms; {}", started.elapsed().as_millis(), crate::modaddr::summary());
     // The page on the phone's own screen (PHONEMOD_PHONE_SCREEN=1), once the
     // loader's device exists: after the world began.

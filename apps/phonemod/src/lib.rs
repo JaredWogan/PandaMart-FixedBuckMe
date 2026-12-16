@@ -70,6 +70,7 @@ mod shopvoice;
 mod shopvalet;
 
 mod front;
+mod vicehook;
 mod world;
 mod xinput;
 

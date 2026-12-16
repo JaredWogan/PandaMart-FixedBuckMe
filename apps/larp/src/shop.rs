@@ -913,22 +913,22 @@ fn watch_request() {
 }
 
 /// Places the probe when `LARP_SHOP_PROBE=1`. Call before the title runs,
-/// with the image at `image`.
-pub(crate) fn install(image: usize) {
+/// with the image at `image`. Returns whether the script tick was installed.
+pub(crate) fn install(image: usize) -> bool {
     let probe = std::env::var("LARP_SHOP_PROBE").as_deref() == Ok("1");
     let shop = std::env::var("LARP_SHOP").as_deref() == Ok("1");
     if !probe && !shop {
-        return;
+        return false;
     }
     if !crate::modaddr::in_dll() && std::env::var("LARP_SHOP_BUILTIN").as_deref() == Ok("0") {
         tracing::info!("shop: the built-in mod is off (LARP_SHOP_BUILTIN=0)");
-        return;
+        return false;
     }
     // Every address from the resolver (modaddr.rs) before anything uses one.
     let resolve = std::env::var("LARP_SHOP_RESOLVE").as_deref() == Ok("1");
     if let Err(e) = crate::modaddr::init(image, larp_hle::runtime::image_path(image).as_deref(), resolve) {
         tracing::warn!("shop: off: {e}");
-        return;
+        return false;
     }
     PROBE.store(probe, Ordering::Relaxed);
     if shop {
@@ -1010,7 +1010,7 @@ pub(crate) fn install(image: usize) {
         Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
         Err(e) => {
             tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
-            return;
+            return false;
         }
     }
     if shop {
@@ -1055,7 +1055,7 @@ pub(crate) fn install(image: usize) {
         }
     }
     if std::env::var_os("LARP_SHOP_SPAWN").is_none() {
-        return;
+        return true;
     }
     let at = image + CREATE_VEHICLE;
     // SAFETY: as above, for the spawn native's handler.
@@ -1063,6 +1063,7 @@ pub(crate) fn install(image: usize) {
         Ok(()) => tracing::info!("shop spawn: the title's spawn calls are watched"),
         Err(e) => tracing::warn!("shop spawn: the spawn native at title+{CREATE_VEHICLE:#x} not detoured: {e}"),
     }
+    true
 }
 
 use larp_hle::settings::shop::{self as menu, Entry};
