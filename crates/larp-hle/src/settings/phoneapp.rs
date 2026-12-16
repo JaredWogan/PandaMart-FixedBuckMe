@@ -1009,7 +1009,7 @@ fn redraw() {
             }
             let ring_off = if grid { None } else { chosen() };
             let selected = if grid { cursor() == home_slot } else { ring_off.is_some() };
-            return (a.icon && on_home()).then(|| Page { title: "PandaMart".into(), home_icon: true, home_slot, home_selected: selected, ring_off, game_ring: grid, no_badge: grid || dpad(), ..Page::default() });
+            return (a.icon && on_home()).then(|| Page { title: "PandaMart".into(), home_icon: true, home_slot, lucia: shop::lucia(), home_selected: selected, ring_off, game_ring: grid, no_badge: grid || dpad(), ..Page::default() });
         }
         let notice = a.notice.as_ref().map(|(t, _)| t.clone());
         let notice_refused = notice.as_deref().is_some_and(refused);

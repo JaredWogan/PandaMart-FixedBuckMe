@@ -87,6 +87,9 @@ pub struct Page {
     pub home_icon: bool,
     /// Current row-major native slot. The unregistered icon uses HOME_SLOT.
     pub home_slot: Option<u8>,
+    /// The home screen is Lucia's phone's, whose icons are taller
+    /// ([`home_icon`]).
+    pub lucia: bool,
     /// The icon is the chosen one: the title's white ring around it, its
     /// name in the label at the bottom, and the last app's ring taken away
     /// (from a clean picture of the screen, `super::clean`).
@@ -149,8 +152,8 @@ fn badge_colour() -> u32 {
 /// The PandaMart badge: a panda face (an original drawing: white face, black
 /// ears, eye patches and nose) on a round badge of `bg`, in the title's flat
 /// icon style. Drawn straight into RGBA `px` (w x h) at centre (cx, cy),
-/// radius r, 4 x 4 samples a pixel, over what is there.
-fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) {
+/// radii (rx, ry), 4 x 4 samples a pixel, over what is there.
+fn panda(px: &mut [[u8; 4]], w: u32, h: u32, (cx, cy): (f32, f32), (rx, ry): (f32, f32), bg: u32) {
     const BLACK: u32 = 0x1c1c1e;
     const WHITE: u32 = 0xf8f8f6;
     // One sample in badge units (the badge is the unit circle): its colour,
@@ -187,8 +190,8 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
         Some(bg)
     };
     const S: usize = 4;
-    let (x0, x1) = ((cx - r - 1.0).floor().max(0.0) as u32, ((cx + r + 1.0).ceil() as u32).min(w.saturating_sub(1)));
-    let (y0, y1) = ((cy - r - 1.0).floor().max(0.0) as u32, ((cy + r + 1.0).ceil() as u32).min(h.saturating_sub(1)));
+    let (x0, x1) = ((cx - rx - 1.0).floor().max(0.0) as u32, ((cx + rx + 1.0).ceil() as u32).min(w.saturating_sub(1)));
+    let (y0, y1) = ((cy - ry - 1.0).floor().max(0.0) as u32, ((cy + ry + 1.0).ceil() as u32).min(h.saturating_sub(1)));
     for y in y0..=y1 {
         for x in x0..=x1 {
             let (mut acc, mut n) = ([0f32; 3], 0usize);
@@ -196,7 +199,7 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
                 for sx in 0..S {
                     let fx = x as f32 + (sx as f32 + 0.5) / S as f32;
                     let fy = y as f32 + (sy as f32 + 0.5) / S as f32;
-                    if let Some(c) = shade((fx - cx) / r, (fy - cy) / r) {
+                    if let Some(c) = shade((fx - cx) / rx, (fy - cy) / ry) {
                         acc[0] += (c >> 16 & 0xff) as f32;
                         acc[1] += (c >> 8 & 0xff) as f32;
                         acc[2] += (c & 0xff) as f32;
@@ -218,25 +221,35 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
 }
 
 /// The centre of the title's home-screen slot `slot` (row by row, four to
-/// a row) on a 512 x 1024 screen.
-pub fn slot_centre(slot: u8) -> (f32, f32) {
+/// a row) on a 512 x 1024 screen: on Lucia's phone the rows are lower.
+pub fn slot_centre(slot: u8, lucia: bool) -> (f32, f32) {
     const COLUMNS: [f32; 4] = [100.0, 206.0, 310.0, 416.0];
     const ROWS: [f32; 4] = [372.0, 490.0, 606.0, 724.0];
-    (COLUMNS[usize::from(slot % 4)], ROWS[usize::from(slot / 4).min(3)])
+    const LUCIA_ROWS: [f32; 4] = [379.0, 497.5, 616.0, 734.0];
+    let rows = if lucia { LUCIA_ROWS } else { ROWS };
+    (COLUMNS[usize::from(slot % 4)], rows[usize::from(slot / 4).min(3)])
 }
 
-fn home_circle(page: &Page, scale: f32) -> (f32, f32, f32) {
-    let (x, y) = page.home_slot.map(slot_centre).unwrap_or((HOME_SLOT.0, HOME_SLOT.1));
-    (x * scale, y * scale, HOME_SLOT.2 * scale)
+/// The icon's centre and its radii across and down: the title draws round
+/// icons taller on Lucia's phone.
+fn home_icon(page: &Page, scale: f32) -> (f32, f32, f32, f32) {
+    let (x, y) = slot_centre(page.home_slot.unwrap_or(14), page.lucia);
+    let (rx, ry) = if page.lucia { (39.0, 43.0) } else { (HOME_SLOT.2, HOME_SLOT.2) };
+    (x * scale, y * scale, rx * scale, ry * scale)
 }
 
 #[test]
 fn native_panda_icon_follows_the_actual_free_slot() {
     let mut tile = Page { home_icon: true, home_slot: Some(14), no_badge: true, ..Page::default() };
-    assert_eq!(home_circle(&tile, 1.0), HOME_SLOT);
+    assert_eq!(home_icon(&tile, 1.0), (HOME_SLOT.0, HOME_SLOT.1, 40.0, 40.0));
     tile.home_slot = Some(15);
-    assert_eq!(home_circle(&tile, 1.0), (416.0, 724.0, 40.0));
+    assert_eq!(home_icon(&tile, 1.0), (416.0, 724.0, 40.0, 40.0));
     assert!(region(&tile, 512, 1024).iter().all(|rect| rect[0] > 350 && rect[2] <= 512));
+    // Lucia's phone: the whole of the title's taller icon is covered.
+    (tile.home_slot, tile.lucia) = (Some(12), true);
+    let boxes = region(&tile, 512, 1024);
+    assert_eq!((boxes[0][1], boxes[boxes.len() - 1][3]), (691, 777));
+    assert_eq!((boxes.iter().map(|b| b[0]).min(), boxes.iter().map(|b| b[2]).max()), (Some(61), Some(139)));
 }
 
 /// The ring's room around a slot's icon: from just outside the icon to
@@ -257,34 +270,35 @@ pub fn region(page: &Page, width: u32, height: u32) -> Vec<[u32; 4]> {
         return vec![[0, 0, width, height]];
     }
     let s = width as f32 / 512.0;
-    let (cx, cy, mut r) = home_circle(page, s);
+    let (cx, cy, mut rx, mut ry) = home_icon(page, s);
     let mut boxes = Vec::new();
     if page.home_selected {
         // The ring's room, the last app's place and the label.
         if !page.game_ring {
-            r += 8.0 * s;
+            rx += 8.0 * s;
+            ry += 8.0 * s;
         }
         let sc = |b: [u32; 4]| {
             let v = b.map(|v| (v as f32 * s) as u32);
             [v[0].min(width), v[1].min(height), v[2].min(width), v[3].min(height)]
         };
         if let Some(slot) = page.ring_off {
-            let (x, y) = slot_centre(slot);
+            let (x, y) = slot_centre(slot, page.lucia);
             let m = RING_TO + 2.0;
             boxes.push(sc([(x - m) as u32, (y - m) as u32, (x + m) as u32, (y + m) as u32]));
         }
         boxes.push(sc(LABEL_BOX));
     }
     let (bx, by, br) = if page.no_badge { (cx, cy, 0.0) } else { (cx + BADGE_AT.0 * s, cy + BADGE_AT.1 * s, BADGE_AT.2 * s) };
-    let top = (by - br).min(cy - r).floor().max(0.0) as u32;
-    let bottom = ((cy + r).ceil() as u32).min(height);
+    let top = (by - br).min(cy - ry).floor().max(0.0) as u32;
+    let bottom = ((cy + ry).ceil() as u32).min(height);
     for y in top..bottom {
         let fy = y as f32 + 0.5;
         let mut span: Option<(f32, f32)> = None;
-        for (x, yc, rad) in [(cx, cy, r), (bx, by, br)] {
+        for (x, yc, across, down) in [(cx, cy, rx, ry), (bx, by, br, br)] {
             let dy = (fy - yc).abs();
-            if dy < rad {
-                let dx = (rad * rad - dy * dy).sqrt();
+            if dy < down {
+                let dx = across * (1.0 - (dy / down).powi(2)).sqrt();
                 span = Some(match span {
                     Some((a, b)) => (a.min(x - dx), b.max(x + dx)),
                     None => (x - dx, x + dx),
@@ -361,12 +375,12 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     let mut px = c.pixels();
     let s = width as f32 / 512.0;
     if page.home_icon {
-        let (x, y, radius) = home_circle(page, s);
-        panda(&mut px, width, height, x, y, radius, badge_colour());
+        let (x, y, rx, ry) = home_icon(page, s);
+        panda(&mut px, width, height, (x, y), (rx, ry), badge_colour());
     } else if page.title_mark && !page.banner {
         // Before the serif title (units of UNITS across).
         let u = width as f32 / UNITS;
-        panda(&mut px, width, height, MARK.0 * u, MARK.1 * u, MARK.2 * u, badge_colour());
+        panda(&mut px, width, height, (MARK.0 * u, MARK.1 * u), (MARK.2 * u, MARK.2 * u), badge_colour());
     }
     // The title's ring taken off the slot its cursor stays on: each pixel
     // of the ring's room becomes the picture's pixel just outside it on the
@@ -374,7 +388,7 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     // does not reach that far).
     if let (true, Some(slot), Some(base)) = (page.home_icon && page.home_selected, page.ring_off, base.filter(|b| b.len() == (width * height) as usize)) {
         let s = width as f32 / 512.0;
-        let (cx, cy) = slot_centre(slot);
+        let (cx, cy) = slot_centre(slot, page.lucia);
         let (cx, cy) = (cx * s, cy * s);
         let (r0, r1) = (RING_FROM * s, RING_TO * s);
         let take = (RING_TO + 1.5) * s;
@@ -592,7 +606,7 @@ impl Canvas {
             // circles are copied (`region`), so what is drawn around them
             // does not show.
             let s = w as f32 / 512.0;
-            let (cx, cy, r) = home_circle(page, s);
+            let (cx, cy, r, _) = home_icon(page, s);
             if !self.based {
                 self.round_rect(0, 0, w, h, 0.0, BACKGROUND);
             }

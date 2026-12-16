@@ -495,7 +495,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
     }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    crate::shopphonepage::tick();
+    crate::shopphonepage::tick(image);
     live_tick(image, handler, now);
     if PRICED.load(Ordering::Relaxed) {
         return;

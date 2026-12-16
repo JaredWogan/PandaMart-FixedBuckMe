@@ -23,6 +23,10 @@ mod visephone;
 
 const OPEN_SCREEN: Addr = Addr(0x44c_cee0);
 const CLOSE_VIEW: Addr = Addr(0x44c_e460);
+/// PLAYER::VI_GET_PLAYER_CHARACTER_HASH and its answer for Lucia
+/// (shopfitness.rs).
+const PLAYER_CHARACTER: Addr = Addr(0x450_0a90);
+const LUCIA: u32 = 0xd058_819f;
 /// The phone's home screen (runs 224-225).
 pub(crate) const HOME: u32 = 0x5af9_e133;
 /// My Vehicles' screen (run 224).
@@ -352,7 +356,7 @@ pub(crate) fn install(image: usize) {
 /// when it changes. The phone is away when its UI events have not been
 /// read for 2 s (after 5 s more every screen is taken as closed, in case
 /// a close was missed), or when its home screen is not open.
-pub(crate) fn tick() {
+pub(crate) fn tick(image: usize) {
     let now = crate::shop::now_ms();
     let peek = crate::shop::PHONE_PEEK.load(Ordering::Relaxed);
     // (2 s: a purchase's hitch held the UI events back 0.8 s once and
@@ -377,6 +381,12 @@ pub(crate) fn tick() {
     let (screen, launch) = visephone::tick(now, screen);
     if menu::screen() != screen {
         tracing::info!("phone page: now {screen:?}");
+        if screen == Screen::Home {
+            // SAFETY: the shop's hook runs on a script thread; it only reads.
+            let who = unsafe { crate::shop::call(image + PLAYER_CHARACTER, &[0])[0] } as u32;
+            tracing::info!("phone page: the phone of {who:#010x}");
+            menu::set_lucia(who == LUCIA);
+        }
         menu::set_screen(screen);
     }
     if let Some(id) = launch {

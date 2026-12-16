@@ -526,6 +526,18 @@ pub enum Screen {
 
 static SCREEN: Mutex<Screen> = Mutex::new(Screen::Away);
 
+/// The phone is Lucia's: its home screen has taller icons, lower down.
+static LUCIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn lucia() -> bool {
+    LUCIA.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Whose phone it is, told before its home screen shows.
+pub fn set_lucia(on: bool) {
+    LUCIA.store(on, std::sync::atomic::Ordering::Release);
+}
+
 /// The reminders are open on the home screen: they take the place of the
 /// grid, and the title opens no screen of their own for them.
 static REMINDERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
