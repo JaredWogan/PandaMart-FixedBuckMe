@@ -104,7 +104,7 @@ pub(super) unsafe fn prepare(image: usize, player: [u64; 2], body: u32) -> Optio
     #[repr(align(16))]
     struct Player([u64; 2]);
     // SAFETY: validated signature, aligned copy of this tick's live handle.
-    let resolve: unsafe extern "C" fn(*const [u64; 2]) -> usize =
+    let resolve: unsafe extern "win64" fn(*const [u64; 2]) -> usize =
         unsafe { std::mem::transmute(funcs[0]) };
     let ped = unsafe { resolve(&Player(player).0) };
     let pool = read(pointer(image + POOL)?, 0x38)?;
@@ -217,18 +217,18 @@ impl Actor {
             copy_abort,
             drop_ctx,
         ] = self.funcs;
-        type Submit = unsafe extern "C" fn(u32, u8, *const Callback, *const Callback) -> u8;
-        type Fill = unsafe extern "C" fn(u32, usize, *const u32, u64, u64, u32) -> u64;
+        type Submit = unsafe extern "win64" fn(u32, u8, *const Callback, *const Callback) -> u8;
+        type Fill = unsafe extern "win64" fn(u32, usize, *const u32, u64, u64, u32) -> u64;
         // SAFETY: prepare validated all function entries on this game
         // build. The temporary look starts from the player's current
         // outfit. The title owns the look only once submit succeeds.
         unsafe {
-            let allocate: unsafe extern "C" fn(*mut u32, *mut u8, u8) -> u64 =
+            let allocate: unsafe extern "win64" fn(*mut u32, *mut u8, u8) -> u64 =
                 std::mem::transmute(new);
-            let copy: unsafe extern "C" fn(usize, u32) -> u8 = std::mem::transmute(attach);
+            let copy: unsafe extern "win64" fn(usize, u32) -> u8 = std::mem::transmute(attach);
             let insert: Fill = std::mem::transmute(fill);
             let request: Submit = std::mem::transmute(submit);
-            let free: unsafe extern "C" fn(*const u32) = std::mem::transmute(abort);
+            let free: unsafe extern "win64" fn(*const u32) = std::mem::transmute(abort);
             let mut look = u32::MAX;
             let mut created = 0u8;
             allocate(&mut look, &mut created, 2);

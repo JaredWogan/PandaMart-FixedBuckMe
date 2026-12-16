@@ -38,7 +38,7 @@ pub(super) unsafe fn start_driver(image: usize, native: usize, model: u64, pos: 
         with_program(image, native, || {
             let task = call(image + CREATE_PED, &cells)[0] as usize;
             if task != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), task as u64);
             }
             task

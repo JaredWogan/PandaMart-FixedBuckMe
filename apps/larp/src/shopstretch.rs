@@ -1050,7 +1050,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
             let status = b.get(0x12).copied().unwrap_or(0);
             if status == 5 || status == 6 || status == 7 || now > m.since + 30_000 {
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 let mut h = m.holder;
                 unpin(h.as_mut_ptr());
                 m.done = true;
@@ -1106,7 +1106,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                         let r = call(image + if kind == Kind::Vehicle { CREATE_VEHICLE } else { CREATE_PED }, &cells);
                         let task = r[0] as usize;
                         if task != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), task as u64);
                         }
                         task
@@ -1376,7 +1376,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                     tracing::info!("stretch cars: {} vehicles within {r} m of ({:.2} {:.2} {:.2})", cars.len(), at[0], at[1], at[2]);
                     for (model, p, e) in cars {
                         let mut h = [0u64; 2];
-                        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + super::ENTITY_HANDLE);
+                        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + super::ENTITY_HANDLE);
                         handle(e, h.as_mut_ptr(), 2);
                         let heading = if h != [0; 2] { f32::from_bits(call(image + GET_HEADING, &[h[0], h[1]])[0] as u32) } else { f32::NAN };
                         let d = dims(image, model);

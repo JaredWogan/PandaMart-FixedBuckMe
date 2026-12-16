@@ -1108,7 +1108,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     let task = with_program(image, maker.native, || {
                         let t = call(image + CREATE_VEHICLE, &cells)[0] as usize;
                         if t != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), t as u64);
                         }
                         t
@@ -1124,7 +1124,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     let status = b.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > since + 30_000 {
                         let e = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut h = holder;
                         unpin(h.as_mut_ptr());
                         w.task = None;
@@ -1712,7 +1712,7 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
                     let t = with_program(image, maker.native, || {
                         let t = call(image + CREATE_PED, &cells)[0] as usize;
                         if t != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), t as u64);
                         }
                         t
@@ -1728,7 +1728,7 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
                     let status = bytes.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > since + 30_000 {
                         let e = [u64_at(&bytes, 0x28), u64_at(&bytes, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut hh = holder;
                         unpin(hh.as_mut_ptr());
                         w.captain.0 = None;
@@ -2256,7 +2256,7 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
     if let Some((_, holder, _)) = w.task.take() {
         // SAFETY: our own pinned task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
         }
@@ -2275,7 +2275,7 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
     if let Some((_, holder, _)) = w.captain.0.take() {
         // SAFETY: our own pinned task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
         }

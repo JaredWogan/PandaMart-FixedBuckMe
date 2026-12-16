@@ -103,6 +103,9 @@ const TIMEOUT_S: u64 = 30;
 static CASH_READY: AtomicBool = AtomicBool::new(false);
 static CHARGE_AMOUNT_AT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -509,9 +512,9 @@ const PROLOGUES: [(Addr, &[u8]); 3] = [
 /// # Safety
 /// As `call`.
 pub(crate) unsafe fn shown_bank(image: usize) -> Option<[i64; 2]> {
-    type EntityOf = unsafe extern "C" fn(u32) -> usize;
-    type BucketCount = unsafe extern "C" fn(usize, u32, u32) -> i64;
-    type Lock = unsafe extern "C" fn(usize);
+    type EntityOf = unsafe extern "win64" fn(u32) -> usize;
+    type BucketCount = unsafe extern "win64" fn(usize, u32, u32) -> i64;
+    type Lock = unsafe extern "win64" fn(usize);
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *OK.get_or_init(|| {
         let bad: Vec<String> = PROLOGUES.iter().filter(|(at, b)| read(image + *at, b.len()).as_deref() != Some(*b)).map(|(at, _)| format!("{at:#x}")).collect();
@@ -1033,8 +1036,8 @@ pub(crate) unsafe fn request_end(image: usize, inventory: u32, id: u64) -> Optio
     // SAFETY: the title's two lookups, which only read; on a script thread.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, inventory);
         if inv == 0 {
             return None;
@@ -1092,9 +1095,9 @@ unsafe fn cash_object(image: usize, inventory: u32, s: &Item) -> Option<usize> {
 /// Verify the currency, identity and starting balance under one command
 /// lock. Only verified BuckMe and over-limit wallet changes replace a count.
 unsafe fn cell_for_cash(image: usize, inventory: u32, s: &Item, replacement: Option<i64>) -> Option<usize> {
-    type FindInventory = unsafe extern "C" fn(usize, u32) -> usize;
-    type FindItem = unsafe extern "C" fn(usize, *const u64) -> usize;
-    type Lock = unsafe extern "C" fn(usize);
+    type FindInventory = unsafe extern "win64" fn(usize, u32) -> usize;
+    type FindItem = unsafe extern "win64" fn(usize, *const u64) -> usize;
+    type Lock = unsafe extern "win64" fn(usize);
     if !checked(image) {
         return None;
     }
@@ -1135,7 +1138,7 @@ unsafe fn cell_for_cash(image: usize, inventory: u32, s: &Item, replacement: Opt
 /// # Safety
 /// As `call`.
 unsafe fn move_value(image: usize, inventory: u32, to: &Item, cap: i64, from: &[Item], amount: i64) -> i64 {
-    type Lock = unsafe extern "C" fn(usize);
+    type Lock = unsafe extern "win64" fn(usize);
     let amount = amount.min(cap - 1 - to.count).max(0);
     // SAFETY: by contract.
     let Some(target) = (unsafe { cash_object(image, inventory, to) }) else {

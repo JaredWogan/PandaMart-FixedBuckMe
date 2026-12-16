@@ -446,6 +446,9 @@ static SPAWN_LOGS: AtomicU64 = AtomicU64::new(0);
 static SPAWNED: AtomicU64 = AtomicU64::new(0);
 static SPAWN_BUFFER: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -491,7 +494,7 @@ static GAME_CELL_13: AtomicU64 = AtomicU64::new(0);
 static GAME_SPAWNS: AtomicU64 = AtomicU64::new(0);
 static OURS: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn create_vehicle(context: *mut Context) {
+extern "win64" fn create_vehicle(context: *mut Context) {
     // SAFETY: the context a native handler is given: 14 argument cells.
     unsafe {
         if !OURS.load(Ordering::Relaxed) && (*context).argc >= 14 {
@@ -502,7 +505,7 @@ extern "C" fn create_vehicle(context: *mut Context) {
                 tracing::info!("shop spawn: the title's own call: cells {:x?}", cells);
             }
         }
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(CREATE_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(CREATE_ORIGINAL.load(Ordering::Acquire));
         handler(context);
         if !OURS.load(Ordering::Relaxed) && GAME_SPAWNS.load(Ordering::Relaxed) <= 12 {
             let result = *(*context).results;
@@ -541,28 +544,62 @@ pub(crate) unsafe fn call(at: usize, args: &[u64]) -> [u64; 4] {
     let mut results = [0u64; 4];
     let mut context = Context { args: cells.as_mut_ptr(), results: results.as_mut_ptr(), argc: args.len() as i32, reserved: 0 };
     // SAFETY: by contract.
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(at) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(at) };
     handler(&mut context);
     results
 }
 
-/// In place of PLAYER_PED_ID's handler: the handler, then, at most every
-/// five seconds, the probe's reads.
-extern "C" fn player_ped_id(context: *mut Context) {
+/// In place of PLAYER_PED_ID's handler: the handler, then the shop's work.
+#[cfg(not(target_os = "linux"))]
+extern "win64" fn player_ped_id(context: *mut Context) {
     let original = ORIGINAL.load(Ordering::Acquire);
     // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
+    work(original);
+}
+
+// The same on Linux, with the address the call returns to: the shop works
+// only when the title's own scripts call (pengvin_mod::gate).
+#[cfg(target_os = "linux")]
+larp_loader::pengvin_mod::native_hook!(fn player_ped_id => player_ped_id_from);
+
+#[cfg(target_os = "linux")]
+static GATE: larp_loader::pengvin_mod::gate::Gate = larp_loader::pengvin_mod::gate::Gate::new();
+
+#[cfg(target_os = "linux")]
+extern "win64" fn player_ped_id_from(context: *mut Context, caller: usize) {
+    let original = ORIGINAL.load(Ordering::Acquire);
+    // SAFETY: the handler as it was (the detour's trampoline).
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    handler(context);
+    if let larp_loader::pengvin_mod::gate::Pass::Stuck(step) = GATE.run(caller, || work(original)) {
+        tracing::error!("shop: no answer from its work in {step} for seconds: off until that is done");
+    }
+}
+
+/// Names the part at work, for the log if it does not finish (Linux).
+fn step(_name: &'static &'static str) {
+    #[cfg(target_os = "linux")]
+    GATE.step(_name);
+}
+
+/// The shop's work on a script's call, at most as often as each part asks.
+fn work(original: usize) {
+    step(&"requests");
     crate::modaddr::tick(IMAGE.load(Ordering::Relaxed), original);
     buy_from_environment();
     ask_from_environment();
     buy_tick();
     watch_request();
     // The rows' names from the title's own text (shopnames.rs).
+    step(&"shopnames");
     crate::shopnames::tick(IMAGE.load(Ordering::Relaxed));
     // The phone app's prices (shopphone.rs).
+    step(&"shopphone");
     crate::shopphone::tick(IMAGE.load(Ordering::Relaxed), original);
     // Houses and garages in the world: test switches (shopgoto.rs).
+    step(&"shopgoto");
     crate::shopgoto::tick(IMAGE.load(Ordering::Relaxed), original);
     // With the shop on: a way into the properties the player owns
     // (shopentry.rs), the state kept per save (modsave.rs), the one money
@@ -570,57 +607,80 @@ extern "C" fn player_ped_id(context: *mut Context) {
     // (shopempire.rs), the mod's map blips (shopmap.rs) and the clock's test
     // advances (shopclock.rs).
     static SHOP_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SHOP_ON.get_or_init(|| std::env::var("LARP_SHOP").as_deref() == Ok("1")) {
+    if *SHOP_ON.get_or_init(|| larp_core::given::var("LARP_SHOP").as_deref() == Some("1")) {
         let image = IMAGE.load(Ordering::Relaxed);
         let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
+        step(&"shopentry");
         crate::shopentry::tick(image, original);
         // SAFETY: inside a script's call of a native, on its thread; the
         // natives these call are this image's (each module checks the build
         // before it acts; modsave's natives only read).
         unsafe {
+            step(&"modsave");
             crate::modsave::tick(image, original, now);
+            step(&"shopmoney");
             crate::shopmoney::tick(image);
+            step(&"shopbag");
             crate::shopbag::tick(image);
         }
+        step(&"business");
         crate::business::tick(image, original);
+        step(&"shopempire");
         crate::shopempire::tick(image, original);
+        step(&"shopmap");
         crate::shopmap::tick(image);
         // SAFETY: as above.
+        step(&"shopclock");
         unsafe { crate::shopclock::tick(image, now) };
         // Photos for the sales pages (shopphotos.rs): LARP_SHOP_PHOTOS only.
+        step(&"shopphotos");
         crate::shopphotos::tick(image, original);
         // The mod's lines in the title's own prompts and notices (shophud.rs).
+        step(&"shophud");
         crate::shophud::tick(image, original);
         // Test probes, each behind its own switch (shopprobe.rs).
+        step(&"shopprobe");
         crate::shopprobe::tick(image, original);
         // New rooms from the title's props (shoprooms.rs).
+        step(&"shoprooms");
         crate::shoprooms::tick(image, original);
         // Things to do at home: sleep, eat, shower, work out (shophome.rs).
+        step(&"shophome");
         crate::shophome::tick(image, original);
         // The cash stash in the main home (shopstash.rs).
+        step(&"shopstash");
         crate::shopstash::tick(image, original);
         // The homes' packs being bought (shoppacks.rs).
         // SAFETY: as above.
+        step(&"shoppacks");
         unsafe { crate::shoppacks::tick(image, original) };
         // A yacht's crew being hired (shopyacht.rs).
         // SAFETY: as above.
+        step(&"shoprooms::yacht");
         unsafe { crate::shoprooms::yacht::buy_tick(image, original) };
         // The cruise ship being bought (shopcruise.rs).
         // SAFETY: as above.
+        step(&"shoprooms::cruise");
         unsafe { crate::shoprooms::cruise::buy_tick(image, original) };
         // Bodyguards: hire fees, wages, their lines (shopguards.rs).
         if crate::shoprooms::guards::enabled() {
+            step(&"shoprooms::guards");
             crate::shoprooms::guards::tick(image, original);
         }
         // Bribes: their charges, the look-away kept (shopbribes.rs).
+        step(&"shoprooms::bribes");
         crate::shoprooms::bribes::tick(image, original);
         // The parking lot: its purchase, its lines and Hold Y (shoplot.rs).
+        step(&"shoprooms::lot");
         crate::shoprooms::lot::tick(image, original);
+        step(&"shopvalet");
         unsafe { crate::shopvalet::tick(image, original) };
         // Business and operation upgrades being bought (shopupgrades.rs).
         // SAFETY: as above.
+        step(&"business::upgrades");
         unsafe { crate::business::upgrades::tick(image, original) };
     }
+    step(&"probe");
     if !PROBE.load(Ordering::Relaxed) {
         return;
     }
@@ -694,8 +754,8 @@ extern "C" fn player_ped_id(context: *mut Context) {
                     // lookups (inventory by id, request by id): its state
                     // at +0xec and the bytes around it.
                     let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-                    let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-                    let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+                    let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+                    let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
                     let inv = find_inventory(inventories, id);
                     if inv != 0 {
                         let record = find_request(*((inv + 0x10) as *const usize), sent as u32);
@@ -889,8 +949,8 @@ fn watch_request() {
     // a script thread; both only read; the record is read while it is there.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, id);
         if inv == 0 {
             return;
@@ -916,7 +976,7 @@ fn watch_request() {
 /// with the image at `image`. Returns whether the script tick was installed.
 pub(crate) fn install(image: usize) -> bool {
     let probe = std::env::var("LARP_SHOP_PROBE").as_deref() == Ok("1");
-    let shop = std::env::var("LARP_SHOP").as_deref() == Ok("1");
+    let shop = larp_core::given::var("LARP_SHOP").as_deref() == Some("1");
     if !probe && !shop {
         return false;
     }
@@ -1115,8 +1175,8 @@ unsafe fn request_state(image: usize, inventory: u32, sent: u64) -> Option<i32> 
     // SAFETY: the title's two lookups, which only read; on a script thread.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, inventory);
         if inv == 0 {
             return None;
@@ -2153,11 +2213,11 @@ pub(crate) fn now_ms() -> u64 {
     STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-extern "C" fn phone_peek(context: *mut Context) {
+extern "win64" fn phone_peek(context: *mut Context) {
     // SAFETY: the context a native handler is given, with its first cell.
     unsafe {
         let phone = peek_channel(*(*context).args as u32);
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(PHONE_PEEK_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(PHONE_PEEK_ORIGINAL.load(Ordering::Acquire));
         handler(context);
         if phone {
             on_phone_event((*context).argc, (*context).args, (*context).results);
@@ -2264,9 +2324,9 @@ static PHONE_AT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PHONE_ROWS: AtomicU64 = AtomicU64::new(0);
 static PHONE_ASKED: AtomicU64 = AtomicU64::new(0);
 
-extern "C" fn phone_list(context: *mut Context) {
+extern "win64" fn phone_list(context: *mut Context) {
     // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
     handler(context);
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
     PHONE_ROWS.fetch_add(1, Ordering::Relaxed);
@@ -2955,15 +3015,15 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
 /// helicopter and (taken to be) a plane.
 const KIND_QUESTIONS: [Addr; 3] = [Addr(0x4a8_97e0), Addr(0x4a8_98a0), Addr(0x4a8_9900)];
 static KIND_ORIGINALS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
-const KIND_HOOKS: [extern "C" fn(*mut Context); 3] = [kind_0, kind_1, kind_2];
+const KIND_HOOKS: [extern "win64" fn(*mut Context); 3] = [kind_0, kind_1, kind_2];
 
-extern "C" fn kind_0(c: *mut Context) {
+extern "win64" fn kind_0(c: *mut Context) {
     kind(0, c);
 }
-extern "C" fn kind_1(c: *mut Context) {
+extern "win64" fn kind_1(c: *mut Context) {
     kind(1, c);
 }
-extern "C" fn kind_2(c: *mut Context) {
+extern "win64" fn kind_2(c: *mut Context) {
     kind(2, c);
 }
 
@@ -2973,7 +3033,7 @@ fn kind(n: usize, context: *mut Context) {
     // SAFETY: the handler as it was, with the context it was given; the
     // result cell is the handler's to write.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(KIND_ORIGINALS[n].load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(KIND_ORIGINALS[n].load(Ordering::Acquire));
         handler(context);
         let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
         let peeked = PHONE_PEEK.load(Ordering::Relaxed);
@@ -3094,10 +3154,10 @@ static UNLOCK_GATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ADD_SENT: AtomicU64 = AtomicU64::new(0);
 
 /// The title's answer, but "yes" for 3 s after the shop sent an add.
-extern "C" fn unlock_gate(key: u32, mask: *const u8, result: usize) -> u8 {
+extern "win64" fn unlock_gate(key: u32, mask: *const u8, result: usize) -> u8 {
     // SAFETY: the function as it was, with its own arguments.
     let answer = unsafe {
-        let original: extern "C" fn(u32, *const u8, usize) -> u8 = std::mem::transmute(UNLOCK_GATE_ORIGINAL.load(Ordering::Acquire));
+        let original: extern "win64" fn(u32, *const u8, usize) -> u8 = std::mem::transmute(UNLOCK_GATE_ORIGINAL.load(Ordering::Acquire));
         original(key, mask, result)
     };
     let sent = ADD_SENT.load(Ordering::Relaxed);
@@ -3150,7 +3210,7 @@ pub(crate) fn storage_slot(key: u32) -> u32 {
 
 /// The title's room check, but "room" for the one item the shop is adding
 /// when no slot had room (within 3 s of the add being built).
-extern "C" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
+extern "win64" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
     let key = OVERFILL.load(Ordering::Relaxed);
     let sent = ADD_SENT.load(Ordering::Relaxed);
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
@@ -3161,7 +3221,7 @@ extern "C" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
     }
     // SAFETY: the function as it was, with its own arguments.
     unsafe {
-        let original: extern "C" fn(usize, usize, u8) -> u8 = std::mem::transmute(ROOM_CHECK_ORIGINAL.load(Ordering::Acquire));
+        let original: extern "win64" fn(usize, usize, u8) -> u8 = std::mem::transmute(ROOM_CHECK_ORIGINAL.load(Ordering::Acquire));
         original(op, result, allow_full)
     }
 }

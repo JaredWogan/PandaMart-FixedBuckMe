@@ -1,11 +1,13 @@
 //! Shared plumbing for every larp crate and tool.
 //!
 //! * [`config`]: where the user's files live (never inside the repository).
+//! * [`given`]: settings from a mod's host or files.
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+pub mod given;
 pub mod logging;
 pub mod pad;
 pub mod policy;

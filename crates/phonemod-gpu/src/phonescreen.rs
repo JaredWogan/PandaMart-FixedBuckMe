@@ -4,7 +4,12 @@
 mod page;
 #[path = "../../larp-gpu/src/phonescreen/png.rs"]
 mod png;
-pub use page::{Page, Row, RowKind};
+#[cfg(windows)]
+#[path = "../../larp-gpu/src/phonescreen/text.rs"]
+mod text;
+#[cfg(target_os = "linux")]
+pub mod text;
+pub use page::{Page, Row, RowKind, draw, region};
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

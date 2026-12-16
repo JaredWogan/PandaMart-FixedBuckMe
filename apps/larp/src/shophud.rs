@@ -56,6 +56,9 @@ const THIS_THREAD: Addr = Addr(0x446_8ff0);
 const GET_ENTITY_COORDS: Addr = Addr(0x3c0_9d00);
 const NATIVES: [(Addr, u64); 10] = [CREATE_PROMPT, ADD_PROMPT_FLAG, ADD_ACTION_FLAG, PROGRESS, GET_ACTION, SET_ACTION_TEXT, REMOVE_PROMPT, SHOW_OBJECTIVE, PRINT_OBJECTIVE, CLEAR_OBJECTIVE];
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -108,15 +111,15 @@ struct TextObject {
     text: [u8; 512],
 }
 
-type TextFn = extern "C" fn(*const TextObject, u32) -> *const u8;
+type TextFn = extern "win64" fn(*const TextObject, u32) -> *const u8;
 
-extern "C" fn text_of(object: *const TextObject, _flag: u32) -> *const u8 {
+extern "win64" fn text_of(object: *const TextObject, _flag: u32) -> *const u8 {
     // SAFETY: only ever called on a TextObject made by `with_text`, while
     // it lives (the title copies the string inside the native call).
     unsafe { (*object).text.as_ptr() }
 }
 
-extern "C" fn no_text(_object: *const TextObject, _flag: u32) -> *const u8 {
+extern "win64" fn no_text(_object: *const TextObject, _flag: u32) -> *const u8 {
     std::ptr::null()
 }
 

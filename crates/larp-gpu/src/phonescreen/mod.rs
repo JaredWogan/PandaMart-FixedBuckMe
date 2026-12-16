@@ -12,6 +12,7 @@
 
 mod page;
 mod png;
+mod text;
 
 pub use page::{Page, Row, RowKind};
 

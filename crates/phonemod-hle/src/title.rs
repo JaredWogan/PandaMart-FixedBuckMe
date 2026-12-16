@@ -3,11 +3,18 @@
 //! process (stock LARP's mods folder: LoadLibraryW before the title is
 //! mapped, no export called, no API).
 
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
+#[cfg(windows)]
 use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleInformation, MODULEINFO};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+#[cfg(target_os = "linux")]
+pub use larp_loader::win::readable;
+
 /// Reads `len` bytes at `at` if they are committed and readable.
+#[cfg(windows)]
 pub fn readable(at: usize, len: usize) -> bool {
     if at < 0x1_0000 || at >> 47 != 0 {
         return false;
@@ -52,6 +59,7 @@ pub fn is_title(base: usize) -> bool {
 
 /// The title's base: a loaded module that is a title (larp loads its prepared
 /// copy as a DLL), else any image-shaped allocation that is one.
+#[cfg(windows)]
 pub fn find() -> Option<usize> {
     let mut modules = vec![std::ptr::null_mut(); 1024];
     let mut needed = 0u32;
@@ -170,6 +178,7 @@ pub fn bound(base: usize, slot: usize, secs: u64) -> Option<usize> {
 ///
 /// # Safety
 /// `slot` is a method table entry whose callers take `to`'s signature.
+#[cfg(windows)]
 pub unsafe fn swap_slot(slot: usize, to: usize) -> Option<usize> {
     if !readable(slot, 8) {
         return None;
@@ -184,4 +193,18 @@ pub unsafe fn swap_slot(slot: usize, to: usize) -> Option<usize> {
         VirtualProtect(slot as *const _, 8, old, &mut old);
         Some(was)
     }
+}
+
+/// As on Windows; the host writes it, and it is put back when the mod stops.
+///
+/// # Safety
+/// `slot` is a method table entry whose callers take `to`'s signature.
+#[cfg(target_os = "linux")]
+pub unsafe fn swap_slot(slot: usize, to: usize) -> Option<usize> {
+    if !readable(slot, 8) {
+        return None;
+    }
+    // SAFETY: checked readable.
+    let was = unsafe { (slot as *const usize).read_volatile() };
+    larp_loader::host::write(slot, &was.to_le_bytes(), &to.to_le_bytes()).then_some(was)
 }

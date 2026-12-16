@@ -5,6 +5,8 @@
 //! whatever exe the user has (crates\modsig), and runs the mod's own files,
 //! the same files larp compiles in (apps\larp\src), with `larp_hle`,
 //! `larp_loader` and `larp_gpu` given by the DLL's stand-ins.
+//!
+//! On Linux the same crate is a native mod of PengVIn (pengvin.rs).
 
 // The mod's files carry test switches and probes a player build never uses.
 #![allow(dead_code, unused_imports, clippy::all)]
@@ -70,16 +72,25 @@ mod shopvoice;
 mod shopvalet;
 
 mod front;
+#[cfg(target_os = "linux")]
+mod pengvin;
+#[cfg(windows)]
 mod vicehook;
 mod world;
+#[cfg(windows)]
 mod xinput;
 
+#[cfg(windows)]
 use std::ffi::c_void;
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HINSTANCE;
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
+#[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {

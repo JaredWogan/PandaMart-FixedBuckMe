@@ -172,6 +172,9 @@ const VEHICLE_TASK: u64 = 0xb160_382e_3f59_ff92;
 /// The scripts' "Native" module (RSGS.Core).
 const NATIVE_MODULE: u32 = 0x4839_1b87;
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -240,6 +243,10 @@ fn facing(h: f32) -> (f32, f32) {
 /// The calling thread's script block: the TLS slot whose +0x1478 holds a
 /// script thread.
 fn script_block(image: usize) -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    if !larp_loader::win::title_thread() {
+        return None;
+    }
     let t: usize;
     // SAFETY: reads the thread's own TLS array pointer (gs:[0x58] on x64
     // Windows); nothing is written.
@@ -911,7 +918,7 @@ unsafe fn camera(image: usize, p: &mut Photos, from: [f32; 3], at: [f32; 3], fov
     unsafe {
         if p.cam == 0 {
             let mut owner = 0u32;
-            let get_owner: extern "C" fn(*mut u32) = std::mem::transmute(image + SCRIPT_OWNER);
+            let get_owner: extern "win64" fn(*mut u32) = std::mem::transmute(image + SCRIPT_OWNER);
             get_owner(&mut owner);
             if owner == 0 {
                 tracing::warn!("photos: this script may own nothing (owner id 0): no camera made here");
@@ -1063,7 +1070,7 @@ unsafe fn vehicles(image: usize, me: [u64; 2], p: &mut Photos, now: u64, native:
                     let r = call(image + CREATE_VEHICLE, &cells);
                     let task = r[0] as usize;
                     if task != 0 {
-                        let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                        let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                         pin(holder.as_mut_ptr(), task as u64);
                     }
                     task
@@ -1186,7 +1193,7 @@ unsafe fn vehicles(image: usize, me: [u64; 2], p: &mut Photos, now: u64, native:
                     return;
                 }
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 unpin(holder.as_mut_ptr());
                 let car = p.cars[item].clone();
                 let exists = entity[0] != 0 && call(image + DOES_ENTITY_EXIST, &[entity[0], entity[1]])[0] & 0xff != 0;

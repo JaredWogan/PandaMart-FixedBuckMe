@@ -22,6 +22,9 @@
 
 use std::sync::Mutex;
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, GetCurrentThreadStackLimits, ReadProcessMemory, VirtualQuery, WriteProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;

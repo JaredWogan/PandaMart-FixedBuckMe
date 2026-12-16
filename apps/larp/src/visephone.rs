@@ -53,6 +53,9 @@ impl GameUi {
     }
 }
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{FreeLibrary, GetModuleHandleExA, GetProcAddress};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetModuleHandleExA(flags: u32, name: *const c_char, out: *mut usize) -> i32;
     fn GetProcAddress(module: usize, name: *const c_char) -> *const c_void;

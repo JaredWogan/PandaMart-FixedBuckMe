@@ -159,14 +159,14 @@ fn text8(b: &[u8; 8]) -> String {
 unsafe fn parts(image: usize, v: [u64; 2]) -> Option<(usize, usize, usize)> {
     // SAFETY: the title's own lookups (no writes), by contract.
     unsafe {
-        let of_handle: extern "C" fn(*const u64) -> usize = std::mem::transmute(image + VEHICLE_OF_HANDLE);
+        let of_handle: extern "win64" fn(*const u64) -> usize = std::mem::transmute(image + VEHICLE_OF_HANDLE);
         let veh = of_handle(v.as_ptr());
         if veh == 0 {
             return None;
         }
         let id = u32_at(&read(veh + 0x9c, 4)?, 0);
-        let modc: extern "C" fn(u32) -> usize = std::mem::transmute(image + MOD_COMPONENT);
-        let shc: extern "C" fn(u32) -> usize = std::mem::transmute(image + SHADER_COMPONENT);
+        let modc: extern "win64" fn(u32) -> usize = std::mem::transmute(image + MOD_COMPONENT);
+        let shc: extern "win64" fn(u32) -> usize = std::mem::transmute(image + SHADER_COMPONENT);
         Some((veh, modc(id), shc(id)))
     }
 }
@@ -181,7 +181,7 @@ unsafe fn plate_data(image: usize, shader: usize) -> Option<(usize, usize)> {
     }
     let owner = u64_at(&read(shader + 8, 8)?, 0) as usize;
     // SAFETY: the title's lookup (masks the owner, reads its +0x28).
-    let data: extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(image + PLATE_DATA) };
+    let data: extern "win64" fn(usize) -> usize = unsafe { std::mem::transmute(image + PLATE_DATA) };
     let d = data(owner);
     (d != 0).then_some((owner, d))
 }
@@ -195,7 +195,7 @@ unsafe fn plate_shown(image: usize, shader: usize) -> [u8; 8] {
     // SAFETY: by contract.
     unsafe {
         let Some((_, d)) = plate_data(image, shader) else { return [0; 8] };
-        let get: extern "C" fn(usize) -> usize = std::mem::transmute(image + PLATE_GET);
+        let get: extern "win64" fn(usize) -> usize = std::mem::transmute(image + PLATE_GET);
         let s = get(d);
         if s == 0 {
             return [0; 8];
@@ -224,10 +224,10 @@ pub(super) unsafe fn plate_put(image: usize, v: [u64; 2], text: &[u8; 8]) -> boo
     unsafe {
         let Some((_, modc, shader)) = parts(image, v) else { return false };
         let Some((owner, d)) = plate_data(image, shader) else { return false };
-        let lock: extern "C" fn(usize) = std::mem::transmute(image + LOCK);
-        let unlock: extern "C" fn(usize) = std::mem::transmute(image + UNLOCK);
-        let set: extern "C" fn(usize, *const u8, i32, i32) -> i32 = std::mem::transmute(image + PLATE_SET);
-        let apply: extern "C" fn(usize, usize) = std::mem::transmute(image + PLATE_APPLY);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(image + LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(image + UNLOCK);
+        let set: extern "win64" fn(usize, *const u8, i32, i32) -> i32 = std::mem::transmute(image + PLATE_SET);
+        let apply: extern "win64" fn(usize, usize) = std::mem::transmute(image + PLATE_APPLY);
         let mut buf = [0u8; 16];
         buf[..8].copy_from_slice(text);
         lock(image + VEHICLE_LOCK);
@@ -1196,7 +1196,7 @@ pub(super) unsafe fn tie_of(image: usize, v: [u64; 2]) -> (u32, [u32; 4]) {
     unsafe {
         let Some((veh, _, _)) = parts(image, v) else { return (0, [0; 4]) };
         let Some(id) = read(veh + 0x9c, 4).map(|b| u32_at(&b, 0)) else { return (0, [0; 4]) };
-        let ext: extern "C" fn(u32) -> usize = std::mem::transmute(image + VEHICLE_EXTENSION);
+        let ext: extern "win64" fn(u32) -> usize = std::mem::transmute(image + VEHICLE_EXTENSION);
         let e = ext(id);
         if e == 0 {
             return (0, [0; 4]);

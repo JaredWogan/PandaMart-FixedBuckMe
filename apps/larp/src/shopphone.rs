@@ -191,7 +191,7 @@ fn class_of(model: &str) -> usize {
 
 /// The folder of the catalogue's pictures.
 fn pictures() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LARP_SHOP_PICTURES") {
+    if let Some(dir) = larp_core::given::var_os("LARP_SHOP_PICTURES") {
         return PathBuf::from(dir);
     }
     std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("catalog"))).unwrap_or_default()
@@ -419,6 +419,9 @@ pub(crate) fn install() {
 static PRICED: AtomicBool = AtomicBool::new(false);
 static NEXT_MS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;

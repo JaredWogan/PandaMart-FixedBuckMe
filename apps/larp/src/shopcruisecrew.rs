@@ -152,7 +152,7 @@ impl Request {
             .map_or([0; 2], |b| [u64_at(&b, 0x28), u64_at(&b, 0x30)]);
         // SAFETY: staff::ask checked both entry points and pinned this task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             unpin(done.holder.as_mut_ptr());
         }
         Some((done.post, done.model, entity))

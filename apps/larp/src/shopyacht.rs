@@ -939,7 +939,7 @@ unsafe fn scan(image: usize, me: [u64; 2], pos: [f32; 3], w: &mut World) {
         for (model, at, entry) in near {
             let Some(&(_, y)) = models.iter().find(|m| m.0 == model) else { continue };
             let mut h = [0u64; 2];
-            let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+            let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
             handle(entry, h.as_mut_ptr(), 2);
             if h == [0; 2] {
                 continue;
@@ -1066,7 +1066,7 @@ unsafe fn crew(image: usize, pos: [f32; 3], maker: super::Maker, w: &mut World, 
             let status = b.get(0x12).copied().unwrap_or(0);
             if status == 5 || status == 6 || status == 7 || now > m.since + 30_000 {
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 let mut h = m.holder;
                 unpin(h.as_mut_ptr());
                 m.task = 0;
@@ -1150,7 +1150,7 @@ unsafe fn crew(image: usize, pos: [f32; 3], maker: super::Maker, w: &mut World, 
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_PED, &cells)[0] as usize;
             if t != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), t as u64);
             }
             t

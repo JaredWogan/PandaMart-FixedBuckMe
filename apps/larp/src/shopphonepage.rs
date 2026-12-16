@@ -72,6 +72,9 @@ struct Context {
     reserved: u32,
 }
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -89,13 +92,13 @@ fn word(at: u64) -> Option<u64> {
     (ok != 0 && got == 8).then_some(v)
 }
 
-extern "C" fn open_screen(context: *mut Context) {
+extern "win64" fn open_screen(context: *mut Context) {
     // SAFETY: the context a native handler is given: two cells.
     let (hash, view) = unsafe { (*(*context).args as u32, *(*context).args.add(1)) };
     opened(hash, view);
     // SAFETY: the handler as it was (the detour's trampoline).
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(OPEN_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(OPEN_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
 }
@@ -110,13 +113,13 @@ fn opened(hash: u32, view: u64) {
     }
 }
 
-extern "C" fn close_view(context: *mut Context) {
+extern "win64" fn close_view(context: *mut Context) {
     // SAFETY: the context a native handler is given: one cell.
     let view = unsafe { *(*context).args };
     closed(view);
     // SAFETY: as above.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(CLOSE_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(CLOSE_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
 }
@@ -146,6 +149,9 @@ pub(crate) fn share_with_vise() -> bool {
         Ok("1") => true,
         Ok("0") => false,
         _ => {
+            #[cfg(target_os = "linux")]
+            use larp_loader::win::{GetModuleHandleW};
+            #[cfg(windows)]
             unsafe extern "system" {
                 fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
             }
@@ -199,11 +205,11 @@ pub(crate) fn install_shared(image: usize) {
 /// The interpreter still invokes each original game handler exactly once,
 /// including any VISE phone registration or notification processing.
 /// Do not format strings, query the resolver or allocate on unrelated calls.
-extern "C" fn phone_event(ctx: *mut Context, handler: usize) {
+extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
     // SAFETY: this is the live script call on its original thread. Access
     // arguments only for known phone calls with enough input cells.
     unsafe {
-        let original: extern "C" fn(*mut Context) = std::mem::transmute(handler);
+        let original: extern "win64" fn(*mut Context) = std::mem::transmute(handler);
         let Some(c) = SHARED.get() else { return original(ctx) };
         if handler != c.peek && handler != c.open && handler != c.close && handler != c.clear && handler != c.text {
             return original(ctx);
@@ -274,7 +280,7 @@ mod tests {
 
     #[test]
     fn shared_observer_forwards_unrelated_calls_and_short_frames_once() {
-        extern "C" fn record(frame: *mut Context) {
+        extern "win64" fn record(frame: *mut Context) {
             // SAFETY: this test supplies a live frame with one writable result.
             unsafe { *(*frame).results += 1 };
         }

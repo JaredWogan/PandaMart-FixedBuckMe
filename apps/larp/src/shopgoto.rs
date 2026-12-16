@@ -133,6 +133,9 @@ static POINTS: [Point; 41] = [
     Point { name: "Southside Trap House", key: 0, at: [-1719.91, -2156.68, 7.54] },
 ];
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;

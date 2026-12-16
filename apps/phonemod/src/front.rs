@@ -1,10 +1,13 @@
 //! The DLL's start: settings, log, the title, the addresses, the hooks.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
+#[cfg(windows)]
+use std::time::Duration;
 
 /// Called from `DllMain`: the settings go into the environment now (the
 /// mod's files read their switches there), the rest on a thread of its own.
+#[cfg(windows)]
 pub fn attach(module: usize) {
     // One copy per process: a second (as phonemod.asi and as xinput1_4.dll
     // both) stays a plain XInput forwarder.
@@ -22,9 +25,17 @@ pub fn attach(module: usize) {
     let _ = std::thread::Builder::new().name("phonemod".into()).spawn(move || run(&dir));
 }
 
+#[cfg(windows)]
 fn dll_dir(module: usize) -> Option<PathBuf> {
     larp_hle::runtime::image_path(module).and_then(|p| p.parent().map(Path::to_path_buf))
 }
+
+/// The settings read through [`larp_core::given`].
+#[cfg(target_os = "linux")]
+const SETTINGS: [&str; 7] = [
+    "LARP_SHOP", "LARP_SHOP_PICTURES", "LARP_PANDAMART_INI", "PHONEMOD_CRUISE_DECKS",
+    "PHONEMOD_CRUISE_WALKWAYS", "PHONEMOD_CRUISE_CAR", "PHONEMOD_CRUISE_FORE",
+];
 
 /// `phonemod.ini` beside the DLL: `NAME=value` lines for the mod's
 /// switches (`LARP_*`, `PHONEMOD_*`; `#` starts a comment). A name already
@@ -33,8 +44,9 @@ fn dll_dir(module: usize) -> Option<PathBuf> {
 fn apply_settings(dir: &Path) {
     // Ship the walkable beta in the DLL. Keep the loader's original
     // surface and allow the normal environment or file overrides.
+    // On Linux the host puts the page on the phone's own screen (phonelayer.rs).
     let mut pairs: Vec<(String, String)> = [
-        "LARP_SHOP", "PHONEMOD_PHONE_SCREEN", "PHONEMOD_CRUISE_DECKS",
+        "LARP_SHOP", #[cfg(windows)] "PHONEMOD_PHONE_SCREEN", "PHONEMOD_CRUISE_DECKS",
         "PHONEMOD_CRUISE_WALKWAYS", "PHONEMOD_CRUISE_CAR", "PHONEMOD_CRUISE_FORE",
     ].into_iter().map(|key| (key.to_owned(), "1".to_owned())).collect();
     for (key, name) in [("LARP_SHOP_PICTURES", "catalog"), ("LARP_PANDAMART_INI", "pandamart.ini")] {
@@ -53,12 +65,20 @@ fn apply_settings(dir: &Path) {
             }
         }
     }
+    #[cfg(windows)]
     for (k, v) in pairs {
         if std::env::var_os(&k).is_none() {
-            // SAFETY: in DllMain, while the loader loads its mods on its main
-            // thread and before it starts the title's threads.
+            // SAFETY: in DllMain, while the loader loads its mods.
             unsafe { std::env::set_var(k, v) };
         }
+    }
+    // PengVIn's threads already run: the environment stays as it is.
+    #[cfg(target_os = "linux")]
+    {
+        for (k, _) in pairs.iter().filter(|(k, _)| !SETTINGS.contains(&k.as_str())) {
+            tracing::warn!("phonemod.ini: {k} has no effect here; a test switch is read from the environment");
+        }
+        larp_core::given::set(pairs.into_iter().collect());
     }
 }
 
@@ -69,6 +89,7 @@ fn home(dir: &Path) -> PathBuf {
     std::env::var_os("LARP_DATA_DIR").map_or_else(|| dir.to_path_buf(), PathBuf::from)
 }
 
+#[cfg(windows)]
 fn init_log(dir: &Path) {
     let path = std::env::var_os("PHONEMOD_LOG").map_or_else(|| home(dir).join("phonemod.log"), PathBuf::from);
     if let Ok(file) = std::fs::File::create(&path) {
@@ -76,6 +97,7 @@ fn init_log(dir: &Path) {
     }
 }
 
+#[cfg(windows)]
 fn run(dir: &Path) {
     init_log(dir);
     tracing::info!("phonemod {}: loaded", env!("CARGO_PKG_VERSION"));
@@ -146,4 +168,38 @@ fn run(dir: &Path) {
             tracing::info!("phone screen: {}", larp_hle::phonescreen::seen());
         }
     }
+}
+
+/// The mod started for the title mapped at `base`, before any of its code
+/// runs. `dir` is the mod's folder, `data` the one the host keeps its files
+/// in. False: it stays off, and the log says why.
+#[cfg(target_os = "linux")]
+pub fn start(dir: &Path, data: &Path, base: usize) -> bool {
+    let started = Instant::now();
+    apply_settings(dir);
+    tracing::info!("phonemod {}: loaded from {}; the title is at {base:#x}", env!("CARGO_PKG_VERSION"), dir.display());
+    if larp_core::given::var("LARP_SHOP").as_deref() != Some("1") {
+        tracing::info!("phonemod: off (LARP_SHOP is not 1)");
+        return true;
+    }
+    crate::modaddr::set_in_dll(crate::world::tick);
+    if let Err(e) = crate::modaddr::init(base, larp_hle::runtime::image_path(base).as_deref(), true) {
+        tracing::error!("phonemod: off: {e}");
+        return false;
+    }
+    if !larp_gpu::phonescreen::text::available() {
+        tracing::warn!("phonemod: no font found: the shop's pages have no text");
+    }
+    if let Ok(d) = std::env::var("PHONEMOD_PANEL_DUMP") {
+        larp_hle::overlay::dump_to(home(data).join(d));
+    }
+    if let Err(e) = larp_hle::modules::xgamesave::install(base, home(data).join("phonemod-saves")) {
+        tracing::warn!("phonemod: saves: {e}; businesses and the empire are not kept per save");
+    }
+    if !crate::shop::install(base) {
+        tracing::error!("phonemod: off: the shop did not start");
+        return false;
+    }
+    tracing::info!("phonemod: on after {} ms; {}", started.elapsed().as_millis(), crate::modaddr::summary());
+    true
 }

@@ -1597,7 +1597,7 @@ unsafe fn poll(image: usize, me: [u64; 2], s: &mut State, thread: u32, now: u64)
                 continue;
             }
             let entity = [u64_at(&blk, 0x28), u64_at(&blk, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = b.holder;
             unpin(h.as_mut_ptr());
             if exists(image, entity) {
@@ -1788,7 +1788,7 @@ unsafe fn make(image: usize, s: &mut State, i: usize, t: usize, at: [f32; 3], he
             let r = call(image + CREATE_PED, &cells);
             let task = r[0] as usize;
             if task != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), task as u64);
             }
             task
@@ -2066,7 +2066,7 @@ unsafe fn tests(image: usize, me: [u64; 2], pos: [f32; 3], rooms: &mut Rooms, s:
                     let status = blk.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > h.since + 30_000 {
                         let entity = [u64_at(&blk, 0x28), u64_at(&blk, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut hh = h.holder;
                         unpin(hh.as_mut_ptr());
                         h.task = 0;
@@ -2114,7 +2114,7 @@ unsafe fn tests(image: usize, me: [u64; 2], pos: [f32; 3], rooms: &mut Rooms, s:
                         let r = call(image + CREATE_PED, &cells);
                         let task = r[0] as usize;
                         if task != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), task as u64);
                         }
                         task

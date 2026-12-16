@@ -9,9 +9,7 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
-use windows::Win32::Graphics::Gdi::*;
-use windows::core::PCWSTR;
+use super::text::{Font, Surface};
 
 /// What a row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,12 +404,9 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     px
 }
 
-/// A GDI memory picture (32-bit, top-down) the page is drawn into.
+/// The picture (32-bit, top-down) the page is drawn into.
 struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u8,
+    surface: Surface,
     w: i32,
     h: i32,
     /// Pixels per unit.
@@ -432,28 +427,7 @@ struct Canvas {
 impl Canvas {
     fn new(width: u32, height: u32) -> Canvas {
         let (w, h) = (width.max(1) as i32, height.max(1) as i32);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        // SAFETY: plain GDI object creation; the bits live as long as the
-        // bitmap, which `Drop` deletes after the DC lets go of it.
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
-            let old = SelectObject(dc, bitmap.into());
-            SetBkMode(dc, TRANSPARENT);
-            Canvas { dc, bitmap, old, bits: bits.cast(), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
-        }
+        Canvas { surface: Surface::new(w, h), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
     }
 
     /// The bitmap takes `base`'s pixels (RGBA, w x h).
@@ -472,12 +446,11 @@ impl Canvas {
 
     /// The BGRA bytes of pixel (x, y).
     fn at(&mut self, x: i32, y: i32) -> Option<&mut [u8]> {
-        if self.bits.is_null() || x < 0 || y < self.clip.0 || x >= self.w || y >= self.h || y >= self.clip.1 {
+        if x < 0 || y < self.clip.0 || x >= self.w || y >= self.h || y >= self.clip.1 {
             return None;
         }
         let i = ((y * self.w + x) * 4) as usize;
-        // SAFETY: inside the bitmap's w x h x 4 bytes.
-        Some(unsafe { std::slice::from_raw_parts_mut(self.bits.add(i), 4) })
+        self.surface.bytes().get_mut(i..i + 4)
     }
 
     /// `rgb` laid over pixel (x, y) by `cover` (0..1).
@@ -547,40 +520,13 @@ impl Canvas {
         }
     }
 
-    fn font(&self, units: f32, weight: i32, face: &str) -> HFONT {
-        let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
-        // SAFETY: a plain font creation; the name lives through the call.
-        unsafe {
-            CreateFontW(
-                -self.px(units),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_TT_ONLY_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
-                0,
-                PCWSTR(name.as_ptr()),
-            )
-        }
+    fn font(&self, units: f32, weight: i32, face: &str) -> Font {
+        Font::new(self.px(units), weight, face)
     }
 
     /// The width of `text` in pixels with `font`.
-    fn measure(&self, font: HFONT, text: &str) -> i32 {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
-        // SAFETY: a live DC and font; `size` is written.
-        unsafe {
-            let old = SelectObject(self.dc, font.into());
-            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
-            SelectObject(self.dc, old);
-        }
-        size.cx
+    fn measure(&self, font: &Font, text: &str) -> i32 {
+        self.surface.measure(font, text)
     }
 
     /// `text` with its top left at (x, y), cut with an ellipsis to `max`
@@ -594,16 +540,12 @@ impl Canvas {
         let least = (units * self.shrink).max(10.0);
         let mut units = units;
         let mut font = self.font(units, weight, face);
-        while self.measure(font, text) > max && units - 0.5 >= least {
-            // SAFETY: the font made above, let go of before the next.
-            unsafe {
-                let _ = DeleteObject(font.into());
-            }
+        while self.measure(&font, text) > max && units - 0.5 >= least {
             units -= 0.5;
             font = self.font(units, weight, face);
         }
         let mut shown = text.to_owned();
-        while self.measure(font, &shown) > max && shown.chars().count() > 1 {
+        while self.measure(&font, &shown) > max && shown.chars().count() > 1 {
             shown.pop();
             while shown.ends_with(' ') {
                 shown.pop();
@@ -613,23 +555,14 @@ impl Canvas {
                 shown.push('\u{2026}');
             }
         }
-        let width = self.measure(font, &shown);
+        let width = self.measure(&font, &shown);
         let x = match align {
             1 => x - width / 2,
             2 => x - width,
             _ => x,
         };
-        let wide: Vec<u16> = shown.encode_utf16().collect();
-        // SAFETY: a live DC; the font is let go of and deleted after.
-        unsafe {
-            let old = SelectObject(self.dc, font.into());
-            SetTextColor(self.dc, COLORREF(rgb_to_colorref(rgb)));
-            // (Cut at the scrolled part's edges.)
-            let cut = RECT { left: 0, top: self.clip.0, right: self.w, bottom: self.clip.1 };
-            let _ = ExtTextOutW(self.dc, x, y, ETO_CLIPPED, Some(&cut as *const RECT), PCWSTR(wide.as_ptr()), wide.len() as u32, None);
-            SelectObject(self.dc, old);
-            let _ = DeleteObject(font.into());
-        }
+        // (Cut at the scrolled part's edges.)
+        self.surface.text(&font, x, y, rgb, &shown, [0, self.clip.0, self.w, self.clip.1]);
     }
 
     /// The picture at `path` scaled to cover the box, its corners rounded.
@@ -671,11 +604,7 @@ impl Canvas {
                 }
                 // The label: a dark pill with the app's name.
                 let font = self.font(14.0, 400, "Segoe UI");
-                let tw = self.measure(font, APP_NAME);
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                let tw = self.measure(&font, APP_NAME);
                 let (lx, ly) = (254.0 * s, 882.0 * s);
                 let (pw, ph) = (tw as f32 + 36.0 * s, 38.0 * s);
                 let (x0, y0, x1, y1) = ((lx - pw / 2.0) as i32, (ly - ph / 2.0) as i32, (lx + pw / 2.0) as i32, (ly + ph / 2.0) as i32);
@@ -707,11 +636,7 @@ impl Canvas {
         let money_w = match &page.money {
             Some(m) => {
                 let font = self.font(14.0, 400, SANS);
-                let mw = self.measure(font, m);
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                let mw = self.measure(&font, m);
                 self.text(w - margin, self.px(HEAD_Y), 14.0, 400, SANS, SOFT, m, mw + 4, 2);
                 mw
             }
@@ -752,11 +677,7 @@ impl Canvas {
             let mut widths: Vec<i32>;
             loop {
                 let font = self.font(size, 400, SANS);
-                widths = page.tabs.iter().map(|t| self.measure(font, t)).collect();
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                widths = page.tabs.iter().map(|t| self.measure(&font, t)).collect();
                 let used: i32 = widths.iter().sum::<i32>() + gap * (page.tabs.len() as i32 - 1);
                 if used <= x1 - x0 || size <= 8.0 {
                     break;
@@ -938,11 +859,7 @@ impl Canvas {
     /// Money and counts right-aligned at `right`, the label's room left of it.
     fn value_right(&mut self, right: i32, ty: i32, size: f32, rgb: u32, value: &str) -> i32 {
         let font = self.font(size, 400, SANS);
-        let vw = self.measure(font, value);
-        // SAFETY: the font made just above.
-        unsafe {
-            let _ = DeleteObject(font.into());
-        }
+        let vw = self.measure(&font, value);
         self.text(right, ty, size, 400, SANS, rgb, value, vw + 4, 2);
         right - vw - self.px(12.0)
     }
@@ -1009,11 +926,7 @@ impl Canvas {
                 let right = match &row.value {
                     Some(v) => {
                         let font = self.font(17.0, if chosen { 700 } else { 400 }, SANS);
-                        let vw = self.measure(font, v);
-                        // SAFETY: the font made just above.
-                        unsafe {
-                            let _ = DeleteObject(font.into());
-                        }
+                        let vw = self.measure(&font, v);
                         self.text(bx1 - pad, ty, 17.0, if chosen { 700 } else { 400 }, SANS, fg, v, vw + 4, 2);
                         bx1 - pad - vw - self.px(12.0)
                     }
@@ -1071,11 +984,7 @@ impl Canvas {
         // A word beside the name ("Yours"), faint, takes its room first.
         if let Some(tag) = &row.tag {
             let font = self.font(12.5, 400, SANS);
-            let tw = self.measure(font, tag);
-            // SAFETY: the font made just above.
-            unsafe {
-                let _ = DeleteObject(font.into());
-            }
+            let tw = self.measure(&font, tag);
             label_max = (label_max - tw - self.px(10.0)).max(self.px(40.0));
             self.text(right, ty + self.px(4.0), 12.5, 400, SANS, DIM, tag, tw + 4, 2);
         }
@@ -1090,39 +999,12 @@ impl Canvas {
 
     /// The picture as RGBA, every pixel opaque.
     fn pixels(&mut self) -> Vec<[u8; 4]> {
-        // SAFETY: GDI's queued drawing is finished before the bits are read.
-        unsafe {
-            let _ = GdiFlush();
-        }
+        self.surface.flush();
         let n = (self.w * self.h) as usize;
-        let mut out = Vec::with_capacity(n);
-        if self.bits.is_null() {
-            out.resize(n, [0, 0, 0, 255]);
-            return out;
-        }
-        // SAFETY: the bitmap's n pixels of 4 bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(self.bits, n * 4) };
-        for p in bytes.chunks_exact(4) {
-            out.push([p[2], p[1], p[0], 255]);
-        }
+        let mut out: Vec<[u8; 4]> = self.surface.bytes().chunks_exact(4).map(|p| [p[2], p[1], p[0], 255]).collect();
+        out.resize(n, [0, 0, 0, 255]);
         out
     }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        // SAFETY: the objects made in `new`, let go of in order.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.bitmap.into());
-            let _ = DeleteDC(self.dc);
-        }
-    }
-}
-
-/// 0xRRGGBB as GDI's 0x00BBGGRR.
-fn rgb_to_colorref(rgb: u32) -> u32 {
-    ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
 }
 
 /// Words of `text` in lines of at most `width` characters.

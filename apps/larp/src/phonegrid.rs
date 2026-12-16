@@ -79,6 +79,9 @@ struct Context {
     reserved: u32,
 }
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -196,10 +199,10 @@ pub(crate) fn closed(view: u64) {
     }
 }
 
-extern "C" fn cleared(context: *mut Context) {
+extern "win64" fn cleared(context: *mut Context) {
     // SAFETY: the handler as it was, first.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(CLEARED_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(CLEARED_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
     // SAFETY: the context a native handler is given: one cell.
@@ -215,10 +218,10 @@ pub(crate) fn on_clear(field: u64) {
     }
 }
 
-extern "C" fn text_made(context: *mut Context) {
+extern "win64" fn text_made(context: *mut Context) {
     // SAFETY: the handler as it was, first.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(TEXT_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(TEXT_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
     // SAFETY: the context a native handler is given: its cells.
@@ -361,9 +364,9 @@ unsafe fn notify(image: usize, rva: Addr, field: u64) {
     // SAFETY: by contract; the functions' shapes are VISE's
     // (`phone_notify_one`, `phone_take_lock`).
     unsafe {
-        let lock: extern "C" fn(usize) = std::mem::transmute(image + LOCK);
-        let unlock: extern "C" fn(usize) = std::mem::transmute(image + UNLOCK);
-        let f: extern "C" fn(u64) = std::mem::transmute(image + rva);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(image + LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(image + UNLOCK);
+        let f: extern "win64" fn(u64) = std::mem::transmute(image + rva);
         lock(image + LOCK_OBJECT);
         f(field);
         unlock(image + LOCK_OBJECT);
@@ -379,8 +382,8 @@ unsafe fn append(home: u64) -> Result<u32, String> {
     // SAFETY: by contract, throughout; every address is read again after an
     // allocation (VISE `append_phone_app`).
     unsafe {
-        let new: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + NEW);
-        let store: extern "C" fn(u64, u32, u64) = std::mem::transmute(image + ARRAY_STORE);
+        let new: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + NEW);
+        let store: extern "win64" fn(u64, u32, u64) = std::mem::transmute(image + ARRAY_STORE);
         let g = grid(home).ok_or("the grid could not be read")?;
         if let Some(slot) = g.ours {
             return Ok(slot);
@@ -450,7 +453,7 @@ static FOCUS_SEEN: AtomicU64 = AtomicU64::new(0);
 /// The widget that last gained focus while the home screen showed.
 pub(crate) static FOCUSED: AtomicU64 = AtomicU64::new(0);
 
-extern "C" fn send(widget: u64, message: u64) {
+extern "win64" fn send(widget: u64, message: u64) {
     let image = IMAGE.load(Ordering::Relaxed);
     if image != 0 && message != 0 {
         // SAFETY: a message object: its first word is its vtable.
@@ -467,7 +470,7 @@ extern "C" fn send(widget: u64, message: u64) {
     }
     // SAFETY: the function as it was (the detour's trampoline).
     unsafe {
-        let f: extern "C" fn(u64, u64) = std::mem::transmute(SEND_ORIGINAL.load(Ordering::Acquire));
+        let f: extern "win64" fn(u64, u64) = std::mem::transmute(SEND_ORIGINAL.load(Ordering::Acquire));
         f(widget, message);
     }
 }

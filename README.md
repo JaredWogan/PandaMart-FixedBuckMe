@@ -109,6 +109,19 @@ Close the game before switching mods on or off. The next launch uses the enabled
 
 For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
 
+### PandaMart for PengVIn (Linux)
+
+Unpack `PandaMart-<version>-pengvin.zip` from the release into PengVIn's mods folder and switch PandaMart on in the launcher's Mods page. PengVIn needs its native mod support.
+
+Open your phone and choose PandaMart on its home screen, or press Y there. The shop opens on the phone. On a PengVIn from before its texture layers it opens in the middle of the game's picture instead.
+
+- **Gamepad:** as on Windows.
+- **Keyboard:** Y opens the shop, arrows move, Enter or Space confirms, Backspace or Esc goes back, Q and E change the tab.
+
+Change prices in `pandamart.ini` in the mod's folder. What you own is kept in `.pengvin/data/<mod>/phonemod-saves` in the mods folder. Back it up with your saves. The pages use a font installed on your system.
+
+The library is built from `pengvin/`, a Cargo workspace of its own on the same source files, so the Windows build needs nothing from it. `.github/workflows/pengvin.yml` adds it to each published release. To build it yourself, run `scripts/package-pengvin.sh <unpacked release ZIP>`; the folder to install is then in `dist/PandaMart`.
+
 ### Ultrawide (built-in VI-Ultrawide)
 
 Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.

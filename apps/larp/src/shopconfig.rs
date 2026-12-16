@@ -538,7 +538,7 @@ pub(crate) fn default_file() -> String {
 
 /// Where the file is looked for.
 pub(crate) fn path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("LARP_PANDAMART_INI") {
+    if let Some(p) = larp_core::given::var_os("LARP_PANDAMART_INI") {
         return Some(PathBuf::from(p));
     }
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(FILE_NAME)))
@@ -697,7 +697,7 @@ mod tests {
     fn the_shipped_file_is_the_default_file() {
         // apps\larp\pandamart.ini is what the play folder ships; written by
         // `larp pandamart-ini apps\larp\pandamart.ini` after a change here.
-        let shipped = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../larp/pandamart.ini")).expect("apps/larp/pandamart.ini");
+        let shipped = include_str!("../pandamart.ini");
         assert!(shipped.replace("\r\n", "\n") == default_file(), "apps/larp/pandamart.ini is not the default file: write it again");
     }
 

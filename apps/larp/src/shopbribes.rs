@@ -975,7 +975,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
                 return;
             }
             let e = [u64_at(&r, 0x28), u64_at(&r, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
             b.task = None;
@@ -1020,7 +1020,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
                 return;
             }
             let e = [u64_at(&r, 0x28), u64_at(&r, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
             b.otask = None;
@@ -1079,7 +1079,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
             let task = with_program(image, maker.native, || {
                 let t = call(image + CREATE_PED, &cells)[0] as usize;
                 if t != 0 {
-                    let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                    let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                     pin(holder.as_mut_ptr(), t as u64);
                 }
                 t
@@ -1164,7 +1164,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_VEHICLE, &cells)[0] as usize;
             if t != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), t as u64);
             }
             t
@@ -1200,7 +1200,7 @@ unsafe fn patrol_cars_near(image: usize, pos: [f32; 3]) -> Vec<[u64; 2]> {
     let mut found: Vec<([u64; 2], f32)> = Vec::new();
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (model, at, entry) in vehicles_near(image, pos, 800.0) {
             let mut v = [0u64; 2];
             handle(entry, v.as_mut_ptr(), 2);
@@ -1249,7 +1249,7 @@ unsafe fn learn_police_items(image: usize, pos: [f32; 3]) {
     }
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (model, at, entry) in vehicles_near(image, pos, 400.0) {
             let mut v = [0u64; 2];
             handle(entry, v.as_mut_ptr(), 2);
@@ -1379,7 +1379,7 @@ unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 
         } else {
             [0; 2]
         };
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (_, at, entry) in vehicles_near(image, pos, 90.0) {
             let (rx, ry) = (at[0] - pos[0], at[1] - pos[1]);
             let along = rx * ux + ry * uy;
@@ -1477,7 +1477,7 @@ unsafe fn probe(image: usize, pos: [f32; 3], marker: Option<[f32; 3]>) {
             }
             tracing::info!("bribes probe: point {i} ({:.0} {:.0}): properties {props} density {} flags {:#x}; {}", p[0], p[1], density[0], flags[0], sides.join("; "));
         }
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         let near: Vec<String> = vehicles_near(image, pos, 60.0)
             .iter()
             .map(|(m, at, entry)| {
@@ -1553,7 +1553,7 @@ fn take_grace_ceiling(s: &mut State) -> Option<i32> {
 unsafe fn to_patrol_car(image: usize, me: [u64; 2], pos: [f32; 3]) -> bool {
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         let mut best: Option<([u64; 2], [f32; 3], f32)> = None;
         for (_, at, entry) in vehicles_near(image, pos, 300.0) {
             let mut v = [0u64; 2];
