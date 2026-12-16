@@ -49,10 +49,10 @@ VODKA and keeps that licence. The licence texts of the third-party code compiled
 into VODKA are in licenses\ (D3D12 Memory Allocator, libdeflate, opus,
 VI-Ultrawide).
 
-This package supplies mods/phonemod-v5.2.1.dll for stock VODKA.
+This package supplies mods/phonemod-v6.dll for stock VODKA.
 The combined work is covered by the GPL-3.0-or-later.
 The complete source, build scripts and shaders are in source.zip.
-Source commit 1375b9bed39361208e14b2797a4413bdb615262d.
+Source commit 21864aacdd19375315df18e1b89b8596b10ac852.
 
 Credits
 
