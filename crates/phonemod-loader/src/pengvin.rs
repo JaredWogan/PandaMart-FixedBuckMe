@@ -190,7 +190,7 @@ const _: () = {
     assert!(size_of::<TextureLayer>() == 40);
     assert!(offset_of!(Overlay, canvas_create) == 88 && size_of::<Overlay>() == 120);
     assert!(size_of::<Pad>() == 28);
-    assert!(offset_of!(ModCallbacks, shutdown) == 56 && size_of::<ModCallbacks>() == 64);
+    assert!(offset_of!(ModCallbacks, tick) == 16 && offset_of!(ModCallbacks, shutdown) == 56 && size_of::<ModCallbacks>() == 64);
 };
 
 /// The host's functions. Its table stays until after the mod's shutdown.
@@ -409,7 +409,7 @@ pub struct Pad {
 pub struct ModCallbacks {
     size: u32,
     user: usize,
-    tick: usize,
+    tick: Option<unsafe extern "C" fn(user: usize, frame: u32, dt: f64, player_ready: bool)>,
     overlay: Option<unsafe extern "C" fn(user: usize, surface: *const Overlay)>,
     on_key: Option<unsafe extern "C" fn(user: usize, vk: u8, down: bool, repeats: u16, modifiers: u8) -> bool>,
     on_mouse: usize,
@@ -421,6 +421,9 @@ pub struct ModCallbacks {
 pub trait Mod {
     /// The mod stays loaded only when this is Ok.
     fn start(host: Host) -> Result<(), String>;
+    /// Once a frame on the title's script thread. Other mods (VISE) take some
+    /// calls only from here.
+    fn tick();
     fn overlay(surface: &Overlay);
     /// True keeps the key from the title.
     fn key(vk: u8, down: bool, repeats: u16) -> bool;
@@ -438,6 +441,10 @@ fn kept<R>(place: &str, otherwise: R, f: impl FnOnce() -> R) -> R {
         }
         otherwise
     })
+}
+
+unsafe extern "C" fn tick<M: Mod>(_user: usize, _frame: u32, _dt: f64, _player_ready: bool) {
+    kept("the tick", (), M::tick);
 }
 
 unsafe extern "C" fn overlay<M: Mod>(_user: usize, surface: *const Overlay) {
@@ -482,6 +489,7 @@ pub unsafe fn enter<M: Mod>(api: *const HostApi, callbacks: *mut ModCallbacks) -
     }
     // SAFETY: it has all the fields, and is this call's alone.
     let c = unsafe { &mut *callbacks };
+    c.tick = Some(tick::<M>);
     c.overlay = Some(overlay::<M>);
     c.on_key = Some(key::<M>);
     c.on_gamepad = Some(pad::<M>);

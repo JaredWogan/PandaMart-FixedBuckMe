@@ -228,9 +228,38 @@ struct Session {
     retiring: bool,
     core: Option<(usize, u64)>,
     suspended: bool,
+    /// The phone's screen as the shop's hook last saw it.
+    observed: Screen,
+    /// A launch VISE reported that the shop's hook has not taken yet.
+    launch: Option<u32>,
+    /// The last refusal of the app, logged once.
+    refused: Option<i32>,
 }
 
 impl Session {
+    fn ask(&mut self, now: u64) {
+        if now < self.next {
+            return;
+        }
+        let launch = with_api(|api, ticks| {
+            self.observe_core(api, ticks);
+            self.pump(api, now, crate::modsave::ready(), self.observed)
+        });
+        if launch.is_none() {
+            // Older VISE builds have no export. Keep their existing observer
+            // and direct grid fill. Never poll an old id in a reloaded core.
+            self.suspend();
+            self.next = now + 1_000;
+        }
+        self.launch = launch.flatten().or(self.launch.filter(|&id| self.home && self.id == Some(id)));
+        menu::set_vise_app(self.display_id());
+    }
+
+    /// The screen for the menu, and a launch once.
+    fn hand_on(&mut self) -> (Screen, Option<u32>) {
+        (self.screen(self.observed), self.launch.take())
+    }
+
     fn suspend(&mut self) {
         // A getter gap does not prove the old tile was removed. Keep
         // manual fills disabled while forgetting all callable identities.
@@ -323,10 +352,14 @@ impl Session {
             };
             if id == 0 || !matches!(status, OK | UNAVAILABLE) {
                 self.next = now + if status == UNAVAILABLE { 500 } else { 5_000 };
+                if self.refused.replace(status) != Some(status) {
+                    tracing::warn!("phone grid: VISE did not take PandaMart (status {status}), trying again");
+                }
                 return None;
             }
             self.id = Some(id);
             self.suspended = false;
+            self.refused = None;
             tracing::info!("phone grid: VISE registered PandaMart id {id:#x}, status {status}");
             id
         };
@@ -374,21 +407,21 @@ pub(super) fn tick(now: u64, observed: Screen) -> (Screen, Option<u32>) {
     let Ok(mut session) = session.try_lock() else {
         return (menu::screen(), None);
     };
-    if now < session.next {
-        return (session.screen(observed), None);
+    session.observed = observed;
+    // On Linux VISE refuses calls from the title's own scripts: host_tick
+    // makes them, and this hands on what came of them.
+    if cfg!(windows) {
+        session.ask(now);
     }
-    let launch = with_api(|api, ticks| {
-        session.observe_core(api, ticks);
-        session.pump(api, now, crate::modsave::ready(), observed)
-    });
-    if launch.is_none() {
-        // Older VISE builds have no export. Keep their existing observer
-        // and direct grid fill. Never poll an old id in a reloaded core.
-        session.suspend();
-        session.next = now + 1_000;
+    session.hand_on()
+}
+
+/// VISE's part of [`tick`], inside PengVIn's tick of its mods.
+#[cfg(target_os = "linux")]
+pub(super) fn host_tick(now: u64) {
+    if let Some(Ok(mut session)) = SESSION.get().map(|s| s.try_lock()) {
+        session.ask(now);
     }
-    menu::set_vise_app(session.display_id());
-    (session.screen(observed), launch.flatten())
 }
 
 #[cfg(test)]
@@ -595,5 +628,18 @@ mod tests {
         h.home = false;
         assert_eq!(s.pump(&table(&mut h), 100, true, Screen::Away), None);
         assert_eq!(s.screen(Screen::Away), Screen::Away);
+    }
+
+    #[test]
+    fn a_launch_seen_on_one_tick_is_handed_on_once_by_the_other() {
+        let mut h = Host::default();
+        let mut s = Session { observer: true, ..Session::default() };
+        assert_eq!(s.pump(&table(&mut h), 0, true, Screen::Away), None);
+        h.home = true;
+        h.result = ID;
+        s.observed = Screen::Home;
+        s.launch = s.pump(&table(&mut h), 50, true, Screen::Home);
+        assert_eq!(s.hand_on(), (Screen::Home, Some(ID)));
+        assert_eq!(s.hand_on(), (Screen::Home, None));
     }
 }

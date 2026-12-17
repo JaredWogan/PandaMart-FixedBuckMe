@@ -457,6 +457,12 @@ pub(crate) fn install(image: usize) {
     crate::phonegrid::install_focus(image);
 }
 
+/// On PengVIn's tick: what VISE takes from a mod only there.
+#[cfg(target_os = "linux")]
+pub(crate) fn host_tick() {
+    visephone::host_tick(crate::shop::now_ms());
+}
+
 /// On the shop's hook, often: the page the phone shows, given to the menu
 /// when it changes. The phone is away when its UI events have not been
 /// read for 2 s (after 5 s more every screen is taken as closed, in case

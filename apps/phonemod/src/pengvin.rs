@@ -33,6 +33,10 @@ impl Mod for PandaMart {
         Ok(())
     }
 
+    fn tick() {
+        crate::shopphonepage::host_tick();
+    }
+
     fn overlay(surface: &Overlay) {
         larp_hle::overlay::draw(surface);
     }
