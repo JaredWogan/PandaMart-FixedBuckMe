@@ -1,223 +1,147 @@
-PandaMart v6
-Offline story mode only
-For stock VODKA 0.7.0 and game build 1794606036
+PandaMart v6.5
+Windows, offline story mode only
+Tested on stock VODKA with game build 1794606036 and VISE 0.6.0
 
 New players
 
-1. Close the game and back up your saves. Use a stock copy of VODKA
-   with Native mods enabled. The old ready-to-run PandaMart edition
-   already has the mod built in. Keep that installation separate.
-2. Extract PandaMart-v6.zip. Copy the extracted mods folder into the
-   folder containing vodka.exe. Merge the folders if asked.
-3. In VODKA's Mods tab, enable phonemod-v6.dll. Start story mode,
-   open the phone, highlight PandaMart and press A. Without VISE,
-   you can also press Y on the phone home screen.
+1. Close the game and back up your saves. Use stock VODKA with Native
+   mods enabled. Keep the old ready-to-run PandaMart edition separate.
+   That edition already includes the mod.
+2. Extract PandaMart-v6.5.zip. Copy its mods folder into the folder
+   containing vodka.exe. Merge the folders if prompted.
+3. Enable phonemod-v6.5.dll in VODKA's Mods tab. Start story mode,
+   open the phone, highlight PandaMart and press A.
+
+You supply the game and VODKA. For a separate Pandakea phone icon,
+install VISE separately. Without VISE you can open PandaMart with Y
+on the phone home screen and use Edit furniture at a supported home.
 
 Updating PandaMart
 
 1. Close the game. Back up your game saves, phonemod-saves and
-   mods\pandamart.ini. Leave your saves in place.
-2. Move older PandaMart plugins such as phonemod*.dll or phonemod.asi
+   mods\pandamart.ini. Leave the matching saves in place.
+2. Move older PandaMart plugins such as phonemod*.dll and phonemod.asi
    out of your mods folders. Leave other mods alone.
-3. Extract PandaMart-v6.zip and merge its mods folder beside vodka.exe.
-   Replace the catalog files. Choose Skip for pandamart.ini to keep
-   custom prices. Missing settings use the v6 defaults.
-4. Enable only phonemod-v6.dll for PandaMart in the Mods tab. Running
-   two versions can hide map markers or interfere with the phone.
+3. Extract PandaMart-v6.5.zip and merge its mods folder beside
+   vodka.exe. Replace catalog files. Skip pandamart.ini to keep your
+   prices. Missing settings use the new defaults.
+4. Enable just one PandaMart version. Two copies can hide map markers
+   and interfere with the phone.
 
 Check these paths in the folder containing vodka.exe.
 
-    mods\phonemod-v6.dll
+    mods\phonemod-v6.5.dll
     mods\pandamart.ini
     mods\catalog\
 
-The full ZIP includes 233 catalog photos. Even v5.2.1 needs the two
-new Panda Key photos. Use the DLL-only download if you already have
-the v6 catalog and want to keep your settings.
+The full ZIP includes 266 external photos. This adds 32 pet portraits
+and one PandaMed picture to the v6 catalog. Some pets still have no
+portrait. Use the DLL alone if you already have the v6.5 catalog.
+All 662 Pandakea furniture photos are in the DLL.
 
-Phone controls
+Phone and furniture
 
-Use the D-pad to move, A to select and B to go back. On the home page,
-use left and right or LB and RB to change tabs. Choose Set waypoint
-on a supported property listing to mark its location on the map.
+Use the D-pad to move, A to choose and B to go back. Switch PandaMart
+tabs with LB and RB. Press B or Backspace to dismiss a floating hint.
+In the full list, choose Close at the top with A or Enter.
 
-If "The full list" floats over the game, press B or Backspace to
-dismiss it. In the full list, select Close at the top with A or Enter.
-Putting the phone away also closes the list.
+Visit a home you own. Open Pandakea, choose a department and an item,
+then select Preview in room. Or select Edit furniture on the home's
+PandaMart page and use Y or F to open the catalog.
 
-Panda Key Private Island
+    Move                 Left stick or WASD
+    Look                 Right stick or mouse
+    Rotate               LB and RB or Tab and Q
+    Turn 15 degrees      D-pad left/right or left/right arrows
+    Adjust height        D-pad up/down or up/down arrows when offered
+    Buy and place        A or Enter
+    Cancel preview       B or Backspace
 
-Under Homes, select Panda Key Private Island and choose Buy island.
-The $8,500,000 deed includes the land and a landing clearing. Choose
-Mark landing to set a waypoint. After you buy the helipad, use Mark
-helipad to direct your pilot there.
+You pay when you confirm placement. Use My furniture to move or store
+supported items and upgrades. Retrieve a stored item for free. A reset
+returns purchased furniture to storage. Save your game to keep changes.
+Only selected original furnishings can be hidden and restored.
 
-Buy each upgrade separately on the island's page. The default prices
-are listed below.
+PandaMed Platinum
 
-    Mansion                 $3,500,000
-    Helipad                   $350,000
-    Private dock              $250,000
-    Roving security           $450,000
-    Workout area              $150,000
+Under Homes, select a property you own and choose Make it your main
+home. Open Guards, then Medical cover. Platinum costs $500,000 once by
+default. New damage while on foot at 35% health or less can dispatch
+four armed medics. They attempt to take you home by helicopter or
+armored vehicle. Dispatch resets after 90 seconds. Blocked routes
+or an active ride can prevent extraction.
 
-The mansion, helipad, private dock and roving security unlock the
-walk-in vault and stock sales. With the land, that costs $13,050,000
-at default prices. The optional workout area has two kettlebells,
-a treadmill and a bench press.
+Prices and language
 
-1. Finish any active Empire delivery and step away from the stock pile.
-   On the island's page, review the quote and choose Sell all stock
-   (-20%). You receive 80% of the buyer price before distance bonuses.
-   Operations with a zero sale price keep their stock.
-2. Wait in the mansion hall. A courier brings a bag for each operation
-   that sold stock. The island page shows money in transit and cash
-   in the vault. Let all bags arrive before selling again.
-3. Put the phone away. Walk to the back of the vault and hold Y at
-   the prompt to deposit the cash into BuckMe. If the account fills
-   up, the balance stays in the vault for your next visit.
+Close the game before editing settings. Copy entries from the new
+mods\pandamart.ini into the matching sections of your file. Furniture
+prices are under [furniture]. To change the one-time medical price,
+edit this entry.
 
-Pets
+    [insurance]
+    pandamed_platinum = 500000
 
-Open the Pets tab, choose an animal and select a home you own. There
-are 50 pets available to buy. Rare golden fox, Red iguana and Dachshund
-are listed as unavailable. A rescue cat costs $1,500 and a Labrador
-costs $3,000 by default.
-
-Cats and dogs can live in any regular home. Other pets require an upper
-or luxury home. Each purchase covers one home. Pets share spots there.
-Use Switch to change the active pet in a spot for free. Predators stay
-in place and are set to be passive. Leave space around each pet's spot.
-
-Buying PandaMart
-
-Open Businesses and select PandaMart. Choose Acquire, review the quoted
-price and select Confirm purchase to finish. Press Back to cancel
-during review. The sale is final. Wait for payment to finish.
-
-By default the company costs $500,000,000 and pays $2,500,000 into
-your unlocked BuckMe account per full in-game day. Time asleep counts.
-You can see accrued dividends on the company page. By default, the
-company holds up to two days of unpaid dividends. The company has
-no collection point. At a regular business, hold Y to collect early.
-
-Changing prices
-
-Close the game before editing mods\pandamart.ini and restart to load
-changes. Copy missing keys from the ZIP into their matching sections
-in your file. Use whole dollars. A price of 0 makes the purchase free.
-Here are the island and company defaults.
-
-    [homes]
-    private_island = 8500000
-    island_mansion = 3500000
-    island_helipad = 350000
-    island_dock = 250000
-    island_security = 450000
-    island_gym = 150000
-
-    [businesses]
-    pandamart_price = 500000000
-    pandamart_per_day = 2500000
-
-Pet prices are under [pets]. In [vehicles], set a model's price from
-0 to 1000000000. For example, bmx = 1234 sets a $1,234 price. Use
-bmx = default to restore the regular price.
-
-Homes and workouts
-
-Open Customize at an owned home for available upgrades. Budget homes
-offer a 35 lb kettlebell. Mid-range homes add a treadmill. Upper and
-luxury homes can also offer a 53 lb kettlebell and a bench press.
-Press Y or F at a kettlebell and follow the workout prompts.
-
-Use the ground-floor lobby for Vice Seven Condo. It is now mid-range.
-You keep equipment and pets already purchased there. The separate
-Vice Seven Sky Loft still uses its street entrance west of the tower.
-At the Pegassi Penthouse terrace doors, hold Y or F to return inside.
-
-Travelling bodyguards leave when dismissed or unpaid. Island security
-stays on Panda Key and leaves your three bodyguard slots free.
-
-Vehicles and private transport
-
-- Check that you have a free garage space before buying a road vehicle.
-  If a purchased car shows as stolen, request it in My Vehicles and
-  stay beside it for a few seconds. Each shop decides which models it
-  accepts. Removing a parked vehicle permanently pays no refund.
-- For boat delivery, stand near clear water and use My Vehicles.
-  Follow the marker to your boat. Try a marina if the shore is blocked.
-- For aircraft, open Homes, then Garages. Buy Northern Airfield &
-  Hangar for $1,500,000 by default. Buy a supported plane or helicopter
-  under Vehicles. Stand on foot at the Northern Airfield marker, open
-  the aircraft listing and choose Request aircraft for free pickup.
-- For a ride, set a waypoint and open Vehicles, then Private transport.
-  Call a chauffeur from the roadside or request a helicopter on open
-  ground with a destination at least 100 m away. Hold Y to board once
-  it lands. The pilot searches farther out when your destination is
-  blocked. Check the parachute message after boarding. If the game
-  cannot confirm a parachute, stay aboard until landing.
-
-Cruise ship beta
-
-The ship costs $15,000,000 by default. No refunds. Back up your save
-before buying. Interiors, textures and some routes are incomplete.
-You may see dark rooms, gaps or uneven movement during turns.
-
-Open Vehicles, then Boats, select Cruise ship and choose Go aboard.
-Choose a destination or set a map waypoint and select Sail to waypoint.
-The captain may stop up to 300 m short near shore. Move the waypoint
-and choose Set a new course to change course. Use the left stick to
-walk and the right stick to look around. Hold Y at a lift prompt.
-Choose Go ashore to return to the Dalton Island jetties.
-
-Optional upgrades include Private Security ($2,000,000), Party Boat
-($500,000) and Cash Stashes ($250,000). Ship stashes share your home
-stash balance. Panda Key has its own separate vault.
-
-Phone and map help
-
-- Check that only one PandaMart version is enabled. Properties for sale
-  appear on the full map. Nearby owned properties also show on the radar.
-- If the ViceHook warning appears, close the game. Disable the standalone
-  ViceHook.dll shown in the warning in VODKA's Mods tab and restart.
-  If you use VISE, keep its ViceHook compatibility bridge enabled.
-- VISE is optional. Use the PandaMart icon on the page VISE assigns.
-  Remove any old LARP_SHOP_PHONE_GRIDAPP=0 line in mods\phonemod.ini.
-  If VISE loads late, try PHONEMOD_VISE=1 in that file and leave the
-  optional VISE native tracer off.
-- If cars work but businesses keep saying they are not ready, check
-  phonemod.log for "business: off". Close the game. Restart with only
-  PandaMart enabled and try again. If it works, restore the other mods
-  one at a time. Keep your existing save.
-- In VODKA, open Settings, then Game & Paths. Find phonemod.log in the
-  Data Directory. Copy it before restarting. If you use VISE, include
-  vise.log from the same launch. Remove personal details before sharing.
+The phone follows the game or system language. To pick a language,
+add a line such as LARP_PANDAMART_LANG=es-MX to mods\phonemod.ini
+and restart. Use auto to follow the game again. See I18N.md in
+source.zip for all 13 language tags. Some text remains in English.
 
 Saves and BuckMe
 
 Keep phonemod-saves with its matching game save. Back up both state
-and lot files. The DLL stores phonemod-saves and phonemod.log under
-LARP_DATA_DIR when set, otherwise beside the DLL. PHONEMOD_LOG can
-override the log location.
+and lot files, especially for BuckMe balances over $400,000. The mod
+supports up to $1,000,000,000 in BuckMe. Before unlocking BuckMe,
+only spendable wallet cash counts. If a payment is uncertain, check
+your balance and purchase status before trying again.
 
-Moving from the old built-in edition? Back up 7952987A\larp-mod in
-your VODKA data folder. If a slot has no DLL record, PandaMart can
-read its matching built-in files there. The next game save writes to
-phonemod-saves. Existing DLL records take priority. The two editions
-keep separate saves after that.
+If migrating from the built-in edition, also back up 7952987A\larp-mod
+in VODKA's data folder. A slot without a DLL record can import matching
+built-in files. The next game save writes to phonemod-saves. Keep the
+two installations separate after that.
 
-Before you unlock BuckMe, only spendable wallet cash counts. PandaMart
-supports a BuckMe balance up to $1,000,000,000. Keep your matching
-phonemod-saves to restore balances above $400,000 on reload. If the
-game shows a limit warning after a sale, check your balance before
-trying again.
+Cruise ship beta
+
+Back up your save before buying. No refunds. Some interiors, textures
+and routes are unfinished. Expect gaps, dark rooms and uneven movement
+on some turns. Choose Go ashore for the Dalton Island jetties.
+
+Troubleshooting
+
+- If an app is missing, check that only one PandaMart DLL is enabled.
+  With VISE, check the grid page it assigns. Remove any old
+  LARP_SHOP_PHONE_GRIDAPP=0 setting from mods\phonemod.ini.
+- Standalone ViceHook is optional. We tested ACDevkit ViceHook 0.3.5.
+  If a startup warning names ViceHook, save the log, close the game
+  and disable the standalone copy shown in the warning. Keep VISE's
+  own bridge in place. A successful session with the standalone host
+  logs "ViceHook: first PandaMart update completed" in phonemod.log.
+- If businesses stay unavailable, look for "business: off" in
+  phonemod.log. Restart with only PandaMart enabled to check for a
+  conflict. Keep your save.
+- In VODKA, open Settings, then Game & Paths. Check the Data Directory
+  for phonemod.log and phonemod-saves. The mod uses LARP_DATA_DIR if
+  set, otherwise the DLL folder. PHONEMOD_LOG can change the log path.
+  Copy logs before restarting. Include vise.log from the same launch
+  if applicable. Remove personal details before sharing.
 
 Source, licences and checksums
 
-The full ZIP includes source.zip, NOTICE.txt, licence files and
-SHA256SUMS.txt for the packaged files. Browse the source for this build
-at https://github.com/Leering/PandaMart/tree/v6
+Players only need the mods folder. The full ZIP also includes
+source.zip, NOTICE.txt, licence files and SHA256SUMS.txt. Browse the
+source at https://github.com/Leering/PandaMart/tree/v6.5
+Check downloads against the SHA-256 digests on the release page.
+https://github.com/Leering/PandaMart/releases/tag/v6.5
 
-Check your downloaded ZIP or DLL against the SHA-256 digest at
-https://github.com/Leering/PandaMart/releases/tag/v6
+To rebuild the Windows DLL with all furniture photos, install Rust via
+rustup, Visual Studio Build Tools with the x64 C++ workload and the
+Windows SDK. Extract source.zip. In the folder containing the root
+Cargo.toml, extract PandaMart-v6.5-build-assets.zip so you have
+build-assets\pandakea\manifest.csv and 00.png through 661.png.
+Open PowerShell there and run
+
+    $env:PANDAKEA_PHOTOS = (Resolve-Path .\build-assets\pandakea).Path
+    cargo build --locked --release -p phonemod
+
+The result is target\release\phonemod.dll. Keep only one copy of the
+mod enabled. The Linux workspace is experimental and has not been
+verified in a Linux game session.

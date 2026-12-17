@@ -1,16 +1,16 @@
-# PandaMart v6
+# PandaMart v6.5
 
-[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v6/PandaMart-v6.zip) · [**DLL only (v6 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v6/phonemod-v6.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6) · [View the showcase](https://Leering.github.io/PandaMart/)
+[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip) · [**DLL only (v6.5 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6.5) · [View the showcase](https://Leering.github.io/PandaMart/)
 
-PandaMart adds a shopping app to your phone in offline story mode. **Enable only one PandaMart DLL.**
+PandaMart runs in offline story mode on Windows. Install VISE separately for the Pandakea phone icon. **Enable only one PandaMart DLL.**
 
 ## New players
 
 1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
-2. Extract [PandaMart-v6.zip](https://github.com/Leering/PandaMart/releases/download/v6/PandaMart-v6.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
-3. Check that `mods\phonemod-v6.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
+2. Extract [PandaMart-v6.5.zip](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
+3. Check that `mods\phonemod-v6.5.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
 
-The full ZIP includes the DLL, settings and 233 catalog photos. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
+The full ZIP includes the DLL, settings and 266 catalog photos. The DLL contains all 662 furniture photos. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
 
 On NVIDIA systems, stock VODKA checks its driver profile at startup and writes the shader heap setting if needed.
 
@@ -18,15 +18,26 @@ On NVIDIA systems, stock VODKA checks its driver profile at startup and writes t
 
 1. Close the game. Back up your game saves, `phonemod-saves` and `mods\pandamart.ini`. Keep both sets of saves in place.
 2. Move older PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
-3. Use the [full v6 ZIP](https://github.com/Leering/PandaMart/releases/download/v6/PandaMart-v6.zip) to get the two Panda Key pictures. Merge the extracted `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep your settings.
-   - **Already have the v6 catalog?** You can copy just [phonemod-v6.dll](https://github.com/Leering/PandaMart/releases/download/v6/phonemod-v6.dll) into `mods`.
-4. Check that `phonemod-v6.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
+3. Use the [full v6.5 ZIP](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip) to get the new pet portraits and PandaMed picture. Merge the extracted `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep your settings.
+   - **Already have the v6.5 catalog?** You can copy just [phonemod-v6.5.dll](https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll) into `mods`.
+4. Check that `phonemod-v6.5.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
 
-**Custom settings** carry over. Missing prices use their defaults. Copy any new entries you want to change from the v6 INI into the matching sections of your existing file.
+**Custom settings** carry over. Missing prices use their defaults. Copy any new entries you want to change from the v6.5 INI into the matching sections of your existing file.
 
 [Installation help](PandaMartDLL/README.txt) covers older saves, VISE, ViceHook and the target game build.
 
-## What's new in v6
+## What's new in v6.5
+
+- **Pandakea** opens with 662 photographed items across 124 departments. Preview, rotate and place furniture in a home you own. You pay when you confirm. Move supported upgrades or put them in storage and bring them back for free.
+- **PandaMed Platinum** costs $500,000 once by default. Pick a main home, then open **Guards → Medical cover**. Take fresh damage on foot at 35% health or less and four armed medics can respond. We send a helicopter when landing is safe or an armored ride when it isn’t.
+- **BuckMe** gets better checks for large balances and for business payouts after sleep and reload. Buying a sandwich to prove you have money was never company policy.
+- **Clear the Road** checks the return lane before posting patrols. Helicopter pickups can use your purchased Panda Key helipad. Cruise Ship Beta gets changes to walking turns and stair lighting.
+- **ViceHook** can now run PandaMart through its script API. We verified a purchase, an overnight deposit and an autosave with ACDevkit ViceHook 0.3.5. It remains optional.
+- **The phone** gets separate PandaMart and Pandakea icons with VISE. There are 13 language catalogs. Some department names and descriptions remain in English.
+
+The cruise ship still has unfinished interiors and uneven movement. Back up your save before buying. No refunds.
+
+## Included from v6
 
 **Panda Key Private Island** starts at $8,500,000 under **Homes**. Buy each upgrade separately.
 
@@ -50,11 +61,11 @@ The first four upgrades unlock **Sell all stock (-20%)**. The gym is optional. T
 
 If `phonemod.log` says `business: off`, close the game. Restart with only PandaMart enabled and try the coffee shop. If it works, turn the other mods back on one by one. If it still fails, share a fresh log with personal details removed. Keep your save.
 
-## ViceHook warning
+## ViceHook and VISE
 
-If standalone **ViceHook.dll** loads, PandaMart shows a Windows warning once per launch, even if the phone app never opens. Close the game, disable the copy shown in the warning under **VODKA → Mods**, then restart. **Keep VISE's ViceHook bridge enabled.**
+Standalone ViceHook is optional. We tested ACDevkit ViceHook 0.3.5 alone and alongside VISE 0.6.0. VISE gives PandaMart and Pandakea separate phone icons. Without VISE, select **Edit furniture** at a supported home and press **Y** or **F** to open the catalog.
 
-PandaMart also records the conflict in `phonemod.log` and reports when the shop fails to start. Your files and settings stay in place.
+If you see a startup warning naming ViceHook, save `phonemod.log`, close the game and disable the standalone copy named in the warning. Keep VISE's bridge enabled.
 
 ## Included from v5.2
 
@@ -111,6 +122,8 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 ## Earlier versions
 
+**v6** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v6/PandaMart-v6.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v6/phonemod-v6.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.zip)
+
 **v5.2.1** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v5.2.1/PandaMart-v5.2.1.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v5.2.1/phonemod-v5.2.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.2.1) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.2.1.zip)
 
 **v5.1** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.1) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.1.zip)
@@ -131,14 +144,15 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 | File | SHA-256 |
 | --- | --- |
-| `phonemod-v6.dll` | `CDD81DD04B001F44398EE6D469A5E04583D0FC14D910397EC2B7C4F630DCD1AD` |
-| `PandaMart-v6.zip` | `e401385c53767e2c4b07eebf736299115f539a0804543b025d52ea448e1fc156` |
+| `phonemod-v6.5.dll` | `ba013088a0b23b920ee142786d7999dda5c37a0fbfdd7f470b4dc16ed0e341a6` |
+| `PandaMart-v6.5.zip` | `9687faf9f479347127c81c83e51ca9a21343d008fb05a99fb53953c9c5bc2b66` |
+| `PandaMart-v6.5-build-assets.zip` | `d68e9ef5cad77d561311238a7ec1b44cbc91ebebd610d06a11373c9afa17dee6` |
 
 [SHA256SUMS.txt](PandaMartDLL/SHA256SUMS.txt) lists the files inside the full ZIP.
 
 ## Source and licences
 
-[Browse the source](https://github.com/Leering/PandaMart/tree/source) or [download the v6 source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.zip), including build scripts and shaders.
+[Browse the source](https://github.com/Leering/PandaMart/tree/source) or [download the v6.5 source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.5.zip), including build scripts and shaders. For the full furniture gallery, also download the [build assets](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip) and follow the [rebuild instructions](PandaMartDLL/README.txt). Players can skip the build assets.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.
