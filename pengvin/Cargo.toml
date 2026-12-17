@@ -12,7 +12,6 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-pengvin-mod = { git = "https://github.com/lobomfz/PengVIn", rev = "a233f0dea2c91ee17a9da94ddad352a435b4dc32" }
 # The shop page's text (Apache-2.0).
 ab_glyph = "0.2.32"
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }

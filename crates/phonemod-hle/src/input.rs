@@ -42,7 +42,7 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 
 #[cfg(target_os = "linux")]
-pub use larp_loader::pengvin_mod::input::Pad as GamepadState;
+pub use larp_loader::pengvin::Pad as GamepadState;
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

@@ -11,8 +11,7 @@ pub mod host {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use pengvin_mod::events::EVENT_EXCLUDE_SELF;
-    use pengvin_mod::{Host, LogLevel, Utf8};
+    use crate::pengvin::{EVENT_EXCLUDE_SELF, Host, LogLevel, Utf8};
 
     static HOST: OnceLock<Host> = OnceLock::new();
     pub(super) static VISE_API_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -79,10 +78,10 @@ pub mod host {
 
     pub fn set(host: Host) {
         let _ = HOST.set(host);
-        if let Some(sub) = host.events().subscribe("vise.gameui.ready", on_vise_gameui_event, 0) {
+        if let Some(sub) = host.subscribe("vise.gameui.ready", on_vise_gameui_event) {
             VISE_SUB.store(sub, Ordering::Release);
         }
-        let _ = host.events().emit("vise.gameui.query", "{}", EVENT_EXCLUDE_SELF);
+        let _ = host.emit("vise.gameui.query", "{}", EVENT_EXCLUDE_SELF);
     }
 
     /// None in the tests, which run without one.
@@ -96,7 +95,7 @@ pub mod host {
 
     fn live(at: usize, old: &[u8], new: &[u8]) -> bool {
         // SAFETY: the host writes only where `old` is found.
-        get().is_some_and(|h| unsafe { h.memory_ext().patch_live(at, Some(old), new) })
+        get().is_some_and(|h| unsafe { h.patch_live(at, old, new) })
     }
 
     /// Replaces `old` at `at` with `new` (the same length) until [`restore`].
@@ -115,7 +114,7 @@ pub mod host {
         if sub != 0
             && let Some(h) = get()
         {
-            h.events().unsubscribe(sub);
+            h.unsubscribe(sub);
         }
         VISE_API_PTR.store(0, Ordering::Release);
         VISE_TICKS_PTR.store(0, Ordering::Release);
@@ -160,7 +159,7 @@ pub mod win {
     pub unsafe fn ReadProcessMemory(_process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32 {
         // SAFETY: by contract.
         let into = unsafe { std::slice::from_raw_parts_mut(to, len) };
-        if let Some(ok) = super::host::get().map(|h| h.memory().read(at, into)) {
+        if let Some(ok) = super::host::get().map(|h| h.read(at, into)) {
             // SAFETY: by contract.
             unsafe { read.write(if ok { len } else { 0 }) };
             return i32::from(ok);
@@ -197,7 +196,7 @@ pub mod win {
 
     /// Whether the calling thread is one of the title's own.
     pub fn title_thread() -> bool {
-        super::host::get().is_some_and(|h| h.memory().title_tls_block() != 0)
+        super::host::get().is_some_and(|h| h.title_tls_block() != 0)
     }
 
     // memscan.rs, a test tool: no regions, no writes.
@@ -369,7 +368,7 @@ pub(crate) unsafe fn detour(target: usize, len: usize, hook: usize, original: &A
     // SAFETY: by contract.
     let first = unsafe { std::slice::from_raw_parts(target as *const u8, len) }.to_vec();
     // SAFETY: by contract.
-    let placed = host::get().is_some_and(|h| unsafe { h.hooks().install_detour_into(target, Some(&first), hook, original) });
+    let placed = host::get().is_some_and(|h| unsafe { h.detour(target, &first, hook, original) });
     if placed { Ok(()) } else { Err(DetourError::Refused(target)) }
 }
 
@@ -381,11 +380,11 @@ pub(crate) unsafe fn detour(target: usize, len: usize, hook: usize, original: &A
 pub unsafe fn stage_entry(
     target: usize,
     expected: &[u8],
-    before: Option<pengvin_mod::hooks::HookCallback>,
-    after: Option<pengvin_mod::hooks::HookCallback>,
+    before: Option<crate::pengvin::HookCallback>,
+    after: Option<crate::pengvin::HookCallback>,
 ) -> Result<(), DetourError> {
     let placed = host::get().is_some_and(|h| unsafe {
-        h.hooks().stage_entry(target, expected, before, after, 0, None)
+        h.stage_entry(target, expected, before, after)
     });
     if placed { Ok(()) } else { Err(DetourError::Refused(target)) }
 }
@@ -399,7 +398,7 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
         return Err(DetourError::OtherCode(target));
     }
     // SAFETY: by contract the code is valid.
-    let adapter = host::get().and_then(|h| unsafe { h.hooks().alloc_near_stub(stub) }).ok_or(DetourError::NoRoom(target))?;
+    let adapter = host::get().and_then(|h| unsafe { h.near_stub(stub) }).ok_or(DetourError::NoRoom(target))?;
     let distance = i32::try_from(adapter as i64 - (target as i64 + 5)).map_err(|_| DetourError::NoRoom(target))?;
     let mut call = [0x90; 6];
     call[0] = 0xe8;

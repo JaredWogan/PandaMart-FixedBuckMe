@@ -1392,7 +1392,7 @@ fn script_stub(callback: usize) -> Vec<u8> {
 /// The voyages' stub on Linux: vzeroupper; sub rsp, 0x28; call r15;
 /// mov rcx, r15; mov rax, script_polled; call rax; add rsp, 0x28; ret.
 /// The stub lies beside the title's code and calls the native itself: a call
-/// from this library would not count as the title's own (pengvin_mod::gate),
+/// from this library would not count as the title's own (larp_loader::pengvin::Gate),
 /// and the shop's work would never run.
 #[cfg(target_os = "linux")]
 fn poll_stub(callback: usize) -> Vec<u8> {
@@ -1408,12 +1408,6 @@ extern "win64" fn script_polled(handler: usize) {
     unsafe { ship_poll(handler) };
 }
 
-/// One interpreter observer shared by the VISE phone and deck motion.
-/// Never replace an active script tracer or a different game build.
-///
-/// # Safety
-/// During DLL startup. The callback has script_native's ABI and forwards
-/// each call exactly once on the calling script thread.
 thread_local! {
     static IN_SCRIPT_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1439,6 +1433,12 @@ pub(crate) fn take_script_dispatch() -> bool {
     IN_SCRIPT_DISPATCH.with(|c| c.replace(false))
 }
 
+/// One interpreter observer shared by the VISE phone and deck motion.
+/// Never replace an active script tracer or a different game build.
+///
+/// # Safety
+/// During DLL startup. The callback has script_native's ABI and forwards
+/// each call exactly once on the calling script thread.
 pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<(), String> {
     // SAFETY: by contract.
     unsafe { observe_with(image, &script_stub(callback)) }
@@ -5908,7 +5908,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn a_native_under_the_voyages_stub_is_still_called_by_the_title() {
-    use larp_loader::pengvin_mod::{gate::is_title_code, native_hook};
+    use larp_loader::{native_hook, pengvin::is_title_code};
     static SEEN: Mutex<Vec<(&str, usize)>> = Mutex::new(Vec::new());
     extern "win64" fn native(context: *mut std::ffi::c_void, caller: usize) {
         assert_eq!(context as usize, 0x77);

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use larp_gpu::phonescreen::{self as screen, Frame, text};
 
-pub use larp_loader::pengvin_mod::overlay::Overlay as Surface;
+pub use larp_loader::pengvin::Overlay as Surface;
 
 use super::{ALPHA, Band, CELL_H, CELL_W, DUMP, PAD, Panel, Tone, current, dump_bmp, generation, text_of};
 

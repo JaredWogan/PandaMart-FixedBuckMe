@@ -25,22 +25,21 @@ static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// there.
 pub fn update() -> bool {
     let Some(host) = host::get() else { return false };
-    let layers = host.texture_layers();
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(frame) = app::current() else {
         if shown.take().is_some() {
-            layers.clear(WIDTH, HEIGHT);
+            host.clear_layer(WIDTH, HEIGHT);
         }
         return true;
     };
     if shown.as_ref().is_none_or(|s| s.number != frame.number) {
-        if !layers.set(WIDTH, HEIGHT, frame.rgba.as_flattened(), &parts(&frame)) {
+        if !host.set_layer(WIDTH, HEIGHT, frame.rgba.as_flattened(), &parts(&frame)) {
             return false;
         }
         let laid = shown.as_ref().map_or(0, |s| s.laid);
         *shown = Some(Shown { number: frame.number, laid });
     }
-    let laid = layers.laid(WIDTH, HEIGHT);
+    let laid = host.laid(WIDTH, HEIGHT);
     if let Some(s) = shown.as_mut().filter(|s| s.laid != laid) {
         if s.laid == 0 {
             tracing::info!("phone screen: the shop is on the phone's own screen");

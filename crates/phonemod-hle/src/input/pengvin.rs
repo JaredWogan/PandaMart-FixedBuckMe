@@ -60,10 +60,10 @@ fn press(buttons: u32) {
     let was = PRESSED.swap(buttons, Ordering::Relaxed);
     let Some(host) = larp_loader::host::get().filter(|_| was != buttons) else { return };
     for vk in title_keys(was & !buttons) {
-        host.input_ext().inject_key(vk, false);
+        host.inject_key(vk, false);
     }
     for vk in title_keys(buttons & !was) {
-        host.input_ext().inject_key(vk, true);
+        host.inject_key(vk, true);
     }
 }
 
@@ -77,7 +77,7 @@ pub fn pad(slot: u32, connected: bool, state: &mut GamepadState) {
     }
     if let Some(host) = larp_loader::host::get() {
         let down = DOWN.load(Ordering::Relaxed);
-        DOWN.fetch_and(!(down & !held(down, |vk| host.input().is_key_down(vk))), Ordering::Relaxed);
+        DOWN.fetch_and(!(down & !held(down, |vk| host.is_key_down(vk))), Ordering::Relaxed);
     }
     // Without a pad the menu still sees the keys, polled as a pad is.
     let mut none = GamepadState::default();

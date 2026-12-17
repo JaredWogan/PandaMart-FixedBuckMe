@@ -117,11 +117,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pengvin-mod"
-version = "0.2.3"
-source = "git+https://github.com/lobomfz/PengVIn?rev=a233f0dea2c91ee17a9da94ddad352a435b4dc32#a233f0dea2c91ee17a9da94ddad352a435b4dc32"
-
-[[package]]
 name = "phonemod"
 version = "0.1.0"
 dependencies = [
@@ -157,7 +152,6 @@ name = "phonemod-loader"
 version = "0.1.0"
 dependencies = [
  "iced-x86",
- "pengvin-mod",
 ]
 
 [[package]]

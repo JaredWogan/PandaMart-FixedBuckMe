@@ -560,12 +560,12 @@ extern "win64" fn player_ped_id(context: *mut Context) {
 }
 
 // The same on Linux, with the address the call returns to: the shop works
-// only when the title's own scripts call (pengvin_mod::gate).
+// only when the title's own scripts call (larp_loader::pengvin::Gate).
 #[cfg(target_os = "linux")]
-larp_loader::pengvin_mod::native_hook!(fn player_ped_id => player_ped_id_from);
+larp_loader::native_hook!(fn player_ped_id => player_ped_id_from);
 
 #[cfg(target_os = "linux")]
-static GATE: larp_loader::pengvin_mod::gate::Gate = larp_loader::pengvin_mod::gate::Gate::new();
+static GATE: larp_loader::pengvin::Gate = larp_loader::pengvin::Gate::new();
 
 #[cfg(target_os = "linux")]
 extern "win64" fn player_ped_id_from(context: *mut Context, caller: usize) {
@@ -579,7 +579,7 @@ extern "win64" fn player_ped_id_from(context: *mut Context, caller: usize) {
     } else {
         caller
     };
-    if let larp_loader::pengvin_mod::gate::Pass::Stuck(step) = GATE.run(effective_caller, || work(original)) {
+    if let larp_loader::pengvin::Pass::Stuck(step) = GATE.run(effective_caller, || work(original)) {
         tracing::error!("shop: no answer from its work in {step} for seconds: off until that is done");
     }
 }
@@ -2453,7 +2453,7 @@ thread_local! {
 }
 
 #[cfg(target_os = "linux")]
-unsafe extern "C" fn phone_list_stage_before(_user: usize, regs: *mut larp_loader::pengvin_mod::hooks::Regs) {
+unsafe extern "C" fn phone_list_stage_before(_user: usize, regs: *mut larp_loader::pengvin::Regs) {
     if regs.is_null() {
         return;
     }
@@ -2470,7 +2470,7 @@ unsafe extern "C" fn phone_list_stage_before(_user: usize, regs: *mut larp_loade
 }
 
 #[cfg(target_os = "linux")]
-unsafe extern "C" fn phone_list_stage_after(_user: usize, _regs: *mut larp_loader::pengvin_mod::hooks::Regs) {
+unsafe extern "C" fn phone_list_stage_after(_user: usize, _regs: *mut larp_loader::pengvin::Regs) {
     if let Some(model) = PHONE_LIST_MODEL.with(|c| c.take()) {
         record_phone_list_row(model);
     }

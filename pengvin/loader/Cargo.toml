@@ -10,4 +10,3 @@ path = "../../crates/phonemod-loader/src/lib.rs"
 
 [dependencies]
 iced-x86.workspace = true
-pengvin-mod.workspace = true

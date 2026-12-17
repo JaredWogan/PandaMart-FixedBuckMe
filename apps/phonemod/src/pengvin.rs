@@ -8,9 +8,7 @@
 use std::path::Path;
 
 use larp_loader::host;
-use larp_loader::pengvin_mod::input::Pad;
-use larp_loader::pengvin_mod::overlay::Overlay;
-use larp_loader::pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
+use larp_loader::pengvin::{Host, LogLevel, Mod, Overlay, Pad};
 
 struct PandaMart;
 
@@ -23,13 +21,8 @@ impl Drop for Undo {
     }
 }
 
-impl NativeMod for PandaMart {
-    const HAS_OVERLAY: bool = true;
-    const HAS_KEY_LISTENER: bool = true;
-    const HAS_GAMEPAD_LISTENER: bool = true;
-
-    fn init(h: Host) -> Result<Self, String> {
-        host::set(h);
+impl Mod for PandaMart {
+    fn start(h: Host) -> Result<(), String> {
         let undo = Undo;
         let _ = tracing_subscriber::fmt().with_writer(HostLog).with_ansi(false).with_level(false).without_time().try_init();
         if !crate::front::start(Path::new(h.mod_dir()), Path::new(h.data_dir()), h.title_base()) {
@@ -37,29 +30,27 @@ impl NativeMod for PandaMart {
             return Err("PandaMart is off".to_owned());
         }
         std::mem::forget(undo);
-        Ok(PandaMart)
+        Ok(())
     }
 
-    fn overlay(&self, surface: &Overlay) {
+    fn overlay(surface: &Overlay) {
         larp_hle::overlay::draw(surface);
     }
 
-    fn on_key(&self, vk: u8, down: bool, repeats: u16, _modifiers: u8) -> bool {
+    fn key(vk: u8, down: bool, repeats: u16) -> bool {
         larp_hle::input::key(vk, down, repeats)
     }
 
-    /// What the title reads is changed in the pad itself: no button is masked.
-    fn on_gamepad(&self, slot: u32, connected: bool, pad: &mut Pad) -> u32 {
+    fn pad(slot: u32, connected: bool, pad: &mut Pad) {
         larp_hle::input::pad(slot, connected, pad);
-        0
     }
 
-    fn shutdown(&self) {
+    fn stop() {
         drop(Undo);
     }
 }
 
-declare_mod!(PandaMart);
+larp_loader::pengvin_mod!(PandaMart);
 
 /// The log's lines, for the host's log of this mod.
 struct Lines(tracing::Level);

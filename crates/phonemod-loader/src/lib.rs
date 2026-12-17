@@ -14,9 +14,9 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{call_stub, host, patch, stage_entry, win};
+pub mod pengvin;
 #[cfg(target_os = "linux")]
-pub use pengvin_mod;
+pub use linux::{call_stub, host, patch, stage_entry, win};
 
 #[cfg(windows)]
 use std::sync::Mutex;
