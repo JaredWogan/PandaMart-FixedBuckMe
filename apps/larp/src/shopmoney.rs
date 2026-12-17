@@ -888,7 +888,7 @@ static UNCERTAIN: Mutex<Option<u64>> = Mutex::new(None);
 const CHECK_CASH: &str = "Check your cash before continuing. Reload your save.";
 
 /// The ordinary income request can spill into other accounts and the
-/// wallet. Daily legal takings have exactly one permitted destination.
+/// wallet. Island vault cash has exactly one permitted destination.
 ///
 /// # Safety
 /// As start. Called between requests in modsave's idle sample with its
@@ -922,6 +922,20 @@ pub(crate) unsafe fn deposit_business(image: usize, inventory: u32, all: &[Item]
         }
         Some((paid, after))
     }
+}
+
+/// How much of `due` the unlocked BuckMe account can take now, None when it
+/// is missing, full or not verified. The daily business payment is then sent
+/// with [`start`], which names BuckMe first.
+///
+/// # Safety
+/// As deposit_business.
+pub(crate) unsafe fn deposit_room(image: usize, inventory: u32, all: &[Item], due: u64) -> Option<u32> {
+    if *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(crate::modsave::generation()) { return None; }
+    // SAFETY: the idle script thread owns this inventory and money guard.
+    let p = unsafe { purse(image, inventory, all) };
+    let c = buckme::account(&p)?;
+    Some(buckme::daily_amount(c.count, due)).filter(|&n| n > 0)
 }
 
 /// # Safety

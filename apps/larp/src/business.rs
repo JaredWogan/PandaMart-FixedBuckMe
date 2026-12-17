@@ -331,11 +331,31 @@ enum What {
     Buy { i: usize, price: u32 },
     Collect { i: usize, amount: u32, at: i64 },
     Give { amount: u32 },
+    /// The daily takings of several accounts, sent as one native income.
+    Deposit { batch: [Takings; ACCOUNTS], due: u32, at: i64 },
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static OFF: AtomicBool = AtomicBool::new(false);
 static NEXT_MS: AtomicU64 = AtomicU64::new(0);
+/// _IS_CUTSCENE_PLAYING (), as in shopguards.rs.
+const CUTSCENE: Addr = Addr(0x4bf_56c0);
+/// No daily payment until this time (ms of the mod's clock), and how long
+/// after the last sign of a mission.
+static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
+const MISSION_HOLD_MS: u64 = 5 * 60_000;
+/// The game's own sleep plays as a cutscene, so one alone says nothing of a
+/// mission: only wait until it is over.
+const CUTSCENE_HOLD_MS: u64 = 3_000;
+
+/// Until when a payment waits for what shows now.
+fn hold(mission: bool, cutscene: bool, now: u64) -> Option<u64> {
+    if mission {
+        Some(now + MISSION_HOLD_MS)
+    } else {
+        cutscene.then_some(now + CUTSCENE_HOLD_MS)
+    }
+}
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn ms() -> u64 {
@@ -509,6 +529,15 @@ pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::sho
         || !crate::modsave::ready() || menu::world_ms().is_none() {
         return None;
     }
+    // A mission can put the inventory back to how it was before it and take
+    // a payment with it. Hold payments until none has shown for a while; the
+    // takings go on waiting in the safe meanwhile.
+    let mission = crate::shophud::title_objective_shows(image);
+    // SAFETY: the caller is on the script thread.
+    let cutscene = unsafe { call(image + CUTSCENE, &[]) }[0] & 0xff != 0;
+    if let Some(until) = hold(mission, cutscene, now) {
+        HOLD_UNTIL.fetch_max(until, Ordering::Relaxed);
+    }
     let mut guard = STATE.try_lock().ok()?;
     let s = guard.as_mut()?;
     if s.job.is_some() || now < s.retry_at || !s.owned.contains(&true) { return None; }
@@ -523,12 +552,34 @@ pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::sho
     // Retry later if BuckMe is missing, full or unverified. No claim
     // against these takings has been recorded at this point.
     s.retry_at = now + 5_000;
+    if now < HOLD_UNTIL.load(Ordering::Relaxed) {
+        let left = HOLD_UNTIL.load(Ordering::Relaxed).saturating_sub(now) / 1000;
+        tracing::info!("business: daily deposit of {due} waits {left} s (mission {mission}, cutscene {cutscene}) at {clock}");
+        s.retry_at = now + left.clamp(1, 30) * 1000;
+        return None;
+    }
     // SAFETY: same idle inventory, still in the save guard.
-    let (paid, after) = unsafe { crate::shopmoney::deposit_business(image, inventory, all, due) }?;
-    settle(&batch, paid, &mut s.last, &mut s.unpaid);
-    s.shown = None;
-    tracing::info!("business: daily deposit {paid} of {due} to BuckMe at {clock}");
-    Some(after)
+    let Some(amount) = (unsafe { crate::shopmoney::deposit_room(image, inventory, all, due) }) else {
+        tracing::info!("business: daily deposit of {due} waits: BuckMe is missing, full or not verified, at {clock}");
+        s.retry_at = now + 30_000;
+        return None;
+    };
+    // By the title's own request, as a collection at the door: it lists the
+    // transaction, shows its notice and brings the balance on screen up to
+    // date. Writing the count in memory did none of these.
+    // SAFETY: as above.
+    match unsafe { crate::shopmoney::start(image, inventory, Ask::Income(amount), "the daily takings") } {
+        Ok(ticket) => {
+            tracing::info!("business: daily deposit: {amount} of {due} asked at {clock}");
+            s.job = Some(Job { what: What::Deposit { batch, due: amount, at: clock }, ticket });
+            // If it is refused, leave a late credit time to show in the
+            // balance before asking again. `finish` clears this once paid.
+            s.retry_at = now + 60_000;
+        }
+        Err(why) => tracing::warn!("business: daily deposit of {due} not sent: {why}"),
+    }
+    // The outcome is booked in `finish`; the next sample sees both.
+    None
 }
 
 fn transfer(s: &mut State, i: usize, clock: i64, paid: Option<i64>) -> String {
@@ -949,6 +1000,19 @@ fn finish(s: &mut State, what: What, o: &crate::shopmoney::Outcome, clock: i64) 
                 s.said = Some((format!("Not collected from {}: the game refused the payment. If your bank is full, spend some first.", b.name), Instant::now() + Duration::from_secs(5)));
             }
         }
+        What::Deposit { batch, due, at } => {
+            let got = o.paid_in();
+            s.shown = None;
+            if got > 0 {
+                settle(&batch, got as u32, &mut s.last, &mut s.unpaid);
+                s.retry_at = 0;
+                tracing::info!("business: daily deposit {got} of {due} paid at {at}: cash {before} -> {after} (request state {:?})", o.state);
+                menu::status(format!("Your businesses paid {} into BuckMe.", money(got)));
+            } else {
+                // Nothing is booked, so nothing is lost.
+                tracing::warn!("business: daily deposit of {due} refused: request state {:?} code {code:#x}, cash {before} -> {after}", o.state);
+            }
+        }
         What::Give { amount } => {
             tracing::info!("business: test income {}: request state {:?} code {code:#x}, cash {before} -> {after} ({})", money(i64::from(amount)), o.state, money(o.delta()));
         }
@@ -1074,6 +1138,44 @@ pub(crate) fn company_live(status: Option<(bool, u32)>) -> menu::Live {
 #[cfg(test)]
 mod daily_tests {
     use super::*;
+
+    #[test]
+    fn sleeping_holds_a_payment_only_for_seconds() {
+        assert_eq!(hold(false, false, 1_000), None);
+        assert_eq!(hold(false, true, 1_000), Some(4_000));
+        assert_eq!(hold(true, true, 1_000), Some(301_000));
+    }
+
+    #[test]
+    fn a_daily_deposit_is_booked_only_by_what_came_in() {
+        use crate::shopmoney::Outcome;
+        let start = DAY * 10;
+        let now = start + DAY + 3600;
+        let mut s = State::default();
+        s.retry_at = 60_000;
+        for i in 0..2 { s.owned[i] = true; s.last[i] = start; }
+        let batch: [Takings; ACCOUNTS] = std::array::from_fn(|i| balance(&s, i, now));
+        let due = batch.iter().map(|t| t.due).sum::<u32>();
+        assert!(due > 100);
+        let out = |got: i64, state| Outcome { ask: Ask::Income(due), state: Some(state), code: 0, before: 1_000, after: 1_000 + got };
+        let deposit = || What::Deposit { batch, due, at: now };
+        // Refused: still owed in full, and not asked again at once.
+        finish(&mut s, deposit(), &out(0, 6), now);
+        assert_eq!(s.last[..2], [start; 2]);
+        assert_eq!(s.retry_at, 60_000);
+        assert_eq!((0..2).map(|i| balance(&s, i, now).due).sum::<u32>(), due);
+        // All but $100 came in: exactly that is still owed.
+        finish(&mut s, deposit(), &out(i64::from(due) - 100, 5), now);
+        assert_eq!(s.retry_at, 0);
+        assert_eq!((0..2).map(|i| balance(&s, i, now).due).sum::<u32>(), 100);
+        // Paid in full from a fresh start: nothing is owed until tomorrow.
+        let mut s2 = State::default();
+        for i in 0..2 { s2.owned[i] = true; s2.last[i] = start; }
+        finish(&mut s2, deposit(), &out(i64::from(due), 5), now);
+        assert_eq!(s2.last[..2], [start + DAY; 2]);
+        assert_eq!((0..2).map(|i| balance(&s2, i, now).due).sum::<u32>(), 0);
+        assert_eq!((0..2).map(|i| balance(&s2, i, start + 2 * DAY).due).sum::<u32>(), due);
+    }
 
     #[test]
     fn purchase_message_distinguishes_startup_failure_from_loading() {
