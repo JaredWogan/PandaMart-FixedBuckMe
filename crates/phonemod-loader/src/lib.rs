@@ -14,7 +14,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{call_stub, host, patch, win};
+pub use linux::{call_stub, host, patch, stage_entry, win};
 #[cfg(target_os = "linux")]
 pub use pengvin_mod;
 

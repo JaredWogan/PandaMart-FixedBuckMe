@@ -1414,6 +1414,31 @@ extern "win64" fn script_polled(handler: usize) {
 /// # Safety
 /// During DLL startup. The callback has script_native's ABI and forwards
 /// each call exactly once on the calling script thread.
+thread_local! {
+    static IN_SCRIPT_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) struct ScriptDispatchGuard(bool);
+
+impl Drop for ScriptDispatchGuard {
+    fn drop(&mut self) {
+        IN_SCRIPT_DISPATCH.with(|c| c.set(self.0));
+    }
+}
+
+/// Marks the current call as dispatched directly from the title's script interpreter
+/// (`SCRIPT_CALL_SITE`), so `player_ped_id_from` recognizes it as a title call even though
+/// the return address sits inside `phone_event` in this shared library.
+pub(crate) fn enter_script_dispatch() -> ScriptDispatchGuard {
+    let prev = IN_SCRIPT_DISPATCH.with(|c| c.replace(true));
+    ScriptDispatchGuard(prev)
+}
+
+/// Consumes the script-dispatch marker so nested mod calls do not inherit it.
+pub(crate) fn take_script_dispatch() -> bool {
+    IN_SCRIPT_DISPATCH.with(|c| c.replace(false))
+}
+
 pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<(), String> {
     // SAFETY: by contract.
     unsafe { observe_with(image, &script_stub(callback)) }

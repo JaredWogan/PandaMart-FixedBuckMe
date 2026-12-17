@@ -569,11 +569,17 @@ static GATE: larp_loader::pengvin_mod::gate::Gate = larp_loader::pengvin_mod::ga
 
 #[cfg(target_os = "linux")]
 extern "win64" fn player_ped_id_from(context: *mut Context, caller: usize) {
+    let from_script = crate::shoprooms::take_script_dispatch();
     let original = ORIGINAL.load(Ordering::Acquire);
     // SAFETY: the handler as it was (the detour's trampoline).
     let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
-    if let larp_loader::pengvin_mod::gate::Pass::Stuck(step) = GATE.run(caller, || work(original)) {
+    let effective_caller = if from_script {
+        IMAGE.load(Ordering::Relaxed)
+    } else {
+        caller
+    };
+    if let larp_loader::pengvin_mod::gate::Pass::Stuck(step) = GATE.run(effective_caller, || work(original)) {
         tracing::error!("shop: no answer from its work in {step} for seconds: off until that is done");
     }
 }
@@ -1086,8 +1092,28 @@ pub(crate) fn install(image: usize) -> bool {
     if shop {
         let at = image + PHONE_LIST;
         // SAFETY: as above, for the native the phone's vehicle app calls
-        // once for each row it builds.
-        match unsafe { larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL) } {
+        // once for each row it builds. On Linux prefer PengVIn's chainable
+        // stage_entry so other mods (e.g. Garage Lens) can also observe it.
+        #[cfg(target_os = "linux")]
+        let phone_list_res = {
+            const PHONE_LIST_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+            unsafe {
+                larp_loader::stage_entry(
+                    at,
+                    &PHONE_LIST_PROLOGUE,
+                    Some(phone_list_stage_before),
+                    Some(phone_list_stage_after),
+                )
+            }
+            .or_else(|_| unsafe {
+                larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL)
+            })
+        };
+        #[cfg(not(target_os = "linux"))]
+        let phone_list_res = unsafe {
+            larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL)
+        };
+        match phone_list_res {
             Ok(()) => tracing::info!("shop: the phone's vehicle app is watched (Y opens the shop while it shows)"),
             Err(e) => tracing::warn!("shop: the phone's list native at title+{PHONE_LIST:#x} not detoured: {e}"),
         }
@@ -2400,16 +2426,9 @@ static PHONE_AT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PHONE_ROWS: AtomicU64 = AtomicU64::new(0);
 static PHONE_ASKED: AtomicU64 = AtomicU64::new(0);
 
-extern "win64" fn phone_list(context: *mut Context) {
-    // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
-    handler(context);
+fn record_phone_list_row(model: u32) {
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
     PHONE_ROWS.fetch_add(1, Ordering::Relaxed);
-    // The rows' models in the order the app builds them (a gap of 1.5 s
-    // starts a new list): the phone tests find a vehicle's row by it.
-    // SAFETY: the context a native handler is given, with its first cell.
-    let model = unsafe { if (*context).argc >= 1 && !(*context).args.is_null() { *(*context).args as u32 } else { 0 } };
     larp_hle::settings::shop::valet::row(model);
     {
         let mut rows = PHONE_LIST_ROWS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2426,6 +2445,46 @@ extern "win64" fn phone_list(context: *mut Context) {
         tracing::info!("shop: the phone's vehicle app opened");
         menu::set_phone(true);
     }
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static PHONE_LIST_MODEL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn phone_list_stage_before(_user: usize, regs: *mut larp_loader::pengvin_mod::hooks::Regs) {
+    if regs.is_null() {
+        return;
+    }
+    // SAFETY: rcx holds the Win64 `Context*` argument to the native handler.
+    let ctx = unsafe { (*regs).rcx as *mut Context };
+    let model = unsafe {
+        if !ctx.is_null() && (*ctx).argc >= 1 && !(*ctx).args.is_null() {
+            *(*ctx).args as u32
+        } else {
+            0
+        }
+    };
+    PHONE_LIST_MODEL.with(|c| c.set(Some(model)));
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn phone_list_stage_after(_user: usize, _regs: *mut larp_loader::pengvin_mod::hooks::Regs) {
+    if let Some(model) = PHONE_LIST_MODEL.with(|c| c.take()) {
+        record_phone_list_row(model);
+    }
+}
+
+extern "win64" fn phone_list(context: *mut Context) {
+    // SAFETY: the handler as it was (the detour's trampoline).
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
+    handler(context);
+    // The rows' models in the order the app builds them (a gap of 1.5 s
+    // starts a new list): the phone tests find a vehicle's row by it.
+    // SAFETY: the context a native handler is given, with its first cell.
+    let model = unsafe { if (*context).argc >= 1 && !(*context).args.is_null() { *(*context).args as u32 } else { 0 } };
+    record_phone_list_row(model);
 }
 
 /// While the app is taken to be open, four times a second: it is closed

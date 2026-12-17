@@ -20,6 +20,10 @@ type Add = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u64, 
 type Remove = unsafe extern "C" fn(*mut c_void, u32) -> i32;
 type IsOpen = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
 type Poll = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32;
+type PictureRgba =
+    unsafe extern "C" fn(*mut c_void, *const c_char, u32, u32, *const u8, usize, *mut u64) -> i32;
+
+const BASE_API_SIZE: usize = std::mem::offset_of!(GameUi, mission_through_phone_messages);
 
 // The getter returns a size-tagged prefix. Slots before phone_app_poll
 // are stable in v1. Keep unused function pointers opaque.
@@ -38,11 +42,13 @@ struct GameUi {
     is_open: Option<IsOpen>,
     rect_through_contact_poll: [usize; 5],
     poll: Option<Poll>,
+    mission_through_phone_messages: [usize; 25],
+    picture_rgba: Option<PictureRgba>,
 }
 
 impl GameUi {
     fn supported(&self) -> bool {
-        self.size as usize >= size_of::<Self>()
+        self.size as usize >= BASE_API_SIZE
             && self.version == 1
             && self.available != 0
             && !self.ctx.is_null()
@@ -51,6 +57,94 @@ impl GameUi {
             && self.is_open.is_some()
             && self.poll.is_some()
     }
+
+    fn upload_panda_icon(&self) -> Option<u64> {
+        if (self.size as usize) < size_of::<Self>() {
+            return None;
+        }
+        let upload = self.picture_rgba?;
+        let pixels = render_panda_icon_rgba(128);
+        let mut key = 0u64;
+        // SAFETY: valid ctx, NUL-terminated name, tight 128x128 RGBA8 buffer, writable key.
+        let st = unsafe {
+            upload(
+                self.ctx,
+                c"pandamart_icon".as_ptr(),
+                128,
+                128,
+                pixels.as_ptr(),
+                pixels.len(),
+                &mut key,
+            )
+        };
+        (st == OK && key != 0).then_some(key)
+    }
+}
+
+/// Renders PandaMart's round green panda face icon as tight RGBA8 (transparent outside circle),
+/// matching `larp-gpu::phonescreen::page::panda`.
+fn render_panda_icon_rgba(size: u32) -> Vec<u8> {
+    const BG: u32 = 0x3f_ae_6a;
+    const BLACK: u32 = 0x1c_1c_1e;
+    const WHITE: u32 = 0xf8_f8_f6;
+    let ell = |x: f32, y: f32, ex: f32, ey: f32, rx: f32, ry: f32, turn: f32| {
+        let (s, c) = turn.to_radians().sin_cos();
+        let (dx, dy) = (x - ex, y - ey);
+        let (a, b) = (dx * c + dy * s, -dx * s + dy * c);
+        (a / rx) * (a / rx) + (b / ry) * (b / ry) <= 1.0
+    };
+    let shade = |u: f32, v: f32| -> Option<u32> {
+        if u * u + v * v > 1.0 {
+            return None;
+        }
+        let au = u.abs();
+        if ell(u, v, 0.0, 0.25, 0.105, 0.075, 0.0) {
+            return Some(BLACK);
+        }
+        if ell(au, v, 0.215, -0.02, 0.05, 0.05, 0.0) {
+            return Some(WHITE);
+        }
+        if ell(au, v, 0.235, 0.01, 0.15, 0.205, 32.0) {
+            return Some(BLACK);
+        }
+        if ell(u, v, 0.0, 0.1, 0.66, 0.57, 0.0) {
+            return Some(WHITE);
+        }
+        if ell(au, v, 0.5, -0.45, 0.24, 0.24, 0.0) {
+            return Some(BLACK);
+        }
+        Some(BG)
+    };
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let c = size as f32 * 0.5;
+    let r = size as f32 * 0.46;
+    const S: usize = 4;
+    for y in 0..size {
+        for x in 0..size {
+            let (mut acc, mut n) = ([0f32; 3], 0usize);
+            for sy in 0..S {
+                for sx in 0..S {
+                    let fx = x as f32 + (sx as f32 + 0.5) / S as f32;
+                    let fy = y as f32 + (sy as f32 + 0.5) / S as f32;
+                    if let Some(col) = shade((fx - c) / r, (fy - c) / r) {
+                        acc[0] += (col >> 16 & 0xff) as f32;
+                        acc[1] += (col >> 8 & 0xff) as f32;
+                        acc[2] += (col & 0xff) as f32;
+                        n += 1;
+                    }
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            let off = ((y * size + x) * 4) as usize;
+            out[off] = (acc[0] / n as f32).round() as u8;
+            out[off + 1] = (acc[1] / n as f32).round() as u8;
+            out[off + 2] = (acc[2] / n as f32).round() as u8;
+            out[off + 3] = ((n as f32 / (S * S) as f32) * 255.0).round() as u8;
+        }
+    }
+    out
 }
 
 #[cfg(target_os = "linux")]
@@ -164,8 +258,16 @@ impl Session {
     }
 
     fn screen(&self, observed: Screen) -> Screen {
-        if self.observer || self.id.is_none() {
+        if self.id.is_none() {
             observed
+        } else if self.observer {
+            // While VISE's Apps folder or another overlay is up on the phone home screen,
+            // observed can age out to Away even though VISE reports home is still open.
+            if self.home && observed == Screen::Away {
+                Screen::Home
+            } else {
+                observed
+            }
         } else if self.home {
             Screen::Home
         } else {
@@ -207,14 +309,15 @@ impl Session {
             if self.home || observed != Screen::Away {
                 return None;
             }
+            let icon_key = api.upload_panda_icon().unwrap_or(ICON);
             let mut id = 0;
-            // SAFETY: static UTF-8 names, valid stock picture key and output.
+            // SAFETY: static UTF-8 names, valid picture key and output.
             let status = unsafe {
                 api.add.unwrap()(
                     api.ctx,
                     c"pandamart.phone".as_ptr(),
                     c"PandaMart".as_ptr(),
-                    ICON,
+                    icon_key,
                     &mut id,
                 )
             };
@@ -232,7 +335,7 @@ impl Session {
         // SAFETY: the poll is for our id only. Consume even a stale event
         // while closed so it cannot reopen PandaMart on a later visit.
         match unsafe { api.poll.unwrap()(api.ctx, id, &mut opened) } {
-            OK if self.home && opened == id && self.screen(observed) == Screen::Home => Some(id),
+            OK if self.screen(observed) == Screen::Home && opened == id => Some(id),
             NOT_FOUND => {
                 self.id = None;
                 self.next = now + 250;
@@ -365,13 +468,18 @@ mod tests {
         assert_eq!(offset_of!(GameUi, remove), 152);
         assert_eq!(offset_of!(GameUi, is_open), 336);
         assert_eq!(offset_of!(GameUi, poll), 384);
-        assert_eq!(size_of::<GameUi>(), 392);
+        assert_eq!(BASE_API_SIZE, 392);
+        assert_eq!(offset_of!(GameUi, picture_rgba), 592);
+        assert_eq!(size_of::<GameUi>(), 600);
         let mut h = Host::default();
         let mut api = table(&mut h);
         assert!(api.supported());
-        api.size -= 1;
+        api.size = BASE_API_SIZE as u32;
+        assert!(api.supported());
+        assert!(api.upload_panda_icon().is_none());
+        api.size = (BASE_API_SIZE - 1) as u32;
         assert!(!api.supported());
-        api.size += 1;
+        api.size = size_of::<GameUi>() as u32;
         api.version = 2;
         assert!(!api.supported());
         api.version = 1;

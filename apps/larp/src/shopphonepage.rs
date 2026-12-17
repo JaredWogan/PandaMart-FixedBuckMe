@@ -305,13 +305,20 @@ extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
     // arguments only for known phone calls with enough input cells.
     unsafe {
         let original: extern "win64" fn(*mut Context) = std::mem::transmute(handler);
-        let Some(c) = SHARED.get() else { return original(ctx) };
+        let Some(c) = SHARED.get() else {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
+            return original(ctx);
+        };
         if handler != c.peek && handler != c.open && handler != c.close && handler != c.clear && handler != c.text {
-            original(ctx);
+            {
+                let _in_script = crate::shoprooms::enter_script_dispatch();
+                original(ctx);
+            }
             crate::shoprooms::ship_poll(handler);
             return;
         }
         if ctx.is_null() || (*ctx).args.is_null() || (*ctx).argc < 1 {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
             return original(ctx);
         }
         let (args, argc) = ((*ctx).args, (*ctx).argc);
@@ -327,7 +334,10 @@ extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
             read_slot = crate::phonegrid::on_text(argc, args);
         }
         let phone = handler == c.peek && crate::shop::peek_channel(first as u32);
-        original(ctx);
+        {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
+            original(ctx);
+        }
         if phone {
             crate::shop::on_phone_event((*ctx).argc, (*ctx).args, (*ctx).results);
             // Pages may change without reopening the phone.
