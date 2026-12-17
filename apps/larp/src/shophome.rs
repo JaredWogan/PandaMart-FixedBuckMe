@@ -806,9 +806,9 @@ static SCAN: Mutex<(u64, Option<(u64, [f32; 3], bool)>)> = Mutex::new((0, None))
 /// A bed within reach of the player on foot, roughly in front of him, when
 /// he may sleep (not wanted, not in a fight, the game offering nothing of
 /// its own there): its flat distance and whether it is his (in a home he
-/// came into through its door, or marked by the game's own bed marker, the
-/// story's safehouses). One pool pass a second; four a second while a bed
-/// is near.
+/// came into through its door). Not a bed with the game's own bed marker
+/// outside those homes (the story's safehouses): the game's sleep is there.
+/// One pool pass a second; four a second while a bed is near.
 ///
 /// # Safety
 /// As `call`.
@@ -826,9 +826,11 @@ unsafe fn bed_near(image: usize, me: [u64; 2], pos: [f32; 3], now: u64, in_home:
                     let d = |p: [f32; 3]| (p[0] - pos[0]).powi(2) + (p[1] - pos[1]).powi(2);
                     d(a.1).total_cmp(&d(b.1))
                 });
-                best.map(|(model, at)| {
+                best.and_then(|(model, at)| {
+                    // A story bed has the game's own sleep. Offer no second
+                    // one there; the mod's homes have only the mod's.
                     let marked = !crate::shoprooms::objects_near(image, at, 3.0, marks).is_empty();
-                    (model, at, in_home || marked)
+                    (in_home || !marked).then_some((model, at, in_home))
                 })
             };
             if found.is_some() != scan.1.is_some() {
