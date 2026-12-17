@@ -6,6 +6,8 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use larp_i18n::{columns, fit, tr, tr_args, wrap_columns};
+
 use super::{phoneapp, shop};
 
 // Moving off the extra grid slot can require a short path of d-pad
@@ -17,13 +19,14 @@ pub(super) fn give_presses(moves: &[u32]) {
 
 pub(crate) fn navigation() -> Option<u32> {
     let mut state = MOVES.lock().unwrap_or_else(|e| e.into_inner());
-    if !phoneapp::on_home() { state.1 = None; }
+    if !phoneapp::on_home() || shop::vise_managed() { state.1 = None; }
     let ms = state.1?.elapsed().as_millis();
     if let Some(&dir) = state.0.get((ms / 160) as usize) {
         Some(if ms % 160 < 80 { dir } else { 0 })
     } else { state.1 = None; None }
 }
 use crate::overlay::{self, Band, Panel, Row, Span, Tone};
+pub(super) use crate::overlay as furniture_overlay;
 
 pub const UP: u32 = 1;
 pub const DOWN: u32 = 2;
@@ -35,6 +38,7 @@ pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 /// Opens the shop page while the phone shows its vehicle app.
 pub const SHOP_KEY: u32 = 0x200;
+pub const EDIT_FURNITURE: u32 = 0x400;
 /// How long Y is held at a "Hold Y" line to act there (larp's DOOR_HOLD).
 const DOOR_HOLD: Duration = Duration::from_millis(600);
 /// A shorter press at such a line is given to the title on release, this long.
@@ -98,7 +102,11 @@ impl PhoneReads {
 static PHONE_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn phone_owns_keys() -> bool {
-    PHONE_KEYS.load(std::sync::atomic::Ordering::Acquire) && matches!(shop::screen(), shop::Screen::Home | MY_VEHICLES)
+    // A hosted launch can precede the next pad read. Isolate the raw
+    // keyboard copy as soon as the script opens the claimed phone page.
+    let captured = PHONE_KEYS.load(std::sync::atomic::Ordering::Acquire)
+        || (shop::vise_managed() && shop::phone_page_open());
+    captured && !shop::vise_blocked() && matches!(shop::screen(), shop::Screen::Home | MY_VEHICLES)
 }
 
 // The vehicle list can also be built in the background. Only its actual
@@ -167,6 +175,9 @@ impl Menu {
     }
 
     fn dismiss(&mut self) {
+        if self.panel == Some(shop::Screen::Home) {
+            shop::set_phone_page(false);
+        }
         self.dismissed |= self.panel.take() == Some(MY_VEHICLES);
         self.repeat = None;
         self.sure = false;
@@ -187,6 +198,15 @@ impl Menu {
         }
     }
 
+    fn yield_phone(&mut self) {
+        if self.panel.is_some() {
+            self.dismiss();
+        }
+        self.swallow = false;
+        self.closing = 0;
+        self.phone_reads = PhoneReads::default();
+    }
+
     fn closing_held(&mut self, held: u32) -> bool {
         self.closing &= held;
         self.closing != 0
@@ -201,7 +221,15 @@ impl Menu {
 pub fn hint() {
     let mut m = menu();
     m.sync(shop::screen(), shop::phone());
+    if shop::vise_blocked() {
+        m.yield_phone();
+    }
     if m.panel.is_none() {
+        if shop::furniture::capturing() {
+            m.swallow = false;
+            m.closing = 0;
+            m.phone_reads = PhoneReads::default();
+        }
         PHONE_KEYS.store(m.phone_reads.captured, std::sync::atomic::Ordering::Release);
         show_hint(&m);
     }
@@ -215,21 +243,31 @@ fn vise_grid(home: bool, registration: Option<u32>) -> bool {
 }
 
 fn show_hint(m: &Menu) {
+    if let Some(hud) = shop::furniture::hud() {
+        overlay::show_editor(hud);
+        return;
+    }
+    if let Some(panel) = shop::furniture::panel() {
+        overlay::show(panel);
+        return;
+    }
     let screen = shop::screen();
     let home = screen == shop::Screen::Home;
-    let line = if vise_grid(home, shop::vise_app()) {
+    let line = if (shop::vise_blocked() && screen != shop::Screen::Away)
+        || (home && shop::vise_managed()) || vise_grid(home, shop::vise_app()) {
         None
     } else if home && !phoneapp::is_open() {
         Some("Y   PandaMart".to_owned())
     } else if m.fallback(screen, shop::phone(), phoneapp::usable()) {
-        Some("Y   The full list     B / Backspace   Close".to_owned())
+        Some(format!("Y   {}     B / Backspace   {}", tr("The full list"), tr("Close")))
     } else if screen == shop::Screen::Away {
         shop::door().filter(|_| !shop::door_native())
     } else { None };
     match line {
         Some(line) => {
-            let columns = (line.chars().count() as u16 + 3).max(30);
-            overlay::show(Panel { columns, rows: vec![Row { band: Band::Title, spans: vec![span(1, line, Tone::Heading)] }] });
+            // (Cells, not characters: a Chinese character takes two.)
+            let width = (columns(&line) as u16 + 3).max(30);
+            overlay::show(Panel { columns: width, rows: vec![Row { band: Band::Title, spans: vec![span(1, line, Tone::Heading)] }] });
         }
         None => overlay::hide(),
     }
@@ -256,6 +294,12 @@ pub fn input(buttons: u32, anything: bool, stamp: u64, [x, y]: [f32; 2]) -> Shar
     let screen = shop::screen();
     let home = screen == shop::Screen::Home;
     let phone = home || screen == MY_VEHICLES;
+    // Give the peer even historical reads and the first Back/Y press.
+    // No app, fallback panel, valet or chooser may consume that sample.
+    if screen != shop::Screen::Away && shop::vise_blocked() {
+        m.held = buttons;
+        return Share::All;
+    }
     if let Some(share) = m.phone_reads.history(phone, stamp) {
         return share;
     }
@@ -301,7 +345,7 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
         show_hint(m);
     }
     let home = phoneapp::on_home();
-    let hosted = vise_grid(home, shop::vise_app());
+    let hosted = (home && shop::vise_managed()) || vise_grid(home, shop::vise_app());
     if m.panel.is_none() && phoneapp::is_open() {
         // The script tick can open a hosted app outside dispatch.
         if hosted && !m.phone_reads.captured {
@@ -311,7 +355,13 @@ fn dispatch(m: &mut Menu, held: u32, anything: bool) -> Share {
             m.begin(shop::Screen::Home);
             show_shop(m);
         } else if !phoneapp::is_open() {
-            m.swallow = true;
+            if shop::vise_managed() {
+                // A stick still off centre must not keep the grid captured.
+                m.swallow = false;
+                m.closing = if shop::furniture::capturing() { 0 } else { held & (BACK | CONFIRM) };
+            } else {
+                m.swallow = !shop::furniture::capturing();
+            }
             show_hint(m);
         }
         return Share::Nothing;
@@ -410,13 +460,23 @@ fn act_on(m: &mut Menu, act: u32) {
     let list = shop::listed();
     let n = list.len() + FIRST_ITEM;
     m.at = m.at.min(n - 1);
+    if act & EDIT_FURNITURE != 0
+        && let Some(&e) = m.at.checked_sub(FIRST_ITEM).and_then(|i| list.get(i))
+        && shop::live(e.key).edit_furniture
+    {
+        shop::furniture::request(e.key);
+        m.dismiss();
+        show_hint(m);
+        return;
+    }
     if m.sure {
         m.sure = false;
         if act & CONFIRM != 0
             && let Some(&e) = m.at.checked_sub(FIRST_ITEM).and_then(|i| list.get(i))
         {
             shop::want(e.key);
-            m.note = Some(format!("{}: asked for.", shop::shown(e)));
+            let name = tr(&shop::shown(e));
+            m.note = Some(tr_args("{0}: asked for.", &[name.as_str()]));
         }
         return;
     }
@@ -447,58 +507,50 @@ fn row(band: Band, spans: Vec<Span>) -> Row {
     Row { band, spans }
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in text.split_whitespace() {
-        let line = lines.last_mut().expect("one line at least");
-        if !line.is_empty() && line.len() + 1 + word.len() > width {
-            lines.push(word.to_owned());
-        } else {
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-    }
-    lines
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_columns(text, width)
 }
 
 fn show_shop(m: &Menu) {
     let list = shop::listed();
     let at = m.at.min(list.len() + FIRST_ITEM - 1);
-    let mut rows = vec![row(Band::Title, vec![span(1, "Vehicle and house shop", Tone::Heading), span(COLUMNS - 10, format!("{}/{}", at.saturating_sub(PRICE), list.len()), Tone::Dim)])];
+    let mut rows = vec![row(Band::Title, vec![span(1, tr("Vehicle and house shop"), Tone::Heading), span(COLUMNS - 10, format!("{}/{}", at.saturating_sub(PRICE), list.len()), Tone::Dim)])];
     rows.push(row(Band::Rule, Vec::new()));
     for slot in 0..VISIBLE {
         let selected = m.top + slot == at;
         let band = if selected { Band::Selected } else { Band::Plain };
         if m.top + slot == CLOSE {
-            rows.push(row(band, vec![span(LABEL_AT, "Close", Tone::Heading), span(VALUE_AT, "A / Enter", Tone::Value)]));
+            rows.push(row(band, vec![span(LABEL_AT, tr("Close"), Tone::Heading), span(VALUE_AT, "A / Enter", Tone::Value)]));
             continue;
         }
         if m.top + slot == PRICE {
-            let value = if shop::free() { "free (where the game allows it)" } else { "the game's price" };
-            rows.push(row(band, vec![span(LABEL_AT, "Price", if selected { Tone::Heading } else { Tone::Text }), span(VALUE_AT, value, Tone::Value)]));
+            let value = if shop::free() { tr("free (where the game allows it)") } else { tr("the game's price") };
+            rows.push(row(band, vec![span(LABEL_AT, tr("Price"), if selected { Tone::Heading } else { Tone::Text }), span(VALUE_AT, value, Tone::Value)]));
             continue;
         }
         let Some(&e) = list.get(m.top + slot - FIRST_ITEM) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
-        let mut spans = vec![span(LABEL_AT, shop::shown(e), if selected { Tone::Heading } else { Tone::Text })];
+        // (The label's own cells, so a long name stops before the value.)
+        let label = fit(&tr(&shop::shown(e)), usize::from(VALUE_AT - LABEL_AT - 1));
+        let mut spans = vec![span(LABEL_AT, label, if selected { Tone::Heading } else { Tone::Text })];
         if selected && m.sure {
-            spans.push(span(VALUE_AT, "A again buys it", Tone::Value));
+            spans.push(span(VALUE_AT, tr("A again buys it"), Tone::Value));
+        } else if selected && shop::live(e.key).edit_furniture {
+            spans.push(span(VALUE_AT, format!("X   {}", tr("Edit furniture")), Tone::Value));
         }
         rows.push(row(band, spans));
     }
     rows.push(row(Band::Rule, Vec::new()));
-    let mut lines = wrap(&shop::status_text(), (COLUMNS - 2) as usize);
+    let mut lines = wrap_columns(&shop::status_text(), (COLUMNS - 2) as usize);
     lines.resize(STATUS_ROWS, String::new());
     for line in lines.into_iter().take(STATUS_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Now)]));
     }
     rows.push(row(Band::Plain, vec![span(1, m.note.clone().unwrap_or_default(), Tone::Later)]));
     rows.push(row(Band::Rule, Vec::new()));
-    rows.push(row(Band::Plain, vec![span(1, "Up/Down move   A / Enter select   B / R / Backspace close", Tone::Dim)]));
+    rows.push(row(Band::Plain, vec![span(1, tr("Up/Down move   A / Enter select   B / R / Backspace close"), Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
@@ -560,6 +612,21 @@ mod phone_tests {
         assert!(wants_close(FIRST_ITEM, BACK | CONFIRM | DOWN));
         assert!(!wants_close(PRICE, CONFIRM));
         assert!(!wants_close(FIRST_ITEM, CONFIRM));
+    }
+
+    #[test]
+    fn overlay_handoff_yields_a_held_back_and_cancels_a_pending_buy() {
+        let mut m = Menu::default();
+        m.begin(shop::Screen::Home);
+        m.held = BACK;
+        m.swallow = true;
+        m.sure = true;
+        assert_eq!(m.phone_reads.history(true, 100), None);
+        m.phone_reads.finish(true, true);
+        m.yield_phone();
+        assert!(!m.swallow && !m.sure && !m.closing_held(BACK));
+        assert!(m.panel.is_none() && !m.phone_reads.captured);
+        assert_eq!(m.phone_reads.history(true, 90), None);
     }
 
     #[test]

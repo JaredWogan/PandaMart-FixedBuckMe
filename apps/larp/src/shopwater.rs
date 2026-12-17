@@ -1,6 +1,7 @@
 //! My Vehicles (including the valet shortcut) owns the purchase, fee,
 //! driver and spawn. Only a newly deployed, serial-verified personal
-//! watercraft is eligible for one correction. Never move the player.
+//! watercraft is eligible for one automatic correction. An owner can
+//! explicitly recall an existing boat to their dock. Never move the player.
 use super::{Addr, BERTHS, YACHTS, call, flat, on_boat, place, unplace};
 use crate::shopphotos::water;
 use crate::shoprooms::ray;
@@ -23,6 +24,10 @@ const BOATS: [(u32, &str); 7] = [
 
 pub(crate) fn catalogue_boat(model: &str) -> bool {
     BOATS.iter().any(|(_, name)| model.eq_ignore_ascii_case(name))
+}
+
+pub(crate) fn boat_spec(key: u32) -> bool {
+    BOATS.iter().any(|b| b.0 == key)
 }
 
 #[derive(Default)]
@@ -86,7 +91,7 @@ impl Watch {
         let mut parked = Vec::new();
         let mut active = Vec::new();
         for (guid, key, personal) in cars {
-            if BOATS.iter().any(|b| b.0 == key) {
+            if boat_spec(key) {
                 if personal {
                     active.push((guid, key));
                 } else {
@@ -274,12 +279,7 @@ impl Watch {
             {
                 return;
             }
-            let q = place(at);
-            call(image + super::REQUEST_COLLISION, &[q[0], q[1]]);
-            call(image + super::SET_COORDS, &[h[0], h[1], q[0], q[1], 0, 0, 0, 0, 0]);
-            let r = place([0., 0., yaw]);
-            call(image + super::SET_ROTATION, &[h[0], h[1], r[0], r[1], 2, 1]);
-            let actual = unplace(&call(image + super::GET_COORDS, &[h[0], h[1], 1]));
+            let actual = move_hull(image, h, at, yaw);
             tracing::info!("boat delivery: spec {key:08x} from {pos:.1?} to {at:.1?}, read back {actual:.1?}");
             if !actual.iter().all(|n| n.is_finite()) || super::super::dist(actual, at) > 2. {
                 return;
@@ -290,6 +290,124 @@ impl Watch {
             }
             world.notice = Some((format!("Boat pickup at {location}, {:.0} m away.", flat(at, player)), 0));
         }
+    }
+}
+
+/// # Safety
+/// Caller verified the live, empty hull, the destination and all handlers.
+unsafe fn move_hull(image: usize, h: Handle, at: Point, yaw: f32) -> Point {
+    let q = place(at);
+    let r = place([0., 0., yaw]);
+    // SAFETY: as above. Move only the existing handle, never a new craft.
+    unsafe {
+        call(image + super::REQUEST_COLLISION, &[q[0], q[1]]);
+        call(image + super::SET_COORDS, &[h[0], h[1], q[0], q[1], 0, 0, 0, 0, 0]);
+        call(image + super::SET_ROTATION, &[h[0], h[1], r[0], r[1], 2, 1]);
+        unplace(&call(image + super::GET_COORDS, &[h[0], h[1], 1]))
+    }
+}
+
+fn at_island(player: Point) -> bool {
+    use crate::shopisland::{RADIUS, SITE};
+    use crate::shoprooms::islandclear::on_dock;
+    player.iter().all(|v| v.is_finite()) && (0.0..=15.).contains(&player[2])
+        && (flat(player, SITE) <= RADIUS || on_dock(player))
+}
+
+// Broadside to the tip of the pier. Keep even the widest hull outside
+// the pontoon. A busy or shallow berth is never a reason to force a move.
+fn dock_berth(size: Hull, mut clear: impl FnMut(Point, f32) -> Option<f32>) -> Option<(Point, f32)> {
+    let [x, y, _] = crate::shoprooms::islandclear::PIER_END;
+    let yaw = std::f32::consts::FRAC_PI_2;
+    for margin in [1.0, 4.0, 9.0] {
+        let p = [x, y - size.width - margin, 0.];
+        if let Some(z) = clear(p, yaw).filter(|z| z.is_finite()) {
+            return Some(([p[0], p[1], z + 0.5], yaw));
+        }
+    }
+    None
+}
+
+fn same_boat(inv: u32, id: [u32; 4], tie: (u32, [u32; 4])) -> bool {
+    inv == tie.0 && id[2..] != [0; 2] && id[2..] == tie.1[2..]
+}
+
+/// Only called by the owner's explicit Call valet action, never by a
+/// world tick or the stock phone. False leaves the normal Request intact.
+///
+/// # Safety
+/// On the shop script thread with its current player and inventory.
+pub(crate) unsafe fn recall(image: usize, generation: u64, me: Handle, inv: u32, key: u32) -> bool {
+    use crate::{modsave, shopisland, shoprooms};
+    use crate::shop::registration::active_purchase;
+    if !boat_spec(key) || !shopisland::has(shopisland::DOCK)
+        || [super::GET_COORDS, super::IN_ANY_VEHICLE, shoprooms::ENTITY_HANDLE, shoprooms::LOS_PROBE, shoprooms::SHAPE_RESULT]
+            .iter().any(|&a| image + a == 0)
+    {
+        return false;
+    }
+    let Some(model) = crate::shopvalet::vehicle_model(key) else { return false };
+    let last = crate::shopphonepage::vehicle_request_ms();
+    if last != 0 && crate::shop::now_ms().saturating_sub(last) < DROP_WINDOW {
+        return false;
+    }
+    // SAFETY: one on-demand scan of live entities. Match both inventory
+    // identity words as well as the exact model. A garage entry alone,
+    // an ambiguous tie or an unstreamed boat cannot authorize a recall.
+    unsafe {
+        let player = unplace(&call(image + super::GET_COORDS, &[me[0], me[1], 1]));
+        if !at_island(player) || call(image + super::IN_ANY_VEHICLE, &[me[0], me[1], 0, 0, 0])[0] & 255 != 0 {
+            return false;
+        }
+        let Some(id) = active_purchase(image, inv, key) else { return false };
+        let pool = shoprooms::vehicles_near(image, player, 25_000.);
+        let mut matches = pool.iter().filter_map(|&(m, pos, entry)| {
+            if m != model { return None; }
+            let h = shoprooms::entity_handle(image, entry);
+            (h != [0; 2] && same_boat(inv, id, shoprooms::lot::tie(image, h))).then_some((h, pos, entry))
+        });
+        let Some((h, pos, entry)) = matches.next() else {
+            tracing::info!("boat recall: no live personal hull for {key:08x}, leaving Request to My Vehicles");
+            return false;
+        };
+        if matches.next().is_some() || !unattended(image, h) {
+            return false;
+        }
+        let size = hull(key);
+        let Some((at, yaw)) = dock_berth(size, |p, heading| {
+            if pool.iter().any(|&(_, q, e)| e != entry && flat(p, q) < size.length + 16.) {
+                return None;
+            }
+            let water = depth(image, p, size)?;
+            footprint([p[0], p[1], water], heading, size, |q| depth(image, q, size)).then_some(water)
+        }) else { return false };
+        let Ok(mut world) = super::WORLD.try_lock() else { return false };
+        if !modsave::ready() || modsave::generation() != generation || !shopisland::has(shopisland::DOCK)
+            || active_purchase(image, inv, key) != Some(id) || !unattended(image, h)
+            || !same_boat(inv, id, shoprooms::lot::tie(image, h))
+        {
+            return false;
+        }
+        world.for_save(generation);
+        let yacht = YACHTS.iter().position(|y| y.key == key);
+        if yacht.is_some() && (!world.crew.is_empty() || !world.decor.is_empty() || world.held.is_some() || world.settle.is_some()) {
+            return false;
+        }
+        let actual = move_hull(image, h, at, yaw);
+        tracing::info!("boat recall: spec {key:08x} at {pos:.1?} to Panda Key {at:.1?}, read back {actual:.1?}");
+        let message = if actual.iter().all(|v| v.is_finite()) && shoprooms::dist(actual, at) <= 2. {
+            if let Some(y) = yacht {
+                world.his = Some((h, y));
+                world.settle = Some((h, y, crate::shop::now_ms(), 0, false));
+            }
+            "Your boat is at the south end of the Panda Key dock."
+        } else {
+            "Could not confirm the boat's position. Check its marker."
+        };
+        drop(world);
+        larp_hle::settings::shop::status(message);
+        // After a move attempt never also dispatch a second, paid delivery.
+        true
     }
 }
 
@@ -456,6 +574,42 @@ fn landing(
 mod tests {
     use super::*;
     const ID: [u32; 4] = [0x8000_0000, 0, 11, 17];
+
+    #[test]
+    fn recall_requires_the_island_or_its_pier_and_an_exact_inventory_tie() {
+        let [x, y, _] = crate::shoprooms::islandclear::PIER_END;
+        assert!(at_island(crate::shopisland::LANDING));
+        assert!(at_island(crate::shopisland::SITE));
+        assert!(at_island([x, y + 1., 2.]));
+        assert!(!at_island([x + 20., y, 2.]));
+        assert!(!at_island([x, y + 1., 40.]));
+        assert!(!at_island([x, f32::NAN, 2.]));
+        assert!(same_boat(7, ID, (7, [0, 1, 11, 17])));
+        assert!(!same_boat(7, ID, (8, ID)));
+        assert!(!same_boat(7, ID, (7, [0, 1, 10, 17])));
+        assert!(!same_boat(7, ID, (7, [0, 1, 11, 18])));
+        assert!(!same_boat(7, [0; 4], (7, [0; 4])));
+    }
+
+    #[test]
+    fn every_recalled_hull_clears_the_pontoon_and_requires_open_water() {
+        let [x, edge, _] = crate::shoprooms::islandclear::PIER_END;
+        for (key, _) in BOATS {
+            assert!(boat_spec(key));
+            let size = hull(key);
+            let (at, yaw) = dock_berth(size, |_, _| Some(0.25)).unwrap();
+            assert_eq!(at[0], x);
+            assert_eq!(at[2], 0.75);
+            for f in [-size.length, size.length] {
+                assert!(on_boat(at, yaw, [f, size.width, 0.])[1] <= edge - 0.99);
+            }
+            let (farther, _) = dock_berth(size, |p, _| (p[1] < at[1]).then_some(0.)).unwrap();
+            assert!(farther[1] < at[1]);
+            assert!(dock_berth(size, |_, _| None).is_none());
+            assert!(dock_berth(size, |_, _| Some(f32::NAN)).is_none());
+        }
+        assert!(!boat_spec(0x31cd_4faf));
+    }
 
     #[test]
     fn catalogue_models_include_both_yachts_and_the_jet_ski() {

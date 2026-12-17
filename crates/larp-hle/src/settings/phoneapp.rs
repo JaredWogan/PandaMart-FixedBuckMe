@@ -16,10 +16,13 @@
 
 #[path = "lotpage.rs"]
 mod lotpage;
+#[path = "pandakea.rs"]
+mod pandakea;
 
 use std::time::{Duration, Instant};
 
 use larp_gpu::phonescreen::{self as screen, Page, Row, RowKind};
+use larp_i18n::{tr, tr_args, tr_n};
 
 use super::menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, UP};
 use super::shop::{self, Detail};
@@ -45,7 +48,7 @@ const TABS: [(&str, &[&str]); 7] = [
     ("Businesses", &["Businesses"]),
     ("Drugs", &["Empire"]),
     ("Bribes", &["Bribes"]),
-    ("Guards", &["Bodyguards"]),
+    ("Guards", &["Bodyguards", "Medical cover"]),
     ("Pets", &["Predators", "Cats", "Dogs", "Birds", "Reptiles", "Exotics"]),
 ];
 
@@ -70,6 +73,7 @@ enum Level {
 #[derive(Default)]
 struct App {
     lot: lotpage::Browser,
+    pandakea: Option<pandakea::Browser>,
     open: bool,
     level: Level,
     /// The home page's tab.
@@ -90,6 +94,7 @@ struct App {
     held: u32,
     repeat: Option<(u32, Instant, Instant)>,
     notice: Option<(String, Instant)>,
+    notice_refused: bool,
     /// The number of the shop's status line last shown.
     status_seen: u64,
     /// The app's icon shows on the phone's home screen (the app closed),
@@ -196,15 +201,7 @@ fn buttons(key: u32) -> Vec<u32> {
 }
 
 fn money(v: u64) -> String {
-    let digits = v.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    format!("${out}")
+    format!("${}", larp_i18n::num(v))
 }
 
 fn price_text(key: u32) -> String {
@@ -229,6 +226,37 @@ fn acquisition_price() -> Option<u64> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Item,
+    Link,
+    Furniture,
+}
+
+/// A price or a state in the app's words. The tokens stay English inside
+/// (`"Owned"`, `"Free"`, `"Price at checkout"`): they are what the shop and
+/// the pages compare, not what the player reads.
+fn price_word(token: &str) -> String {
+    match token {
+        // Live shop prices use English grouping internally. Parse only
+        // whole dollar displays, leaving counts and composite lines alone.
+        amount if amount.starts_with('$') => amount[1..].replace(',', "").parse::<u64>()
+            .map(money).unwrap_or_else(|_| amount.to_owned()),
+        "Owned" => tr("Owned"),
+        "Price at checkout" => tr("Price at checkout"),
+        "Free" => tr("Free"),
+        "No charge" => tr("No charge"),
+        // A state word the app gives ("Active"), or money as it is.
+        other => tr(other),
+    }
+}
+
+/// A group's name in the app's words. The group keeps its English name
+/// inside: the tabs, the photos and the shop's own order are keyed by it.
+fn group_word(name: &str) -> String {
+    tr(name)
+}
+
 /// One action of an item's page: a button (`enabled`) with its label and
 /// price, or a line of state (label, value) for what cannot be done now
 /// (owned, bought, full): no dead buttons.
@@ -237,7 +265,7 @@ struct Action {
     label: String,
     value: Option<String>,
     enabled: bool,
-    link: bool,
+    target: Target,
     /// A second line (a pack's line of text on its Customize page).
     detail: Option<String>,
 }
@@ -290,9 +318,10 @@ fn actions(item: u32) -> Vec<Action> {
             if key == item && (l.tag.is_none() || l.tag == l.button) {
                 continue;
             }
-            v.push(Action { key, label: l.button.clone().unwrap_or_default(), value: l.tag.clone(), enabled: false, link: false, detail: None });
+            v.push(Action { key, label: l.button.clone().unwrap_or_default(), value: l.tag.clone(), enabled: false, target: Target::Item, detail: None });
             continue;
         }
+        // Keep raw labels and prices for decisions and the diagnostic log.
         let label = l.button.clone().unwrap_or_else(|| match price.as_str() {
             "Free" | "No charge" => "Get it free".to_owned(),
             _ => "Buy".to_owned(),
@@ -300,12 +329,22 @@ fn actions(item: u32) -> Vec<Action> {
         // (A free button says so in its label; a label with its price,
         // "Pay $11,000", has no chip repeating it.)
         let value = (!matches!(price.as_str(), "Owned" | "Price at checkout" | "Free" | "No charge") && !label.contains(price.as_str())).then_some(price);
-        v.push(Action { key, label, value, enabled: true, link: false, detail: text(key) });
+        v.push(Action { key, label, value, enabled: true, target: Target::Item, detail: text(key) });
     }
-    v.extend(shop::live(item).links.into_iter().map(|(key, label)| Action {
-        key, label, value: None, enabled: true, link: true, detail: None,
-    }));
+    append_page_actions(&mut v, item, shop::live(item));
     v
+}
+
+fn append_page_actions(v: &mut Vec<Action>, item: u32, page: shop::Live) {
+    v.extend(page.links.into_iter().map(|(key, label)| Action {
+        key, label, value: None, enabled: true, target: Target::Link, detail: None,
+    }));
+    if page.edit_furniture {
+        v.push(Action {
+            key: item, label: "Edit furniture".into(), value: None,
+            enabled: true, target: Target::Furniture, detail: None,
+        });
+    }
 }
 
 /// A line under a tab's only group: what the tab holds, plainly.
@@ -316,7 +355,7 @@ fn tab_line(tab: &str) -> Option<&'static str> {
         "Businesses" => Some("Own a business to open the Drugs tab. BuckMe pays daily. Hold Y at a storefront to collect early, or buy PandaMart itself."),
         "Drugs" => Some("Operations make stock as game time passes. Load it at the door and sell it to a buyer."),
         "Bribes" => Some("Arrangements with the police, paid by the job. Some prices depend on your wanted level or the distance to your map marker."),
-        "Guards" => Some("Armed people who follow you and fight anyone who attacks you. Up to three at a time."),
+        "Guards" => Some("Hire up to three bodyguards or buy PandaMed Platinum for emergency extraction to your main home."),
         _ => None,
     }
 }
@@ -330,7 +369,7 @@ const FOOT: &str = "PandaMart Private Clients. Discretion is included in the pri
 /// A group's line on the first page: how many are listed, then a dry word
 /// on the kind (the "private broker" voice, owner's choice 2026-12-13).
 fn count_line(group: &str, n: usize) -> String {
-    let clause = match group {
+    let clause = tr(match group {
         "Private transport" => "Your driver is discreet.",
         "Cars" => "Clean papers, unclear history.",
         "Motorcycles & bicycles" => "Light, quick, forgettable.",
@@ -343,6 +382,7 @@ fn count_line(group: &str, n: usize) -> String {
         "Businesses" => "Every one of them legitimate.",
         "Empire" => "The less said, the better.",
         "Bodyguards" => "They do not discuss their work.",
+        "Medical cover" => "We make house calls. In reverse.",
         "Bribes" => "Strictly donations.",
         "Predators" => "Upper homes. House-trained.",
         "Cats" => "Any home. Ask the cat.",
@@ -351,15 +391,20 @@ fn count_line(group: &str, n: usize) -> String {
         "Reptiles" => "Upper homes. Cold-blooded.",
         "Exotics" => "Upper homes. Unusual guests.",
         _ => "Available on request.",
-    };
-    format!("{n} listed. {clause}")
+    });
+    tr_n("{0} listed. {1}", "{0} listed. {1}", n as u64, &[clause.as_str()])
 }
 
 /// The app's words for a state: "Owned" is "Yours".
 fn voice_word(s: &str) -> String {
     match s.strip_prefix("Owned") {
-        Some(rest) => format!("Yours{rest}"),
-        None => s.to_owned(),
+        Some("") => tr("Yours"),
+        // "Owned x2" is two of them.
+        Some(rest) => match rest.strip_prefix(" x") {
+            Some(n) => tr_args("Yours x{0}", &[n]),
+            None => format!("{}{rest}", tr("Yours")),
+        },
+        None => price_word(s),
     }
 }
 
@@ -389,7 +434,20 @@ fn commas(text: &str) -> String {
 
 /// Opens the app on its first page.
 pub(super) fn open() {
-    with(|a| {
+    open_app(None);
+}
+
+pub(super) fn open_pandakea() {
+    open_app(Some(pandakea::Browser::default()));
+}
+
+fn open_app(browser: Option<pandakea::Browser>) {
+    let showroom = browser.is_some();
+    let opened = with(|a| {
+        if shop::vise_blocked() {
+            return false;
+        }
+        a.pandakea = browser;
         a.open = true;
         a.acquisition = None;
         a.lot = Default::default();
@@ -400,14 +458,36 @@ pub(super) fn open() {
         a.held = u32::MAX;
         a.status_seen = shop::status_numbered().0;
         a.notice = None;
+        shop::set_phone_page(true);
+        true
     });
-    *AT.lock().unwrap_or_else(|e| e.into_inner()) = groups(false).first().map_or(String::new(), |g| g.name.clone());
-    tracing::info!("phone shop: opened on the phone's screen");
+    if !opened {
+        return;
+    }
+    if showroom {
+        tracing::info!("Pandakea: opened");
+    } else {
+        *AT.lock().unwrap_or_else(|e| e.into_inner()) = groups(false).first().map_or(String::new(), |g| g.name.clone());
+        tracing::info!("phone shop: opened on the phone's screen");
+    }
     redraw();
 }
 
 pub(super) fn close() {
     let was = with(|a| {
+        if shop::vise_managed() {
+            // Invalidate the worker's frame before the script releases the token.
+            screen::hide();
+        }
+        // Handing off to the Home text list must not drop the VISE lease.
+        if !PANEL.load(std::sync::atomic::Ordering::Acquire) {
+            shop::set_phone_page(false);
+        }
+        if a.pandakea.take().is_some() {
+            tracing::info!("Pandakea: closed");
+            a.open = false;
+            return false;
+        }
         a.acquisition = None;
         std::mem::replace(&mut a.open, false)
     });
@@ -424,9 +504,9 @@ pub(super) fn hint(_phone: bool) -> bool {
     usable()
 }
 
-/// Whether Y opens the app now: on the phone's home screen.
+/// Whether Y opens the app now: on the phone's home screen, with its grid.
 pub(super) fn on_home() -> bool {
-    shop::screen() == shop::Screen::Home
+    shop::screen() == shop::Screen::Home && !shop::reminders()
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +638,12 @@ fn on_grid_app() -> bool {
     shop::grid_slot().is_some_and(|slot| cursor() == Some(slot))
 }
 
+/// The reminders came over the grid or went away: the icon with them.
+pub(super) fn reminders_changed(open: bool) {
+    tracing::info!("phone shop: the reminders are {}", if open { "open" } else { "closed" });
+    DIRTY.store(true, std::sync::atomic::Ordering::Release);
+}
+
 pub(super) fn grid_changed() {
     track(|t| t.ours = None);
     DIRTY.store(true, std::sync::atomic::Ordering::Release);
@@ -581,7 +667,7 @@ fn choose(ring_off: Option<u8>) {
 pub(super) fn home_press(pressed: u32) -> bool {
     // A hosted app opens from VISE's launch queue. Keep the real
     // direction and confirm presses available to VISE and its other apps.
-    if is_open() || shop::vise_app().is_some() {
+    if is_open() || shop::vise_managed() || shop::vise_app().is_some() {
         return false;
     }
     if !usable() || !on_home() {
@@ -718,6 +804,22 @@ fn follow_screen(now: shop::Screen) {
     });
 }
 
+/// Drop the displayed frame as well as any pending paint. A peer can
+/// claim the phone without a screen transition or another controller poll.
+pub(super) fn interrupt() {
+    let was_open = with(|a| {
+        PANEL.store(false, std::sync::atomic::Ordering::Release);
+        shop::set_phone_page(false);
+        a.pandakea = None;
+        a.acquisition = None;
+        std::mem::take(&mut a.open)
+    });
+    screen::hide();
+    if was_open {
+        tracing::info!("phone shop: closed (VISE released the screen)");
+    }
+}
+
 /// The phone's page changed (the application's script thread): the app
 /// closes if the phone went away or another screen came (a call), and the
 /// icon follows; drawn at the input's next poll.
@@ -725,9 +827,13 @@ pub(crate) fn screen_changed() {
     let s = shop::screen();
     follow_screen(s);
     screen::watch(enabled() && s != shop::Screen::Away);
-    if s != shop::Screen::Home && with(|a| a.open) {
+    if s != shop::Screen::Home && shop::vise_managed() {
+        interrupt();
+    } else if s != shop::Screen::Home && with(|a| a.open) {
         with(|a| {
+            shop::set_phone_page(false);
             a.open = false;
+            a.pandakea = None;
             a.acquisition = None;
         });
         tracing::info!("phone shop: closed (the phone shows {s:?})");
@@ -819,6 +925,27 @@ impl App {
 mod navigation_tests {
     use super::*;
 
+    #[test]
+    fn layout_editor_is_an_explicit_non_purchase_action_on_the_owned_page() {
+        let mut buttons = Vec::new();
+        append_page_actions(&mut buttons, 7, shop::Live::default());
+        assert!(buttons.is_empty());
+        let page = shop::Live {
+            disabled: true,
+            edit_furniture: true,
+            links: vec![(9, "View listing".to_owned())],
+            ..Default::default()
+        };
+        append_page_actions(&mut buttons, 7, page);
+        assert_eq!(buttons.len(), 2);
+        assert!(buttons[0].target == Target::Link);
+        let edit = &buttons[1];
+        assert!(edit.enabled && edit.target == Target::Furniture);
+        assert_eq!(edit.key, 7);
+        assert_eq!(edit.label, "Edit furniture");
+        assert!(edit.value.is_none());
+    }
+
     fn offer(app: &mut App, held: u32, quote: Option<u64>) -> u32 {
         let act = app.pressed(held);
         app.review_acquisition(act, quote)
@@ -858,6 +985,13 @@ mod navigation_tests {
         offer(&mut app, 0, quote);
         assert_eq!(offer(&mut app, CONFIRM, None), 0);
         assert_eq!(app.acquisition, None);
+    }
+
+    #[test]
+    fn medical_cover_is_in_guards_alongside_bodyguards() {
+        let guards = tab_of("Medical cover");
+        assert_eq!(TABS[guards].0, "Guards");
+        assert_eq!(tab_of("Bodyguards"), guards);
     }
 
     #[test]
@@ -946,12 +1080,18 @@ fn moved(at: usize, n: usize, act: u32) -> usize {
 }
 
 fn act_on(act: u32) {
+    let action = with(|a| a.pandakea.as_mut().map(|browser| browser.act(act, &shop::furniture::store())));
+    if let Some(action) = action {
+        if !shop::vise_blocked() && action.execute() { close(); }
+        return;
+    }
     let by_price = with(|a| a.by_price);
     let groups = groups(by_price);
     let mut close_now = false;
     let moves = UP | DOWN | LEFT | RIGHT | PREV_PAGE | NEXT_PAGE;
     with(|a| {
-        if lotpage::act(a, act) { return; }
+        // Ownership can change between reading the pad and building the list.
+        if !a.open || shop::vise_blocked() || lotpage::act(a, act) { return; }
         let at_text;
         match a.level {
             Level::Home => {
@@ -1024,7 +1164,12 @@ fn act_on(act: u32) {
                 }
                 if act & (UP | DOWN) != 0 && !live.is_empty() {
                     a.item_at = moved(a.item_at, live.len(), act & (UP | DOWN));
-                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.link || (x.key != a.item && opens(x.key))) {
+                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Furniture) {
+                    if act & BACK == 0 {
+                        shop::furniture::request(a.item);
+                        close_now = true;
+                    }
+                } else if act & CONFIRM != 0 && live.get(a.item_at).is_some_and(|x| x.target == Target::Link || (x.key != a.item && opens(x.key))) {
                     // A link only opens the other listing, even if it has no child buttons.
                     let to = live[a.item_at].key;
                     a.came_from.push((a.item, a.item_at));
@@ -1034,11 +1179,13 @@ fn act_on(act: u32) {
                     if let Some(x) = live.get(a.item_at) {
                         let name = groups.iter().flat_map(|g| &g.items).find(|i| i.0 == a.item).map_or_else(|| title_of(a.item), |i| i.1.clone());
                         shop::ask(x.key);
-                        let what = match &x.value {
-                            Some(v) => format!("{} for {v}", x.label.to_lowercase()),
-                            None => x.label.to_lowercase(),
-                        };
-                        a.notice = Some((format!("{name}: {what}..."), Instant::now()));
+                        let mut what = tr(&x.label).to_lowercase();
+                        if let Some(v) = &x.value {
+                            what.push(' ');
+                            what.push_str(&tr_args("for {0}", &[&price_word(v)]));
+                        }
+                        a.notice_refused = false;
+                        a.notice = Some((format!("{}: {what}...", tr(&name)), Instant::now()));
                         tracing::info!("phone shop: asked for {name} ({:#x}): {}", x.key, x.label);
                         if let Some(value) = &x.value {
                             tracing::info!("phone shop: displayed {:#x} {value}", x.key);
@@ -1074,15 +1221,23 @@ fn act_on(act: u32) {
 /// A page change waits for the input's next poll ([`poll`]).
 static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+pub(crate) fn refresh_pandakea() {
+    DIRTY.store(true, std::sync::atomic::Ordering::Release);
+}
+
 /// The shop's status, prices or live state changed (on the title's script
 /// thread): shown, if the app is open, at the input's next poll.
 pub(crate) fn refresh() {
-    let (number, text) = shop::status_numbered();
+    let (number, text, english) = shop::status_numbered();
     let changed = with(|a| {
+        if a.pandakea.is_some() {
+            return a.open;
+        }
         if a.open && number != a.status_seen && !text.is_empty() {
             a.status_seen = number;
+            a.notice_refused = refused(&english);
             a.notice = Some((commas(&text), Instant::now()));
-            tracing::info!("phone shop: notice: {text}");
+            tracing::info!("phone shop: notice: {english}");
             true
         } else {
             a.open
@@ -1096,6 +1251,21 @@ pub(crate) fn refresh() {
 /// The page for the app as it stands, given to the phone's screen (or
 /// taken away).
 fn redraw() {
+    if shop::vise_blocked() {
+        return;
+    }
+    if with(|a| a.open && a.pandakea.is_some()) {
+        let store = shop::furniture::store();
+        let cash = shop::money_now().map(|m| money(m.max(0) as u64));
+        let page = with(|a| a.pandakea.as_mut().map(|browser| browser.page(&store, cash)));
+        if let Some(page) = page {
+            if let Some(row) = page.chosen.and_then(|i| page.rows.get(i)) {
+                *AT.lock().unwrap_or_else(|e| e.into_inner()) = row.label.clone();
+            }
+            publish(page);
+        }
+        return;
+    }
     let by_price = with(|a| a.by_price);
     let groups = groups(by_price);
     let details = shop::details();
@@ -1109,16 +1279,17 @@ fn redraw() {
             // The title's ring on our grid app is its own; we add the label.
             let home_slot = shop::grid_slot();
             let grid = home_slot.is_some();
-            if !grid && shop::vise_app().is_some() {
-                // VISE owns the remaining slots, including its page switch.
+            if shop::vise_picture() || (!grid && (shop::vise_managed() || shop::vise_app().is_some())) {
+                // Native VISE tiles have their own picture and label. When
+                // using an overlay, never draw on another page's slot.
                 return None;
             }
             let ring_off = if grid { None } else { chosen() };
             let selected = if grid { cursor() == home_slot } else { ring_off.is_some() };
-            return (a.icon && on_home()).then(|| Page { title: "PandaMart".into(), home_icon: true, home_slot, home_selected: selected, ring_off, game_ring: grid, no_badge: grid || dpad(), ..Page::default() });
+            return (a.icon && on_home()).then(|| Page { title: "PandaMart".into(), home_icon: true, home_slot, lucia: shop::lucia(), home_selected: selected, ring_off, game_ring: grid, no_badge: grid || dpad(), ..Page::default() });
         }
         let notice = a.notice.as_ref().map(|(t, _)| t.clone());
-        let notice_refused = notice.as_deref().is_some_and(refused);
+        let notice_refused = notice.is_some() && a.notice_refused;
         if a.lot.open { return Some(lotpage::page(a, cash, notice, notice_refused)); }
         let page = match a.level {
             Level::Home => {
@@ -1128,13 +1299,17 @@ fn redraw() {
                 let mut rows: Vec<Row> = shown
                     .iter()
                     .map(|&i| &groups[i])
-                    .map(|g| Row { detail: Some(count_line(&g.name, g.items.len())), more: true, thumb: photo(g), ..Row::item(None, g.name.clone()) })
+                    .map(|g| Row { detail: Some(count_line(&g.name, g.items.len())), more: true, thumb: photo(g), ..Row::item(None, group_word(&g.name)) })
                     .collect();
                 // An empty tab says why (the operations show once a business is owned).
                 let empty = rows.is_empty();
                 if empty {
-                    let why = if TABS[a.tab].0 == "Drugs" { "These are offered to business owners only. Buy a business first, and the operations show here." } else { "Nothing on offer here at present." };
-                    rows.push(Row { detail: Some(why.into()), ..Row::of(RowKind::Note, None, "") });
+                    let why = if TABS[a.tab].0 == "Drugs" {
+                        tr("These are offered to business owners only. Buy a business first, and the operations show here.")
+                    } else {
+                        tr("Nothing on offer here at present.")
+                    };
+                    rows.push(Row { detail: Some(why), ..Row::of(RowKind::Note, None, "") });
                 }
                 // A tab with one or two groups: a photo across the page and a line
                 // on what the tab is for (run 1092: the page stood mostly empty).
@@ -1147,35 +1322,35 @@ fn redraw() {
                     .flatten();
                 if a.tab != 0 && (1..=2).contains(&shown.len()) {
                     if let Some(line) = tab_line(TABS[a.tab].0) {
-                        rows.push(Row { detail: Some(line.into()), ..Row::of(RowKind::Note, None, "") });
+                        rows.push(Row { detail: Some(tr(line)), ..Row::of(RowKind::Note, None, "") });
                     }
                 }
                 if a.tab == 0 {
                     rows.push(Row {
-                        detail: Some("Press A to switch".into()),
-                        value: Some(if shop::free() { "Free".into() } else { "Game's price".into() }),
-                        ..Row::item(None, "Price")
+                        detail: Some(tr("Press A to switch")),
+                        value: Some(if shop::free() { tr("Free") } else { tr("Game's price") }),
+                        ..Row::item(None, tr("Price"))
                     });
-                    rows.push(Row { detail: Some("Every listing on one plain page".into()), more: true, ..Row::item(None, "The full list") });
+                    rows.push(Row { detail: Some(tr("Every listing on one plain page")), more: true, ..Row::item(None, tr("The full list")) });
                 }
                 let chosen = a.home_at + usize::from(empty);
                 Page {
                     title: "PandaMart".into(),
                     title_mark: true,
                     back: true,
-                    back_to: Some("Phone".into()),
-                    kicker: Some(if shop::live(shop::PANDAMART).tag.as_deref() == Some(shop::CHAIRMAN) {
+                    back_to: Some(tr("Phone")),
+                    kicker: Some(tr(if shop::live(shop::PANDAMART).tag.as_deref() == Some(shop::CHAIRMAN) {
                         "Welcome back, Chairman."
                     } else {
                         "Private Clients"
-                    }.into()),
-                    footer: Some(FOOT.into()),
+                    })),
+                    footer: Some(tr(FOOT)),
                     chosen: Some(chosen.min(rows.len() - 1)),
                     rows,
                     notice,
                     notice_refused,
                     money: cash,
-                    tabs: TABS.iter().map(|t| t.0.to_owned()).collect(),
+                    tabs: TABS.iter().map(|t| tr(t.0)).collect(),
                     tab: a.tab,
                     picture: hero,
                     ..Page::default()
@@ -1183,7 +1358,7 @@ fn redraw() {
             }
             Level::List => {
                 let g = groups.get(a.group)?;
-                let mut rows = vec![Row { value: Some(if a.by_price { "By price".into() } else { "A to Z".into() }), ..Row::item(None, "Sort") }];
+                let mut rows = vec![Row { value: Some(if a.by_price { tr("By price") } else { tr("A to Z") }), ..Row::item(None, tr("Sort")) }];
                 rows.extend(g.items.iter().map(|(key, name)| {
                     let live = shop::live(*key);
                     let price = price_text(*key);
@@ -1192,22 +1367,30 @@ fn redraw() {
                     let owned = live.tag.clone().filter(|_| price != "Owned").map(|t| voice_word(&t));
                     let thumb = details.iter().find(|d| d.key == *key).and_then(|d| d.picture.clone()).filter(|p| p.exists());
                     // "Yours" faint at the right, not a price.
-                    let (value, tag) = if price.starts_with("Owned") { (None, Some(voice_word(&price))) } else { (Some(price), None) };
-                    Row { value, tag, detail: owned, thumb, ..Row::item(None, name.clone()) }
+                    let (value, tag) = if price.starts_with("Owned") { (None, Some(voice_word(&price))) } else { (Some(price_word(&price)), None) };
+                    Row { value, tag, detail: owned, thumb, ..Row::item(None, tr(&name)) }
                 }));
                 if g.items.is_empty() {
-                    rows.push(Row { detail: Some("Nothing on offer here at present.".into()), ..Row::of(RowKind::Note, None, "") });
+                    rows.push(Row { detail: Some(tr("Nothing on offer here at present.")), ..Row::of(RowKind::Note, None, "") });
                 }
                 let n = g.items.len();
-                let footer = Some(if a.list_at == 0 { "Prices are final. So is everything else.".to_owned() } else { format!("{} of {}", a.list_at, n) });
-                let kicker = Some(if n == 1 { "1 listing".to_owned() } else { format!("{n} listings") });
-                Page { title: g.name.clone(), back: true, back_to: Some("PandaMart".into()), kicker, chosen: Some(a.list_at.min(rows.len() - 1)), rows, notice, notice_refused, footer, money: cash, ..Page::default() }
+                let footer = Some(if a.list_at == 0 {
+                    tr("Prices are final. So is everything else.")
+                } else {
+                    let (at, of) = (a.list_at.to_string(), n.to_string());
+                    tr_args("{0} of {1}", &[at.as_str(), of.as_str()])
+                });
+                let kicker = Some(tr_n("1 listing", "{0} listings", n as u64, &[]));
+                Page { title: group_word(&g.name), back: true, back_to: Some("PandaMart".into()), kicker, chosen: Some(a.list_at.min(rows.len() - 1)), rows, notice, notice_refused, footer, money: cash, ..Page::default() }
             }
             Level::Item => {
                 let name = groups.iter().flat_map(|g| &g.items).find(|i| i.0 == a.item).map_or_else(|| title_of(a.item), |i| i.1.clone());
                 let d = details.iter().find(|d| d.key == a.item);
                 let live = shop::live(a.item);
                 let mut about = d.map_or_else(String::new, |d| d.about.clone());
+                // Look up each sentence before joining live details. A
+                // recovery address or earnings line changes on every save.
+                let mut shown_about = tr(&about);
                 // Short "Label: value." lines are lines of state; the rest
                 // go with the text.
                 let mut states: Vec<(String, String)> = Vec::new();
@@ -1221,6 +1404,8 @@ fn redraw() {
                         _ => {
                             about.push(' ');
                             about.push_str(line);
+                            shown_about.push(' ');
+                            shown_about.push_str(&tr(line));
                         }
                     }
                 }
@@ -1231,6 +1416,7 @@ fn redraw() {
                         && let Some(button) = all.iter_mut().find(|x| x.key == shop::PANDAMART && x.enabled)
                     {
                         about = "Buy PandaMart outright? The sale is final. Press Back to cancel.".into();
+                        shown_about = tr(&about);
                         button.label = "Confirm purchase".into();
                         button.value = Some(money(quote));
                     } else {
@@ -1241,7 +1427,7 @@ fn redraw() {
                 // again at the top: the price once.)
                 // (Nor when the item's own button is there: "Buy  $6,000,000",
                 // "Get it free". Run 1091 showed the price twice.)
-                let on_button = all.iter().any(|x| x.enabled && (x.key == a.item || x.label.contains(price.as_str())));
+                let on_button = all.iter().any(|x| x.enabled && x.target != Target::Furniture && (x.key == a.item || x.label.contains(price.as_str())));
                 // (An owned item whose text already says it is his has no
                 // "Yours" row as well.)
                 let says_owned = price.starts_with("Owned") && (about.contains(" is yours") || about.contains("You own"));
@@ -1251,7 +1437,7 @@ fn redraw() {
                 // previous owner.
                 let group_name = d.map_or(String::new(), |d| d.group.clone());
                 let about_lc = about.to_lowercase();
-                let mut rows = vec![Row { detail: Some(about), ..Row::of(RowKind::Note, None, "") }];
+                let mut rows = vec![Row { detail: Some(shown_about), ..Row::of(RowKind::Note, None, "") }];
                 // (Not on a bribe's page: its price comes with the asking, on
                 // its button; the catalogue's lent price would mislead.)
                 // (Nor when a fact row says the same: run 1092's Summary read
@@ -1261,23 +1447,23 @@ fn redraw() {
                     // "Price" only over money; a count is a state ("0 of 3"
                     // bodyguards hired: on the payroll); "Yours" is a status.
                     let money_like = price.starts_with('$') || matches!(price.as_str(), "Free" | "No charge" | "Price at checkout");
-                    let label = if money_like { "Price" } else if group_name == "Bodyguards" { "On the payroll" } else { "Status" };
+                    let label = if money_like { tr("Price") } else if group_name == "Bodyguards" { tr("On the payroll") } else { tr("Status") };
                     rows.push(Row { value: Some(voice_word(&price)), ..Row::of(RowKind::State, None, label) });
                 }
                 for (label, value) in &states {
-                    rows.push(Row { value: Some(voice_word(value)), ..Row::of(RowKind::State, None, label.clone()) });
+                    rows.push(Row { value: Some(voice_word(value)), ..Row::of(RowKind::State, None, tr(label)) });
                 }
                 if group_name == "Homes" && d.is_some_and(|d| d.parent.is_none()) {
-                    rows.push(Row { value: Some("Unavailable for comment".into()), ..Row::of(RowKind::State, None, "Previous owner") });
+                    rows.push(Row { value: Some(tr("Unavailable for comment")), ..Row::of(RowKind::State, None, tr("Previous owner")) });
                 }
                 for (label, value, most, text) in &live.bars {
-                    rows.push(Row { value: Some(text.clone()), fill: if *most == 0 { 0.0 } else { *value as f32 / *most as f32 }, ..Row::of(RowKind::Bar, None, label.clone()) });
+                    rows.push(Row { value: Some(tr(text)), fill: if *most == 0 { 0.0 } else { *value as f32 / *most as f32 }, ..Row::of(RowKind::Bar, None, tr(label)) });
                 }
                 // Buttons first (the cursor's), then the lines of state.
                 let first_button = rows.len();
                 let enabled: Vec<&Action> = all.iter().filter(|x| x.enabled).collect();
                 for x in &enabled {
-                    rows.push(Row { value: x.value.clone(), detail: x.detail.clone(), ..Row::of(RowKind::Button, None, x.label.clone()) });
+                    rows.push(Row { value: x.value.as_deref().map(price_word), detail: x.detail.as_deref().map(tr), ..Row::of(RowKind::Button, None, tr(&x.label)) });
                 }
                 for x in all.iter().filter(|x| !x.enabled) {
                     // (A state the text already says is not said again, and one
@@ -1287,31 +1473,40 @@ fn redraw() {
                     if value.as_deref().is_some_and(|v| !v.starts_with('$') && about_lc.contains(&v.to_lowercase())) {
                         continue;
                     }
-                    let label = if x.label == name { "Status".to_owned() } else { voice_word(&x.label) };
+                    let label = if x.label == name { tr("Status") } else { voice_word(&x.label) };
                     rows.push(Row { value, ..Row::of(RowKind::State, None, label) });
                 }
                 let chosen = (!enabled.is_empty()).then(|| first_button + a.item_at.min(enabled.len() - 1));
                 // "Listing 3 of 9 Â· Homes": its place in its group's list.
-                let kicker = groups.iter().find_map(|g| g.items.iter().position(|i| i.0 == a.item).map(|at| format!("Listing {} of {} \u{b7} {}", at + 1, g.items.len(), g.name)))
-                    .or_else(|| (!group_name.is_empty()).then(|| group_name.clone()));
+                let kicker = groups
+                    .iter()
+                    .find_map(|g| {
+                        let at = g.items.iter().position(|i| i.0 == a.item)?;
+                        let (of_at, of, group) = ((at + 1).to_string(), g.items.len().to_string(), group_word(&g.name));
+                        Some(tr_args("Listing {0} of {1} \u{b7} {2}", &[of_at.as_str(), of.as_str(), group.as_str()]))
+                    })
+                    .or_else(|| (!group_name.is_empty()).then(|| group_word(&group_name)));
                 // (A page a button opened goes back to its owner's page, named:
                 // run 1092's "Back" over Customize, Crew and Upgrades.)
                 let parent_name = a.came_from.last().map(|&(key, _)| key).or_else(|| d.and_then(|d| d.parent))
                     .map(|p| groups.iter().flat_map(|g| &g.items).find(|i| i.0 == p).map_or_else(|| title_of(p), |i| i.1.clone()));
-                let back_to = parent_name.or_else(|| groups.iter().find(|g| g.items.iter().any(|i| i.0 == a.item)).map(|g| g.name.clone())).or_else(|| Some("Back".into()));
+                let back_to = parent_name
+                    .map(|n| tr(&n))
+                    .or_else(|| groups.iter().find(|g| g.items.iter().any(|i| i.0 == a.item)).map(|g| group_word(&g.name)))
+                    .or_else(|| Some(tr("Back")));
                 Page {
-                    title: name,
+                    title: tr(&name),
                     back: true,
                     back_to,
                     kicker,
-                    footer: Some(FOOT.into()),
+                    footer: Some(tr(FOOT)),
                     chosen,
                     rows,
                     picture: d.and_then(|d| d.picture.clone()),
                     picture2: d.and_then(|d| d.picture2.clone()),
                     // (Where a photo is expected and there is none, a strip says
                     // so; the page does not just start with its text.)
-                    no_picture: (a.item != shop::PANDAMART && d.is_some_and(|d| d.parent.is_none() && PHOTO_GROUPS.contains(&d.group.as_str()))).then(|| "No photograph on file.".to_owned()),
+                    no_picture: (a.item != shop::PANDAMART && d.is_some_and(|d| d.parent.is_none() && PHOTO_GROUPS.contains(&d.group.as_str()))).then(|| tr("No photograph on file.")),
                     notice,
                     notice_refused,
                     money: cash,
@@ -1322,7 +1517,22 @@ fn redraw() {
         Some(page)
     });
     match page {
-        Some(page) => screen::show(page),
+        Some(page) => publish(page),
         None => screen::hide(),
     }
+}
+
+// A redraw started just before an interruption can finish after it. Pair
+// the final ownership check with interrupt() under the same app lock.
+fn publish(page: Page) {
+    with(|a| {
+        let matches = if page.home_icon {
+            !a.open && on_home()
+        } else {
+            a.open && a.pandakea.is_some() == page.showroom.is_some()
+        };
+        if matches && !shop::vise_blocked() {
+            screen::show(page);
+        }
+    });
 }

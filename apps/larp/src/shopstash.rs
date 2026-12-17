@@ -906,7 +906,7 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
                     tracing::info!("stash: {ask:?} asked at the spot");
                     s.job = Some((t, chosen.0, chosen.1));
                 }
-                Err(e) => s.notice = Some((format!("Not now: {e}."), now + 3000)),
+                Err(e) => s.notice = Some((larp_i18n::tr_args("Not now: {0}.", &[&e.to_string()]), now + 3000)),
             }
             s.since = Some(now);
         }

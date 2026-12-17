@@ -403,12 +403,62 @@ fn no_parking() -> String {
     "No free garage spot. Buy a garage or free a space first.".into()
 }
 
-/// Every garage item at or below `guid` (`depth` levels), with the slots
-/// its children take.
+struct GarageOccupancy {
+    garage: Item,
+    property: u32,
+    taken: Vec<u32>,
+}
+
+impl GarageOccupancy {
+    fn available(&self) -> Option<([u32; 4], u32, u32)> {
+        available_slot(self.garage.id, &self.taken).map(|s| (self.garage.guid, s, self.property))
+    }
+}
+
+// A vehicle can sit under one garage while its parked data still names
+// another property's bay. Keep its physical slot occupied as well. Only
+// count a known parked state with an intact serial and matching slot.
+fn remote_bay(property: u32, car: Item, data: &[u64; 14]) -> Option<(u32, u32)> {
+    let destination = data[5] as u32;
+    (property != 0 && destination != 0 && destination != property
+        && car.count == 1 && car.guid[2..] != [0; 2]
+        && data[0] != 0 && (data[1] >> 32) as u32 == car.slot && data[2] >> 32 != 0
+        && matches!(data[4] >> 32, 0x20 | 0x30 | 0x60 | 0x70))
+        .then_some((destination, car.slot))
+}
+
+fn reserve_bays(garages: &mut [GarageOccupancy], claims: &[(u32, u32)]) {
+    for &(property, slot) in claims {
+        // One logical bay only, even when a home has multiple garage
+        // containers or this reservation has already been counted.
+        if garages.iter().any(|g| g.property == property && g.taken.contains(&slot)) {
+            continue;
+        }
+        if let Some(g) = garages.iter_mut().find(|g| {
+            g.property == property && GARAGES.iter().any(|&(kind, n)| kind == g.garage.id && g.taken.len() < n && VEHICLE_SLOTS[..n].contains(&slot))
+        }) {
+            g.taken.push(slot);
+        }
+    }
+}
+
+/// Resolve reservations after the whole walk so a car stored later in
+/// the inventory can protect a bay in its first garage. Read only.
 ///
 /// # Safety
 /// As `call`.
-unsafe fn garages(image: usize, inventory: u32, guid: [u32; 4], depth: usize, found: &mut Vec<(Item, Vec<u32>)>) {
+unsafe fn garages(image: usize, inventory: u32, top: [u32; 4]) -> Vec<GarageOccupancy> {
+    let mut found = Vec::new();
+    let mut claims = Vec::new();
+    // SAFETY: by contract.
+    unsafe { scan_garages(image, inventory, top, 4, &mut found, &mut claims) };
+    reserve_bays(&mut found, &claims);
+    found
+}
+
+/// # Safety
+/// As `call`.
+unsafe fn scan_garages(image: usize, inventory: u32, guid: [u32; 4], depth: usize, found: &mut Vec<GarageOccupancy>, claims: &mut Vec<(u32, u32)>) {
     // SAFETY: by contract.
     let below = unsafe { children(image, inventory, guid) };
     for c in below {
@@ -419,14 +469,25 @@ unsafe fn garages(image: usize, inventory: u32, guid: [u32; 4], depth: usize, fo
             // SAFETY: read the garage's immediate holder, whose slot
             // distinguishes the player's garage from the ambient one.
             let Some(holder) = (unsafe { get_item(image, inventory, c.parent) }) else { continue };
-            if player_bays(holder.slot, &c).is_none() {
-                continue;
+            let Some(n) = player_bays(holder.slot, &c) else { continue };
+            // SAFETY: only read vehicles in the player's current garage.
+            unsafe {
+                let Some(property) = get_item(image, inventory, holder.parent).filter(|p| p.slot == SLOT_PROPERTY && p.id != 0) else { continue };
+                let cars = children(image, inventory, c.guid);
+                for &car in &cars {
+                    if car.parent == c.guid && VEHICLE_SLOTS[..n].contains(&car.slot)
+                        && crate::shopvalet::vehicle_model(car.id).is_some()
+                        && let Some(data) = vehicle_data(image, inventory, car.guid)
+                        && let Some(bay) = remote_bay(property.id, car, &data)
+                    {
+                        claims.push(bay);
+                    }
+                }
+                found.push(GarageOccupancy { garage: c, property: property.id, taken: cars.iter().map(|v| v.slot).collect() });
             }
-            let taken = unsafe { children(image, inventory, c.guid) }.iter().map(|v| v.slot).collect();
-            found.push((c, taken));
         } else if depth > 0 {
             // SAFETY: by contract.
-            unsafe { garages(image, inventory, c.guid, depth - 1, found) };
+            unsafe { scan_garages(image, inventory, c.guid, depth - 1, found, claims) };
         }
     }
 }
@@ -446,6 +507,9 @@ static SPAWN_LOGS: AtomicU64 = AtomicU64::new(0);
 static SPAWNED: AtomicU64 = AtomicU64::new(0);
 static SPAWN_BUFFER: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -491,7 +555,7 @@ static GAME_CELL_13: AtomicU64 = AtomicU64::new(0);
 static GAME_SPAWNS: AtomicU64 = AtomicU64::new(0);
 static OURS: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn create_vehicle(context: *mut Context) {
+extern "win64" fn create_vehicle(context: *mut Context) {
     // SAFETY: the context a native handler is given: 14 argument cells.
     unsafe {
         if !OURS.load(Ordering::Relaxed) && (*context).argc >= 14 {
@@ -502,7 +566,7 @@ extern "C" fn create_vehicle(context: *mut Context) {
                 tracing::info!("shop spawn: the title's own call: cells {:x?}", cells);
             }
         }
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(CREATE_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(CREATE_ORIGINAL.load(Ordering::Acquire));
         handler(context);
         if !OURS.load(Ordering::Relaxed) && GAME_SPAWNS.load(Ordering::Relaxed) <= 12 {
             let result = *(*context).results;
@@ -541,28 +605,91 @@ pub(crate) unsafe fn call(at: usize, args: &[u64]) -> [u64; 4] {
     let mut results = [0u64; 4];
     let mut context = Context { args: cells.as_mut_ptr(), results: results.as_mut_ptr(), argc: args.len() as i32, reserved: 0 };
     // SAFETY: by contract.
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(at) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(at) };
     handler(&mut context);
     results
 }
 
-/// In place of PLAYER_PED_ID's handler: the handler, then, at most every
-/// five seconds, the probe's reads.
-extern "C" fn player_ped_id(context: *mut Context) {
+// Standalone ViceHook owns this callback on Windows. Keeping its API in
+// the DLL front end leaves the built-in loader and PengVIn independent.
+static HOST_PLAYER: std::sync::OnceLock<fn() -> [u64; 2]> = std::sync::OnceLock::new();
+
+extern "win64" fn host_player_adapter(context: *mut Context) {
+    let Some(player) = HOST_PLAYER.get() else { return };
+    // SAFETY: only call() invokes this adapter, with a live Context and
+    // four output cells. The player handle occupies its first two.
+    unsafe {
+        if let Some(ctx) = context.as_mut() && !ctx.results.is_null() {
+            std::ptr::copy_nonoverlapping(player().as_ptr(), ctx.results, 2);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(dead_code)] // The built-in loader never registers an external script.
+pub(crate) fn host_tick() {
+    if HOST_PLAYER.get().is_some() {
+        work(host_player_adapter as *const () as usize);
+    }
+}
+
+/// In place of PLAYER_PED_ID's handler: the handler, then the shop's work.
+#[cfg(not(target_os = "linux"))]
+extern "win64" fn player_ped_id(context: *mut Context) {
     let original = ORIGINAL.load(Ordering::Acquire);
     // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
+    work(original);
+}
+
+// The same on Linux, with the address the call returns to: the shop works
+// only when the title's own scripts call (larp_loader::pengvin::Gate).
+#[cfg(target_os = "linux")]
+larp_loader::native_hook!(fn player_ped_id => player_ped_id_from);
+
+#[cfg(target_os = "linux")]
+static GATE: larp_loader::pengvin::Gate = larp_loader::pengvin::Gate::new();
+
+#[cfg(target_os = "linux")]
+extern "win64" fn player_ped_id_from(context: *mut Context, caller: usize) {
+    let from_script = crate::shoprooms::take_script_dispatch();
+    let original = ORIGINAL.load(Ordering::Acquire);
+    // SAFETY: the handler as it was (the detour's trampoline).
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    handler(context);
+    let effective_caller = if from_script {
+        IMAGE.load(Ordering::Relaxed)
+    } else {
+        caller
+    };
+    if let larp_loader::pengvin::Pass::Stuck(step) = GATE.run(effective_caller, || work(original)) {
+        tracing::error!("shop: no answer from its work in {step} for seconds: off until that is done");
+    }
+}
+
+/// Names the part at work, for the log if it does not finish (Linux).
+fn step(_name: &'static &'static str) {
+    #[cfg(target_os = "linux")]
+    GATE.step(_name);
+}
+
+/// The shop's work on a script's call, at most as often as each part asks.
+fn work(original: usize) {
+    step(&"requests");
     crate::modaddr::tick(IMAGE.load(Ordering::Relaxed), original);
     buy_from_environment();
     ask_from_environment();
     buy_tick();
     watch_request();
     // The rows' names from the title's own text (shopnames.rs).
+    step(&"shopnames");
     crate::shopnames::tick(IMAGE.load(Ordering::Relaxed));
     // The phone app's prices (shopphone.rs).
+    step(&"shopphone");
     crate::shopphone::tick(IMAGE.load(Ordering::Relaxed), original);
     // Houses and garages in the world: test switches (shopgoto.rs).
+    step(&"shopgoto");
     crate::shopgoto::tick(IMAGE.load(Ordering::Relaxed), original);
     // With the shop on: a way into the properties the player owns
     // (shopentry.rs), the state kept per save (modsave.rs), the one money
@@ -570,58 +697,84 @@ extern "C" fn player_ped_id(context: *mut Context) {
     // (shopempire.rs), the mod's map blips (shopmap.rs) and the clock's test
     // advances (shopclock.rs).
     static SHOP_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SHOP_ON.get_or_init(|| std::env::var("LARP_SHOP").as_deref() == Ok("1")) {
+    if *SHOP_ON.get_or_init(|| larp_core::given::var("LARP_SHOP").as_deref() == Some("1")) {
         let image = IMAGE.load(Ordering::Relaxed);
         let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
+        step(&"shopentry");
         crate::shopentry::tick(image, original);
         // SAFETY: inside a script's call of a native, on its thread; the
         // natives these call are this image's (each module checks the build
         // before it acts; modsave's natives only read).
         unsafe {
+            step(&"modsave");
             crate::modsave::tick(image, original, now);
+            step(&"shopmoney");
             crate::shopmoney::tick(image);
+            step(&"shopbag");
             crate::shopbag::tick(image);
         }
+        step(&"business");
         crate::business::tick(image, original);
+        step(&"shopempire");
         crate::shopempire::tick(image, original);
+        step(&"shopmap");
         crate::shopmap::tick(image);
         // SAFETY: as above.
+        step(&"shopclock");
         unsafe { crate::shopclock::tick(image, now) };
         // Photos for the sales pages (shopphotos.rs): LARP_SHOP_PHOTOS only.
+        step(&"shopphotos");
         crate::shopphotos::tick(image, original);
         // The mod's lines in the title's own prompts and notices (shophud.rs).
+        step(&"shophud");
         crate::shophud::tick(image, original);
         // Test probes, each behind its own switch (shopprobe.rs).
+        step(&"shopprobe");
         crate::shopprobe::tick(image, original);
         // New rooms from the title's props (shoprooms.rs).
+        step(&"shoprooms");
         crate::shoprooms::tick(image, original);
         // Things to do at home: sleep, eat, shower, work out (shophome.rs).
+        step(&"shophome");
         crate::shophome::tick(image, original);
         // The cash stash in the main home (shopstash.rs).
+        step(&"shopstash");
         crate::shopstash::tick(image, original);
         // The homes' packs being bought (shoppacks.rs).
         // SAFETY: as above.
+        step(&"shoppacks");
         unsafe { crate::shoppacks::tick(image, original) };
+        // Pets being bought (shoppets.rs).
+        // SAFETY: as above.
+        step(&"shoppets");
         unsafe { crate::shoppets::tick(image, original) };
         // A yacht's crew being hired (shopyacht.rs).
         // SAFETY: as above.
+        step(&"shoprooms::yacht");
         unsafe { crate::shoprooms::yacht::buy_tick(image, original) };
         // The cruise ship being bought (shopcruise.rs).
         // SAFETY: as above.
+        step(&"shoprooms::cruise");
         unsafe { crate::shoprooms::cruise::buy_tick(image, original) };
         // Bodyguards: hire fees, wages, their lines (shopguards.rs).
         if crate::shoprooms::guards::enabled() {
+            step(&"shoprooms::guards");
             crate::shoprooms::guards::tick(image, original);
         }
         // Bribes: their charges, the look-away kept (shopbribes.rs).
+        step(&"shoprooms::bribes");
         crate::shoprooms::bribes::tick(image, original);
         // The parking lot: its purchase, its lines and Hold Y (shoplot.rs).
+        step(&"shoprooms::lot");
         crate::shoprooms::lot::tick(image, original);
+        step(&"shopvalet");
         unsafe { crate::shopvalet::tick(image, original) };
         // Business and operation upgrades being bought (shopupgrades.rs).
         // SAFETY: as above.
+        step(&"business::upgrades");
         unsafe { crate::business::upgrades::tick(image, original) };
     }
+    step(&"probe");
     if !PROBE.load(Ordering::Relaxed) {
         return;
     }
@@ -695,8 +848,8 @@ extern "C" fn player_ped_id(context: *mut Context) {
                     // lookups (inventory by id, request by id): its state
                     // at +0xec and the bytes around it.
                     let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-                    let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-                    let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+                    let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+                    let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
                     let inv = find_inventory(inventories, id);
                     if inv != 0 {
                         let record = find_request(*((inv + 0x10) as *const usize), sent as u32);
@@ -730,13 +883,11 @@ extern "C" fn player_ped_id(context: *mut Context) {
                             }
                             top = i.parent;
                         }
-                        let mut all = Vec::new();
-                        garages(image, id, top, 4, &mut all);
+                        let all = garages(image, id, top);
                         tracing::info!("shop garages: top {:08x}:{:08x}, {} garage items", top[2], top[3], all.len());
                         let mut target = None;
-                        for (g, taken) in &all {
-                            let spots = GARAGES.iter().find(|x| x.0 == g.id).map_or(0, |x| x.1);
-                            let free = VEHICLE_SLOTS[..spots].iter().copied().find(|s| !taken.contains(s));
+                        for GarageOccupancy { garage: g, taken, .. } in &all {
+                            let free = available_slot(g.id, taken);
                             tracing::info!("shop garages: {:08x}:{:08x} item {:#010x} parent {:08x}:{:08x} slot {:#010x} children in slots {:x?} free {:x?}", g.guid[2], g.guid[3], g.id, g.parent[2], g.parent[3], g.slot, taken, free);
                             if target.is_none() {
                                 target = free.map(|s| (g.guid, s));
@@ -890,8 +1041,8 @@ fn watch_request() {
     // a script thread; both only read; the record is read while it is there.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, id);
         if inv == 0 {
             return;
@@ -915,9 +1066,9 @@ fn watch_request() {
 
 /// Places the probe when `LARP_SHOP_PROBE=1`. Call before the title runs,
 /// with the image at `image`. Returns whether the script tick was installed.
-pub(crate) fn install(image: usize) -> bool {
+pub(crate) fn install(image: usize, host_player: Option<fn() -> [u64; 2]>) -> bool {
     let probe = std::env::var("LARP_SHOP_PROBE").as_deref() == Ok("1");
-    let shop = std::env::var("LARP_SHOP").as_deref() == Ok("1");
+    let shop = larp_core::given::var("LARP_SHOP").as_deref() == Some("1");
     if !probe && !shop {
         return false;
     }
@@ -982,6 +1133,7 @@ pub(crate) fn install(image: usize) -> bool {
         if crate::shoprooms::guards::enabled() {
             list.extend(crate::shoprooms::guards::rows());
         }
+        list.push(Entry { key: med::KEY, name: med::NAME.into() });
         list.extend(crate::shoprooms::bribes::rows());
         // The parking lot (shoplot.rs).
         list.extend(crate::shoprooms::lot::rows());
@@ -1009,22 +1161,52 @@ pub(crate) fn install(image: usize) -> bool {
         crate::shopphone::install();
     }
     IMAGE.store(image, Ordering::Relaxed);
-    let at = image + PLAYER_PED_ID;
-    // SAFETY: a native handler of this exact image; the displaced bytes are
-    // found by decoding and refused if they hold or are the target of a
-    // branch; the hook has the handler's signature; no title code runs yet.
-    match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
-        Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
-        Err(e) => {
-            tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
+    if let Some(player) = host_player {
+        // The standalone host supplies the update and the current player.
+        // Never install a second update source on the same native.
+        if HOST_PLAYER.set(player).is_err() {
+            tracing::warn!("shop: duplicate script host");
             return false;
+        }
+        ORIGINAL.store(host_player_adapter as *const () as usize, Ordering::Release);
+    } else {
+        let at = image + PLAYER_PED_ID;
+        // SAFETY: a native handler of this exact image; the displaced bytes are
+        // found by decoding and refused if they hold or are the target of a
+        // branch; the hook has the handler's signature; no title code runs yet.
+        match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
+            Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
+            Err(e) => {
+                tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
+                return false;
+            }
         }
     }
     if shop {
         let at = image + PHONE_LIST;
         // SAFETY: as above, for the native the phone's vehicle app calls
-        // once for each row it builds.
-        match unsafe { larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL) } {
+        // once for each row it builds. On Linux prefer PengVIn's chainable
+        // stage_entry so other mods (e.g. Garage Lens) can also observe it.
+        #[cfg(target_os = "linux")]
+        let phone_list_res = {
+            const PHONE_LIST_PROLOGUE: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28];
+            unsafe {
+                larp_loader::stage_entry(
+                    at,
+                    &PHONE_LIST_PROLOGUE,
+                    Some(phone_list_stage_before),
+                    Some(phone_list_stage_after),
+                )
+            }
+            .or_else(|_| unsafe {
+                larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL)
+            })
+        };
+        #[cfg(not(target_os = "linux"))]
+        let phone_list_res = unsafe {
+            larp_loader::detour_found(at, at + 0x30, phone_list as *const () as usize, &PHONE_LIST_ORIGINAL)
+        };
+        match phone_list_res {
             Ok(()) => tracing::info!("shop: the phone's vehicle app is watched (Y opens the shop while it shows)"),
             Err(e) => tracing::warn!("shop: the phone's list native at title+{PHONE_LIST:#x} not detoured: {e}"),
         }
@@ -1041,12 +1223,12 @@ pub(crate) fn install(image: usize) -> bool {
         // when it processes an add (FUN_142ec3ca0).
         let gate = image + UNLOCK_GATE;
         // SAFETY: a whole function of the loaded title; the hook has its shape.
-        if let Err(e) = unsafe { larp_loader::detour_found(gate, gate + 0x60, unlock_gate as usize, &UNLOCK_GATE_ORIGINAL) } {
+        if let Err(e) = unsafe { larp_loader::detour_found(gate, gate + 0x60, unlock_gate as *const () as usize, &UNLOCK_GATE_ORIGINAL) } {
             tracing::warn!("shop: the unlock question at title+{UNLOCK_GATE:#x} not detoured: {e}");
         }
         let room = image + ROOM_CHECK;
         // SAFETY: a whole function of the loaded title; the hook has its shape.
-        if let Err(e) = unsafe { larp_loader::detour_found(room, room + 0x60, room_check as usize, &ROOM_CHECK_ORIGINAL) } {
+        if let Err(e) = unsafe { larp_loader::detour_found(room, room + 0x60, room_check as *const () as usize, &ROOM_CHECK_ORIGINAL) } {
             tracing::warn!("shop: the room check at title+{ROOM_CHECK:#x} not detoured: {e}");
         }
         // Which phone page shows (shopphonepage.rs).
@@ -1123,8 +1305,8 @@ unsafe fn request_state(image: usize, inventory: u32, sent: u64) -> Option<i32> 
     // SAFETY: the title's two lookups, which only read; on a script thread.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, inventory);
         if inv == 0 {
             return None;
@@ -1202,6 +1384,8 @@ mod removal;
 pub(crate) mod garage_ui;
 #[path = "shopwaypoint.rs"]
 pub(crate) mod waypoint;
+#[path = "shopmed.rs"]
+pub(crate) mod med;
 
 use crate::shoprooms::hangar;
 
@@ -1241,19 +1425,10 @@ unsafe fn buy_start(image: usize, key: u32) -> Result<Buy, String> {
             }
             top = i.parent;
         }
-        let mut all = Vec::new();
-        garages(image, inventory, top, 4, &mut all);
-        let mut target = None;
-        let mut donor = None;
-        for (g, taken) in &all {
-            if target.is_none() {
-                target = available_slot(g.id, taken).map(|s| (g.guid, s));
-            }
-            if donor.is_none() {
-                donor = children(image, inventory, g.guid).into_iter().find_map(|v| data_of(image, inventory, v.guid));
-            }
-        }
-        let Some((garage, slot)) = target else {
+        let all = garages(image, inventory, top);
+        let target = all.iter().find_map(GarageOccupancy::available);
+        let donor = all.iter().find_map(|g| children(image, inventory, g.garage.guid).into_iter().find_map(|v| data_of(image, inventory, v.guid)));
+        let Some((garage, slot, property)) = target else {
             return Err(no_parking());
         };
         if let Some(d) = donor {
@@ -1272,13 +1447,6 @@ unsafe fn buy_start(image: usize, key: u32) -> Result<Buy, String> {
             tracing::info!("shop buy: no parked vehicle here: the data type is our own copy");
             at as u64
         });
-        let mut property = 0;
-        if let Some(p) = get_item(image, inventory, garage).and_then(|g| get_item(image, inventory, g.parent)).and_then(|h| get_item(image, inventory, h.parent)) {
-            property = p.id;
-        }
-        if property == 0 {
-            return Err("Your garage was not found. Nothing was taken.".into());
-        }
         let mut cash = Vec::new();
         cash_items(image, inventory, top, 3, &mut cash);
         // The save's own stacks before any other (a stack with another
@@ -1359,9 +1527,7 @@ pub(crate) unsafe fn garage_data_donor(image: usize, inventory: u32) -> Option<[
             }
             top = i.parent;
         }
-        let mut all = Vec::new();
-        garages(image, inventory, top, 4, &mut all);
-        all.iter().find_map(|(g, _)| children(image, inventory, g.guid).into_iter().find_map(|v| data_of(image, inventory, v.guid)))
+        garages(image, inventory, top).iter().find_map(|g| children(image, inventory, g.garage.guid).into_iter().find_map(|v| data_of(image, inventory, v.guid)))
     }
 }
 
@@ -1385,17 +1551,7 @@ pub(crate) unsafe fn free_garage_spot(image: usize, inventory: u32) -> Option<([
             }
             top = i.parent;
         }
-        let mut all = Vec::new();
-        garages(image, inventory, top, 4, &mut all);
-        for (g, taken) in &all {
-            if let Some(slot) = available_slot(g.id, taken) {
-                let property = get_item(image, inventory, g.parent).and_then(|p| get_item(image, inventory, p.parent)).map_or(0, |p| p.id);
-                if property != 0 {
-                    return Some((g.guid, slot, property));
-                }
-            }
-        }
-        None
+        garages(image, inventory, top).iter().find_map(GarageOccupancy::available)
     }
 }
 
@@ -1541,6 +1697,18 @@ fn buy_tick() {
                     garage_ui::act(image, ORIGINAL.load(Ordering::Acquire), key, now);
                     return;
                 }
+                // A policy uses the same serialized checkout as a deed.
+                // Stale selections must never fall through to a vehicle add.
+                if key == med::KEY {
+                    if let Err(reason) = med::check() {
+                        menu::status(reason);
+                    } else if menu::free() || med::price() == 0 {
+                        menu::status(med::grant(crate::modsave::generation(), 0));
+                    } else if !prepay_start(image, key) {
+                        menu::status("PandaMed payment unavailable. Nothing was charged.");
+                    }
+                    return;
+                }
                 // Never ask the native road inventory to store a plane or
                 // its deed. A stale menu selection must recheck ownership
                 // before a charge and cannot fall through to a free add.
@@ -1639,7 +1807,7 @@ fn buy_tick() {
                     if !crate::modsave::ready() {
                         menu::status("Wait for your save to load.");
                     } else if crate::shopentry::owned(key) {
-                        menu::status(format!("You already own {}.", name(key)));
+                        menu::status_args("You already own {0}.", &[&name(key)]);
                     } else if menu::free() || home_price(key) == Some(0) {
                         crate::shopentry::buy_deed(key, 0);
                     } else if !prepay_start(image, key) {
@@ -1654,11 +1822,11 @@ fn buy_tick() {
                     match house_start(image, key) {
                         Ok(h) => {
                             *HOUSE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
-                            menu::status(format!("Buying {}.", name(key)));
+                            menu::status_args("Buying {0}.", &[&name(key)]);
                         }
                         Err(why) => {
                             tracing::warn!("shop house: {key:#x} not started: {why}");
-                            menu::status(format!("{} not bought. {why}", name(key)));
+                            menu::status_args("{0} not bought. {1}", &[&name(key), &why]);
                             if let Some(next) = HOUSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop() {
                                 menu::ask(next);
                             }
@@ -1669,11 +1837,11 @@ fn buy_tick() {
                 match buy_start(image, key) {
                     Ok(b) => {
                         *guard = Some(b);
-                        menu::status(format!("Buying {}.", name(key)));
+                        menu::status_args("Buying {0}.", &[&name(key)]);
                     }
                     Err(why) => {
                         tracing::warn!("shop buy: item {key:#x} not started: {why}");
-                        menu::status(format!("{} not bought. {why}", name(key)));
+                        menu::status_args("{0} not bought. {1}", &[&name(key), &why]);
                     }
                 }
             }
@@ -1818,6 +1986,9 @@ static PAID: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 /// # Safety
 /// As `call`; the database is loaded.
 pub(crate) unsafe fn price_of(image: usize, key: u32) -> Option<u32> {
+    if key == med::KEY {
+        return Some(med::price());
+    }
     // The mod's homes: their own price (HOME_PRICES), charged before the
     // game's free way.
     if let Some(p) = home_price(key) {
@@ -1882,11 +2053,11 @@ unsafe fn prepay_start(image: usize, key: u32) -> bool {
             return false;
         }
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
-        let deed = crate::shopentry::is_deed(key) || uses_hangar(key);
+        let deed = crate::shopentry::is_deed(key) || uses_hangar(key) || key == med::KEY;
         if !deed && (HOUSES.contains(&key) || HOMES.contains(&key))
             && call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(key), 0])[0] as i64 > 0
         {
-            menu::status(format!("You already own {name}."));
+            menu::status_args("You already own {0}.", &[&name]);
             return true;
         }
         let Some(price) = price_of(image, key) else {
@@ -1898,7 +2069,7 @@ unsafe fn prepay_start(image: usize, key: u32) -> bool {
         if !deed && !(HOUSES.contains(&key) || HOMES.contains(&key)) {
             if let Err(why) = vehicle_check(image, inventory, key) {
                 tracing::warn!("shop pay: {name}: not bought: {why}");
-                menu::status(format!("{name} not bought. {why}"));
+                menu::status_args("{0} not bought. {1}", &[&name, &why]);
                 return true;
             }
         }
@@ -1907,11 +2078,11 @@ unsafe fn prepay_start(image: usize, key: u32) -> bool {
             Ok(ticket) => {
                 tracing::info!("shop pay: {name} ({key:#x}): taking the game's price {} first", crate::shopmoney::money(i64::from(price)));
                 *PREPAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, price, ticket, save));
-                menu::status(format!("Paying {} for {name}.", crate::shopmoney::money(i64::from(price))));
+                menu::status_args("Paying {0} for {1}.", &[&larp_i18n::money(i64::from(price)), &name]);
             }
             Err(why) => {
                 tracing::warn!("shop pay: {name}: not bought: {why}");
-                menu::status(format!("{name} not bought. {why}"));
+                menu::status_args("{0} not bought. {1}", &[&name, &why]);
             }
         }
         true
@@ -1954,13 +2125,22 @@ unsafe fn prepay_tick(image: usize) -> bool {
     let mut pre = PREPAY.lock().unwrap_or_else(|e| e.into_inner());
     let Some((key, price, ticket, save)) = *pre else { return false };
     let Some(o) = crate::shopmoney::take(ticket) else { return true };
+    // Make ownership visible before releasing the payment slot. A second
+    // press cannot start another charge between receipt and activation.
+    if key == med::KEY && o.charged() {
+        let status = med::grant(save, price);
+        *pre = None;
+        drop(pre);
+        menu::status(status);
+        return false;
+    }
     *pre = None;
     drop(pre);
     let name = menu::catalog().iter().find(|e| e.key == key).map_or_else(|| format!("{key:#x}"), menu::shown);
     if !o.charged() {
         tracing::warn!("shop pay: {name}: the price was not taken: {} (cash moved {})", o.why(), o.delta());
         let why = o.why();
-        menu::status(format!("{name} not bought: {why}. Nothing was taken."));
+        menu::status_args("{0} not bought: {1}. Nothing was taken.", &[&name, &why]);
         return false;
     }
     if uses_hangar(key) {
@@ -1983,22 +2163,22 @@ unsafe fn prepay_tick(image: usize) -> bool {
             match house_start(image, key) {
                 Ok(h) => {
                     *HOUSE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
-                    menu::status(format!("Paid. Buying {name}."));
+                    menu::status_args("Paid. Buying {0}.", &[&name]);
                 }
                 Err(why) => {
                     let back = give_back(image, 0, key);
-                    menu::status(format!("{name} not bought. {why}{back}"));
+                    menu::status_args("{0} not bought. {1}{2}", &[&name, &why, &back]);
                 }
             }
         } else {
             match buy_start(image, key) {
                 Ok(b) => {
                     *BUY.lock().unwrap_or_else(|e| e.into_inner()) = Some(b);
-                    menu::status(format!("Paid. Buying {name}."));
+                    menu::status_args("Paid. Buying {0}.", &[&name]);
                 }
                 Err(why) => {
                     let back = give_back(image, 0, key);
-                    menu::status(format!("{name} not bought. {why}{back}"));
+                    menu::status_args("{0} not bought. {1}{2}", &[&name, &why, &back]);
                 }
             }
         }
@@ -2025,9 +2205,7 @@ unsafe fn vehicle_check(image: usize, inventory: u32, key: u32) -> Result<(), St
             }
             top = i.parent;
         }
-        let mut all = Vec::new();
-        garages(image, inventory, top, 4, &mut all);
-        let free_spot = all.iter().any(|(g, taken)| available_slot(g.id, taken).is_some());
+        let free_spot = garages(image, inventory, top).iter().any(|g| g.available().is_some());
         if !free_spot {
             return Err(no_parking());
         }
@@ -2079,7 +2257,7 @@ fn dearest_vehicle() -> u32 {
     let image = IMAGE.load(Ordering::Relaxed);
     let mut priced: Vec<(u32, u32, String)> = menu::catalog()
         .iter()
-        .filter(|e| !crate::shopentry::is_deed(e.key) && !uses_hangar(e.key) && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
+        .filter(|e| e.key != med::KEY && !crate::shopentry::is_deed(e.key) && !uses_hangar(e.key) && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
         // SAFETY: on the hook's script thread; the database is loaded (the
         // player is in the world when a test buys).
         .filter_map(|e| unsafe { price_of(image, e.key) }.map(|p| (e.key, p, menu::shown(e))))
@@ -2187,11 +2365,11 @@ pub(crate) fn now_ms() -> u64 {
     STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-extern "C" fn phone_peek(context: *mut Context) {
+extern "win64" fn phone_peek(context: *mut Context) {
     // SAFETY: the context a native handler is given, with its first cell.
     unsafe {
         let phone = peek_channel(*(*context).args as u32);
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(PHONE_PEEK_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(PHONE_PEEK_ORIGINAL.load(Ordering::Acquire));
         handler(context);
         if phone {
             on_phone_event((*context).argc, (*context).args, (*context).results);
@@ -2217,10 +2395,13 @@ pub(crate) unsafe fn on_phone_event(argc: i32, args: *mut u64, results: *mut u64
         // id: the title's own cursor, told to the shop's app.
         if argc >= 2 && !args.is_null() && !results.is_null() && *results & 0xff != 0 {
             let msg = *args.add(1) as usize;
-            if let Some(m) = Some(raw(msg, 12)).filter(|m| m.len() == 12) {
-                let (kind, slot) = (u32::from_le_bytes([m[0], m[1], m[2], m[3]]), u32::from_le_bytes([m[4], m[5], m[6], m[7]]));
-                let id = u32::from_le_bytes([m[8], m[9], m[10], m[11]]);
-                match grid_focus(kind, slot, id, menu::grid_slot()) {
+            if let Some(m) = Some(raw(msg, 16)).filter(|m| m.len() == 16) {
+                let [kind, slot, id, list] = std::array::from_fn(|i| u32::from_le_bytes([m[i * 4], m[i * 4 + 1], m[i * 4 + 2], m[i * 4 + 3]]));
+                if let Some(open) = reminders(kind, id, list) {
+                    menu::set_reminders(open);
+                }
+                let focus = if menu::reminders() && kind == PHONE_FOCUS { GridFocus::Release } else { grid_focus(kind, slot, id, menu::grid_slot()) };
+                match focus {
                     GridFocus::Move(slot) => menu::home_focus(slot),
                     GridFocus::Release => menu::release_grid_focus(),
                     GridFocus::Ignore => {}
@@ -2234,6 +2415,42 @@ pub(crate) unsafe fn on_phone_event(argc: i32, args: *mut u64, results: *mut u64
                 }
             }
         }
+    }
+}
+
+/// Whether a message of the phone's UI says the reminders are open on its
+/// home screen: the button that opens them or Back was pressed, or the
+/// cursor moved, in their list or in another.
+fn reminders(kind: u32, id: u32, list: u32) -> Option<bool> {
+    const PRESSED: u32 = 0xb841_988c;
+    const REMINDERS: u32 = 0x42ab_4b87;
+    const BACK: u32 = 0x728e_4b44;
+    const REMINDER_LIST: u32 = 0x2f36_5538;
+    match (kind, id) {
+        (PRESSED, REMINDERS) => Some(true),
+        (PRESSED, BACK) => Some(false),
+        (PHONE_FOCUS, _) => Some(list == REMINDER_LIST),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_reminders_open_and_close_on_the_home_screen() {
+    // The messages of a phone, in order: the first app, the reminders
+    // opened, a message's app opened from them and left, then back.
+    let messages = [
+        (PHONE_FOCUS, 0xde4c_1007, 0, Some(false)),
+        (0xb841_988c, 0x42ab_4b87, 0, Some(true)),
+        (PHONE_FOCUS, 0x8e36_148c, 0x2f36_5538, Some(true)),
+        (0xb841_988c, 0x5daf_dc72, 0, None),
+        (PHONE_FOCUS, 0x5861_611e, 0x2eda_f662, Some(false)),
+        (0xb841_988c, 0x728e_4b44, 0, Some(false)),
+        (0xda4d_50f6, 0x5861_611e, 0x2eda_f662, None),
+        (PHONE_FOCUS, 0x8e36_148c, 0x2f36_5538, Some(true)),
+        (0xb841_988c, 0x728e_4b44, 0, Some(false)),
+    ];
+    for (kind, id, list, open) in messages {
+        assert_eq!(reminders(kind, id, list), open, "{kind:08x} {id:08x}");
     }
 }
 
@@ -2298,16 +2515,9 @@ static PHONE_AT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PHONE_ROWS: AtomicU64 = AtomicU64::new(0);
 static PHONE_ASKED: AtomicU64 = AtomicU64::new(0);
 
-extern "C" fn phone_list(context: *mut Context) {
-    // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
-    handler(context);
+fn record_phone_list_row(model: u32) {
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
     PHONE_ROWS.fetch_add(1, Ordering::Relaxed);
-    // The rows' models in the order the app builds them (a gap of 1.5 s
-    // starts a new list): the phone tests find a vehicle's row by it.
-    // SAFETY: the context a native handler is given, with its first cell.
-    let model = unsafe { if (*context).argc >= 1 && !(*context).args.is_null() { *(*context).args as u32 } else { 0 } };
     larp_hle::settings::shop::valet::row(model);
     {
         let mut rows = PHONE_LIST_ROWS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2324,6 +2534,46 @@ extern "C" fn phone_list(context: *mut Context) {
         tracing::info!("shop: the phone's vehicle app opened");
         menu::set_phone(true);
     }
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static PHONE_LIST_MODEL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn phone_list_stage_before(_user: usize, regs: *mut larp_loader::pengvin::Regs) {
+    if regs.is_null() {
+        return;
+    }
+    // SAFETY: rcx holds the Win64 `Context*` argument to the native handler.
+    let ctx = unsafe { (*regs).rcx as *mut Context };
+    let model = unsafe {
+        if !ctx.is_null() && (*ctx).argc >= 1 && !(*ctx).args.is_null() {
+            *(*ctx).args as u32
+        } else {
+            0
+        }
+    };
+    PHONE_LIST_MODEL.with(|c| c.set(Some(model)));
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn phone_list_stage_after(_user: usize, _regs: *mut larp_loader::pengvin::Regs) {
+    if let Some(model) = PHONE_LIST_MODEL.with(|c| c.take()) {
+        record_phone_list_row(model);
+    }
+}
+
+extern "win64" fn phone_list(context: *mut Context) {
+    // SAFETY: the handler as it was (the detour's trampoline).
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(PHONE_LIST_ORIGINAL.load(Ordering::Acquire)) };
+    handler(context);
+    // The rows' models in the order the app builds them (a gap of 1.5 s
+    // starts a new list): the phone tests find a vehicle's row by it.
+    // SAFETY: the context a native handler is given, with its first cell.
+    let model = unsafe { if (*context).argc >= 1 && !(*context).args.is_null() { *(*context).args as u32 } else { 0 } };
+    record_phone_list_row(model);
 }
 
 /// While the app is taken to be open, four times a second: it is closed
@@ -2693,12 +2943,12 @@ fn house_tick() {
                     1 => " It has 1 garage spot.".to_owned(),
                     n => format!(" It has {n} garage spots."),
                 };
-                menu::status(format!("{name} is now yours, for {}.{spots}", crate::shopmoney::money(paid)));
+                menu::status_args("{0} is now yours, for {1}.{2}", &[&name, &larp_i18n::money(paid), &spots]);
             }
             None => {
                 tracing::warn!("shop house: failed: {name}: state {state:?}, the property is not there");
                 let back = give_back(image, h.inventory, h.key);
-                menu::status(format!("{name} not bought. The game refused the home.{back}"));
+                menu::status_args("{0} not bought. The game refused the home.{1}", &[&name, &back]);
             }
         }
     }
@@ -2847,7 +3097,6 @@ fn cats_probe(now: u64) {
             let count = usize::from(*((base + 0x20) as *const u16));
             if let Some(entry) = (0..count).map(|i| table + i * 0x40).find(|e| *(*e as *const u32) == key) {
                 let a = *((entry + 0x20) as *const usize);
-                let b = *((entry + 0x30) as *const usize);
                 tracing::info!("shop cats: {name} entry {entry:#x}: at +0x20 {a:#x}: {}", peek(a, 0xa0));
                 let list = *((a + 0x18) as *const usize);
                 tracing::info!("shop cats: {name} list at +0x18 {list:#x}: {}", peek(list, 0x1c0));
@@ -2942,7 +3191,7 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
         let mut added = 0;
         for e in menu::catalog() {
             // The mod's businesses and empire rows are no items of the title.
-            if !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
+            if e.key != med::KEY && !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
                 let mut new = if HOUSES.contains(&e.key) { house } else { car };
                 new[..4].copy_from_slice(&e.key.to_le_bytes());
                 all.push(new);
@@ -2989,15 +3238,15 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
 /// helicopter and (taken to be) a plane.
 const KIND_QUESTIONS: [Addr; 3] = [Addr(0x4a8_97e0), Addr(0x4a8_98a0), Addr(0x4a8_9900)];
 static KIND_ORIGINALS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
-const KIND_HOOKS: [extern "C" fn(*mut Context); 3] = [kind_0, kind_1, kind_2];
+const KIND_HOOKS: [extern "win64" fn(*mut Context); 3] = [kind_0, kind_1, kind_2];
 
-extern "C" fn kind_0(c: *mut Context) {
+extern "win64" fn kind_0(c: *mut Context) {
     kind(0, c);
 }
-extern "C" fn kind_1(c: *mut Context) {
+extern "win64" fn kind_1(c: *mut Context) {
     kind(1, c);
 }
-extern "C" fn kind_2(c: *mut Context) {
+extern "win64" fn kind_2(c: *mut Context) {
     kind(2, c);
 }
 
@@ -3007,7 +3256,7 @@ fn kind(n: usize, context: *mut Context) {
     // SAFETY: the handler as it was, with the context it was given; the
     // result cell is the handler's to write.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(KIND_ORIGINALS[n].load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(KIND_ORIGINALS[n].load(Ordering::Acquire));
         handler(context);
         let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
         let peeked = PHONE_PEEK.load(Ordering::Relaxed);
@@ -3128,10 +3377,10 @@ static UNLOCK_GATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ADD_SENT: AtomicU64 = AtomicU64::new(0);
 
 /// The title's answer, but "yes" for 3 s after the shop sent an add.
-extern "C" fn unlock_gate(key: u32, mask: *const u8, result: usize) -> u8 {
+extern "win64" fn unlock_gate(key: u32, mask: *const u8, result: usize) -> u8 {
     // SAFETY: the function as it was, with its own arguments.
     let answer = unsafe {
-        let original: extern "C" fn(u32, *const u8, usize) -> u8 = std::mem::transmute(UNLOCK_GATE_ORIGINAL.load(Ordering::Acquire));
+        let original: extern "win64" fn(u32, *const u8, usize) -> u8 = std::mem::transmute(UNLOCK_GATE_ORIGINAL.load(Ordering::Acquire));
         original(key, mask, result)
     };
     let sent = ADD_SENT.load(Ordering::Relaxed);
@@ -3184,7 +3433,7 @@ pub(crate) fn storage_slot(key: u32) -> u32 {
 
 /// The title's room check, but "room" for the one item the shop is adding
 /// when no slot had room (within 3 s of the add being built).
-extern "C" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
+extern "win64" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
     let key = OVERFILL.load(Ordering::Relaxed);
     let sent = ADD_SENT.load(Ordering::Relaxed);
     let now = STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64;
@@ -3195,7 +3444,7 @@ extern "C" fn room_check(op: usize, result: usize, allow_full: u8) -> u8 {
     }
     // SAFETY: the function as it was, with its own arguments.
     unsafe {
-        let original: extern "C" fn(usize, usize, u8) -> u8 = std::mem::transmute(ROOM_CHECK_ORIGINAL.load(Ordering::Acquire));
+        let original: extern "win64" fn(usize, usize, u8) -> u8 = std::mem::transmute(ROOM_CHECK_ORIGINAL.load(Ordering::Acquire));
         original(op, result, allow_full)
     }
 }
@@ -3284,6 +3533,60 @@ mod purchase_tests {
         assert_eq!(available_slot(g.id, &[VEHICLE_SLOTS[0]]), Some(VEHICLE_SLOTS[1]));
         assert_eq!(available_slot(g.id, &[VEHICLE_SLOTS[0]; 2]), None);
         assert_eq!(available_slot(GARAGES[0].0, &[VEHICLE_SLOTS[0]; 4]), None);
+    }
+
+    fn parking_test_garage(property: u32, bays: usize, taken: Vec<u32>) -> GarageOccupancy {
+        let garage = Item { guid: [property; 4], id: GARAGES[bays - 1].0, parent: [0; 4], slot: joaat(b"slotid_garage"), count: 1 };
+        GarageOccupancy { garage, property, taken }
+    }
+
+    #[test]
+    fn stock_vehicle_stored_elsewhere_keeps_its_reserved_bay() {
+        // An Atlantic Court child has a Port Gellhorn parking record.
+        // Port Gellhorn is visited first and looks empty until the full scan.
+        let slot = VEHICLE_SLOTS[0];
+        let mut garages = [
+            parking_test_garage(1, 1, vec![]),
+            parking_test_garage(2, 1, vec![slot; 4]),
+            parking_test_garage(3, 2, vec![]),
+        ];
+        let car = Item { guid: [1; 4], id: 0x31cd_4faf, parent: garages[1].garage.guid, slot, count: 1 };
+        let mut data = purchase_data(1, slot, 123, 1);
+        data[2] = 0x414b_d282_0000_0000;
+        data[4] = 0x20_68a6_655d;
+        data[5] |= 4685 << 32;
+        let claim = remote_bay(2, car, &data).unwrap();
+        assert_eq!(claim, (1, slot));
+        reserve_bays(&mut garages, &[claim]);
+        assert_eq!(garages[0].available(), None);
+        assert_eq!(garages[1].taken, vec![slot; 4]);
+        assert_eq!(garages.iter().find_map(GarageOccupancy::available), Some(([3; 4], slot, 3)));
+    }
+
+    #[test]
+    fn local_active_or_invalid_records_do_not_reserve_another_bay() {
+        let slot = VEHICLE_SLOTS[0];
+        let car = Item { guid: [1; 4], id: 1, parent: [2; 4], slot, count: 1 };
+        let data = purchase_data(1, slot, 123, 1);
+        assert_eq!(remote_bay(1, car, &data), None);
+        assert_eq!(remote_bay(2, car, &data), Some((1, slot)));
+        assert_eq!(remote_bay(2, Item { count: 2, ..car }, &data), None);
+        for (field, value) in [(0, 0), (1, 0), (2, 0), (4, 0x860 << 32), (4, 0), (5, 0)] {
+            let mut invalid = data;
+            invalid[field] = value;
+            assert_eq!(remote_bay(2, car, &invalid), None);
+        }
+    }
+
+    #[test]
+    fn reservations_do_not_multiply_or_reduce_unrelated_capacity() {
+        let [a, b, c] = VEHICLE_SLOTS;
+        let mut garages = [parking_test_garage(1, 2, vec![a]), parking_test_garage(1, 2, vec![])];
+        reserve_bays(&mut garages, &[(1, a), (1, a), (1, c), (2, b)]);
+        assert_eq!(garages[0].available(), Some(([1; 4], b, 1)));
+        reserve_bays(&mut garages, &[(1, b), (1, b)]);
+        assert_eq!(garages[0].available(), None);
+        assert!(garages[1].taken.is_empty());
     }
 
     #[test]

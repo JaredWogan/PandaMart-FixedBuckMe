@@ -3,7 +3,7 @@
 //! Let the lift's existing camera take over on both rides.
 use crate::shoprooms::{self as rooms, stretch};
 use super::{Rooms, World, car, deck, walkway, levels::Stop, PLATE_TOP, call, place};
-use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 
 type Point = [f32; 2];
 type Handle = [u64; 2];
@@ -11,7 +11,7 @@ type Handle = [u64; 2];
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Lens {
     Film(usize),
-    Passenger,
+    Passenger(Stop),
 }
 
 struct Shot {
@@ -28,6 +28,13 @@ struct Shot {
 static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+// The stock chase view passes through the side of the narrow Deck 14
+// crossing before the aft lift. Leave the open track and pool view alone.
+fn passenger_zone(stop: Stop, [f, r]: Point) -> bool {
+    walkway::lower(stop) || (stop == Stop::Top
+        && (-123.75..=-116.5).contains(&f) && (-4.5..=14.5).contains(&r))
+}
+
 pub(super) fn request(w: &World) -> Option<(Handle, Lens, Point)> {
     let walk = w.walk.as_ref()?;
     let levels = w.levels.as_ref()?;
@@ -36,9 +43,11 @@ pub(super) fn request(w: &World) -> Option<(Handle, Lens, Point)> {
         w.voyage.as_ref()?;
         (Lens::Film(n), at)
     } else {
-        if !walkway::lower(levels.at) || super::menu::screen() != super::menu::Screen::Away
+        if super::menu::screen() != super::menu::Screen::Away
             || super::menu::phone() { return None; }
-        (Lens::Passenger, walk.passenger_at()?)
+        let p = walk.passenger_at()?;
+        if !passenger_zone(levels.at, walkway::add(levels.at.offset(), p)) { return None; }
+        (Lens::Passenger(levels.at), p)
     };
     Some((levels.support()?, lens, walkway::add(levels.at.offset(), at)))
 }
@@ -121,14 +130,16 @@ const FOLLOW: f32 = 1.75;
 // Cast from the shoulders toward the camera, stopping at the *first*
 // obstruction. Checking the endpoint alone can see through a corner.
 // Retract immediately, but ease back into the corridor after a doorway.
-fn passenger(p: Point, bearing: f32, pitch: f32, limit: f32) -> ([f32; 3], [f32; 3], f32) {
+fn passenger(stop: Stop, p: Point, bearing: f32, pitch: f32, limit: f32) -> ([f32; 3], [f32; 3], f32) {
     let (s, c) = bearing.sin_cos();
-    let floor = |q| walkway::height(Stop::Passage, q);
+    let floor = |q| walkway::height(stop, q);
     let z = floor(p);
     let mut reach = 0.;
     for i in 1..=35 {
         let d = (i as f32 * 0.05).min(limit);
-        if !walkway::lower_lens([p[0] - c*d, p[1] + s*d]) { break; }
+        let q = [p[0] - c*d, p[1] + s*d];
+        let clear = if stop == Stop::Top { walkway::promenade_lens(q) } else { walkway::lower_lens(q) };
+        if !clear { break; }
         reach = d;
         if d >= limit { break; }
     }
@@ -154,10 +165,10 @@ unsafe fn aim(image: usize, shot: &mut Shot, at: Point, now: u64) {
         if !h.is_finite() { return; }
         let (eye, target, fov) = match shot.lens {
             Lens::Film(n) => view(n, at, elapsed),
-            Lens::Passenger => {
+            Lens::Passenger(stop) => {
                 let Some((pitch, yaw)) = deck::look(image) else { return };
                 let dt = now.saturating_sub(shot.next.saturating_sub(7)).min(50);
-                let pose = passenger(at, yaw - h, pitch, shot.reach + dt as f32 * 0.003);
+                let pose = passenger(stop, at, yaw - h, pitch, shot.reach + dt as f32 * 0.003);
                 shot.reach = pose.0[0].hypot(pose.0[1]);
                 if now >= shot.report {
                     shot.report = now + 1000;
@@ -192,6 +203,16 @@ pub(in crate::shoprooms) unsafe fn frame(image: usize, walk: stretch::Walk, now:
 }
 
 pub(super) unsafe fn update(image: usize, s: &mut Rooms, request: Option<(Handle, Lens, Point)>, now: u64) {
+    // Release the lower-deck camera to the game's weapon wheel or aim
+    // camera. Let the exit animation finish before taking it back.
+    static RESUME: AtomicU64 = AtomicU64::new(0);
+    let request = request.filter(|(_, lens, _)| {
+        if !matches!(lens, Lens::Passenger(_)) { return true; }
+        if larp_hle::settings::shop::walk_controls().2 {
+            RESUME.store(now + 350, Ordering::Relaxed);
+        }
+        now >= RESUME.load(Ordering::Relaxed)
+    });
     if request.is_none() && !ACTIVE.load(Ordering::Relaxed) { return; }
     let mut guard = SHOT.lock().unwrap_or_else(|e| e.into_inner());
     // The next maker may inherit the rooms state after its predecessor
@@ -215,14 +236,14 @@ pub(super) unsafe fn update(image: usize, s: &mut Rooms, request: Option<(Handle
             s.cam = 0;
             match shot.lens {
                 Lens::Film(_) => tracing::info!("cruise film: camera released"),
-                Lens::Passenger => tracing::info!("cruise lens: released"),
+                Lens::Passenger(_) => tracing::info!("cruise lens: released"),
             }
         }
         return;
     };
     if guard.is_none() {
         let Some(owner) = s.maker.map(|m| m.thread) else { return };
-        if lens == Lens::Passenger && unsafe { deck::look(image) }.is_none() { return; }
+        if matches!(lens, Lens::Passenger(_)) && unsafe { deck::look(image) }.is_none() { return; }
         if s.lift_cam.is_some() { unsafe { car::ride_view(image, s, None) }; }
         if s.cam_on || !car::camera_available(image) || image + rooms::THREAD_ID == 0 { return; }
         let at = unsafe { rooms::unplace(&call(image + super::GET_COORDS, &[plate[0], plate[1], 1])) };
@@ -231,7 +252,7 @@ pub(super) unsafe fn update(image: usize, s: &mut Rooms, request: Option<(Handle
         ACTIVE.store(true, Ordering::Relaxed);
         match lens {
             Lens::Film(segment) => tracing::info!("cruise film: camera attached on segment {segment}"),
-            Lens::Passenger => tracing::info!("cruise lens: attached"),
+            Lens::Passenger(_) => tracing::info!("cruise lens: attached"),
         }
     }
     if let Some(shot) = guard.as_mut() {
@@ -251,15 +272,34 @@ pub(super) unsafe fn update(image: usize, s: &mut Rooms, request: Option<(Handle
 mod tests {
     use super::*;
     #[test]
+    fn aft_lobby_retracts_the_player_camera_on_the_correct_floor() {
+        for p in [[-117.506, -2.089], [-117.496, -1.522], [-117.496, -1.448]] {
+            assert!(passenger_zone(Stop::Top, p));
+            assert!(!passenger_zone(Stop::Outside(3), p));
+            let (eye, aim, _) = passenger(Stop::Top, p, 3.032 - 6.2404, -0.13, FOLLOW);
+            assert!((0.5..=0.8).contains(&eye[0]) && aim[0] < 0. && eye[2] > 1.9);
+            for i in 0..=20 {
+                let u = i as f32 / 20.;
+                let q = [0, 1].map(|k| p[k] + u * eye[k]);
+                assert!(walkway::promenade_lens(q), "{q:?}");
+            }
+        }
+        assert!(passenger_zone(Stop::Top, [-118.53, 10.07]));
+        assert!(!passenger_zone(Stop::Top, [-117.5, -6.]));
+        assert!(!passenger_zone(Stop::Top, [-75., -4.5]));
+        assert!(walkway::promenade_lens([-123.3, 13.]));
+    }
+
+    #[test]
     fn manual_camera_tracks_the_slope_and_looks_both_ways() {
         let p = [-112., 1.125];
         for bearing in [0., std::f32::consts::PI] {
-            let (eye, target, _) = passenger(p, bearing, 0., FOLLOW);
+            let (eye, target, _) = passenger(Stop::Passage, p, bearing, 0., FOLLOW);
             assert!(eye[0].abs() > 1.7 && eye[0]*target[0] < 0.);
             let rise = walkway::height(Stop::Passage, [p[0] + eye[0], p[1]])
                 - walkway::height(Stop::Passage, p);
             assert!((eye[2] - rise - 1.93).abs() < 0.01);
-            assert!(passenger(p, bearing, 0.3, FOLLOW).0[2] < eye[2]);
+            assert!(passenger(Stop::Passage, p, bearing, 0.3, FOLLOW).0[2] < eye[2]);
         }
     }
 
@@ -268,7 +308,7 @@ mod tests {
         // Measured player, yaw and plate heading during the turn at anchor.
         let p = [-117.48, 1.13];
         for yaw in [-2.0325, -2.274, -2.037] {
-            let (eye, _, _) = passenger(p, yaw - 6.2383, 0., FOLLOW);
+            let (eye, _, _) = passenger(Stop::Lobby, p, yaw - 6.2383, 0., FOLLOW);
             assert!(p[1] + eye[1] >= 0.73 && eye[2] > 2.);
             assert!(eye[0].hypot(eye[1]) >= 0.39);
         }
@@ -279,7 +319,7 @@ mod tests {
     #[test]
     fn camera_stays_in_front_of_the_luggage_rail_during_a_turn() {
         for (p, yaw, h) in [([-103.56, 3.37], -1.9692, 3.0763), ([-104.37, 3.58], -1.968, 2.9791)] {
-            let (eye, _, _) = passenger(p, yaw - h, 0., FOLLOW);
+            let (eye, _, _) = passenger(Stop::Passage, p, yaw - h, 0., FOLLOW);
             assert!(p[1] + eye[1] <= 3.77);
             assert!(eye[2] > 2.04);
         }
@@ -289,7 +329,7 @@ mod tests {
     #[test]
     fn manual_camera_cannot_cross_either_stair_wall() {
         for bearing in [std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
-            let (eye, target, _) = passenger([-112., 1.125], bearing, 0., FOLLOW);
+            let (eye, target, _) = passenger(Stop::Passage, [-112., 1.125], bearing, 0., FOLLOW);
             assert!((0.48..=0.81).contains(&eye[1].abs()));
             assert!(eye[1]*target[1] < 0. && eye[2] > 2.);
         }
@@ -297,7 +337,7 @@ mod tests {
         assert!(walkway::lower_lens([-112., 1.8]));
         assert!(walkway::lower_lens([-123.3, 13.]));
         assert!(!walkway::lower_lens([-124., 13.]));
-        let (eye, _, _) = passenger([-112., 1.125], 0., 0., 0.72);
+        let (eye, _, _) = passenger(Stop::Passage, [-112., 1.125], 0., 0., 0.72);
         assert!((eye[0] + 0.72).abs() < 0.001);
     }
 

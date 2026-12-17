@@ -24,6 +24,7 @@ larp-tracy = { path = "crates/larp-tracy" }
 larp-ultrawide = { path = "crates/larp-ultrawide" }
 larp-deflate = { path = "crates/larp-deflate" }
 larp-opus = { path = "crates/larp-opus" }
+larp-i18n = { path = "crates/larp-i18n" }
 
 # External crates
 anyhow = "1.0.104"

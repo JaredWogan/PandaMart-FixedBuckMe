@@ -56,6 +56,9 @@ const RING_INDEX: Addr = Addr(0x78c_cd60);
 const SLOTS: [Addr; 4] = [Addr(0x78b_26c0), Addr(0x78b_26e0), Addr(0x78b_2730), Addr(0x78b_2748)];
 const SLOT_POINTERS: [Addr; 2] = [Addr(0x78b_2680), Addr(0x78b_2688)];
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;

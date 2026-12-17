@@ -222,6 +222,7 @@ dependencies = [
  "larp-game",
  "larp-gpu",
  "larp-hle",
+ "larp-i18n",
  "larp-loader",
  "larp-pe",
  "larp-shader",
@@ -277,6 +278,7 @@ dependencies = [
  "blake3",
  "cc",
  "larp-formats",
+ "larp-i18n",
  "larp-pipeline",
  "larp-shader",
  "larp-tracy",
@@ -297,6 +299,7 @@ dependencies = [
  "larp-formats",
  "larp-game",
  "larp-gpu",
+ "larp-i18n",
  "larp-loader",
  "larp-opus",
  "larp-pe",
@@ -307,6 +310,10 @@ dependencies = [
  "windows-sys",
  "zlib-rs",
 ]
+
+[[package]]
+name = "larp-i18n"
+version = "0.1.0"
 
 [[package]]
 name = "larp-loader"
@@ -499,6 +506,7 @@ name = "phonemod"
 version = "0.1.0"
 dependencies = [
  "larp-core",
+ "larp-i18n",
  "modsig",
  "phonemod-gpu",
  "phonemod-hle",
@@ -512,6 +520,7 @@ dependencies = [
 name = "phonemod-gpu"
 version = "0.1.0"
 dependencies = [
+ "larp-i18n",
  "windows",
  "zlib-rs",
 ]
@@ -520,6 +529,7 @@ dependencies = [
 name = "phonemod-hle"
 version = "0.1.0"
 dependencies = [
+ "larp-i18n",
  "modsig",
  "phonemod-gpu",
  "tracing",

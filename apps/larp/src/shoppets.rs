@@ -92,7 +92,7 @@ pub(crate) fn price(key: u32) -> Option<u32> {
         .map(|p| crate::shopconfig::money(p.price))
 }
 
-pub(crate) fn details(key: u32, out: &mut Vec<(usize, Detail)>) {
+pub(crate) fn details(key: u32, picture: Option<std::path::PathBuf>, out: &mut Vec<(usize, Detail)>) {
     let id = (key & 255) as usize;
     let p = &SPECIES[id];
     let detail = |key, parent, name: &str, about| Detail {
@@ -131,7 +131,11 @@ pub(crate) fn details(key: u32, out: &mut Vec<(usize, Detail)>) {
         format!("{} {tier} Currently unavailable. No orders taken.", p.about)
     };
     let priority = if p.group == "Predators" { 15 } else { 16 };
-    out.push((priority, detail(key, None, p.name, about)));
+    // All eligible homes are buttons on the same species page. A home
+    // selection must not replace the animal's portrait with a property.
+    let mut species = detail(key, None, p.name, about);
+    species.picture = picture;
+    out.push((priority, species));
     if available(id) {
         for (h, w) in WAYS.iter().enumerate().filter(|(_, w)| supports(w, id)) {
             out.push((
@@ -434,12 +438,15 @@ mod tests {
     fn tiger_orders_require_a_top_home_and_a_real_button() {
         let page = PAGE | 4;
         let mut d = Vec::new();
-        details(page, &mut d);
+        let portrait = std::path::PathBuf::from("pets/5054ff04.png");
+        details(page, Some(portrait.clone()), &mut d);
         assert_eq!(d.len(), 6);
         assert_eq!(d[0].1.group, "Predators");
+        assert_eq!(d[0].1.picture.as_ref(), Some(&portrait));
         let empty = BTreeMap::new();
         assert!(order(page, &empty).is_none());
         for (_, button) in &d[1..] {
+            assert!(button.picture.is_none());
             // The old condo row is hidden unless this animal was bought.
             if button.name.as_deref() == Some("Vice Seven Condo") {
                 assert!(order(button.key, &empty).is_none());
@@ -456,8 +463,9 @@ mod tests {
                 continue;
             }
             d.clear();
-            details(PAGE | id as u32, &mut d);
+            details(PAGE | id as u32, None, &mut d);
             assert_eq!(d.len(), 1);
+            assert!(d[0].1.picture.is_none());
             assert!(d[0].1.about.contains("unavailable"));
         }
     }

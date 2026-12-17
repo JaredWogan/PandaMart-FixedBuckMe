@@ -126,10 +126,12 @@ fn owners_lines() -> Vec<String> {
     lines.extend(crate::shopstash::save_lines());
     lines.extend(crate::shopentry::save_deed());
     lines.extend(crate::shoprooms::fixture_save_lines());
+    lines.extend(crate::shoplayout::save_lines());
     lines.extend(crate::shoppets::save_lines());
     lines.extend(crate::shoprooms::yacht::save_lines());
     lines.extend(crate::shoprooms::cruise::save_lines());
     lines.extend(crate::shoprooms::guards::save_lines());
+    lines.extend(crate::shop::med::save_line());
     lines.extend(crate::business::upgrades::save_lines());
     lines.extend(crate::shoprooms::fitness::save_lines());
     lines.extend(crate::shoprooms::lot::save_lines());
@@ -443,11 +445,15 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     crate::shopempire::restore(&lines);
     crate::shopstash::restore(&lines);
     crate::shopentry::restore_deed(&lines);
+    // Replace all homes before the room fixtures are rebuilt. Older slots
+    // have no layout records and start with the original furnishings.
+    crate::shoplayout::restore(if valid { &lines } else { &[] });
     crate::shoprooms::fixture_restore(&lines);
     crate::shoppets::restore(&lines);
     crate::shoprooms::yacht::restore(&lines);
     crate::shoprooms::cruise::restore(&lines);
     crate::shoprooms::guards::restore(&lines);
+    crate::shop::med::restore(if valid { &lines } else { &[] });
     crate::business::upgrades::restore(&lines);
     crate::shoprooms::fitness::restore(&lines);
     crate::shoprooms::lot::restore(&lines, destination, lot.as_deref());
@@ -457,14 +463,15 @@ unsafe fn apply(seen: Option<SaveSeen>, image: usize, inventory: u32) {
     crate::shophome::reset_lie();
     // What the owners hold now, as they would write it (a check against the
     // lines taken: the same but for comments and line order).
-    // (Every owner's tag: b businesses, e the empire, s the stash, h home deeds, f fixtures,
-    // g bodyguards, u upgrades, y a yacht's crew, c the cruise ship, t the
-    // days a Work out raised stamina, l the parking lot, a the airfield and hangar.)
+    // Compare sets of owner records. The account sample is kept separately.
     // ("s amount 0", written by builds before 4756bef, is what no stash line
     // restores: left out on both sides.)
-    let read: Vec<String> = lines.iter().filter(|l| ["b ", "e ", "s ", "h ", "f ", "g ", "u ", "y ", "c ", "t ", "l ", "a "].iter().any(|t| l.starts_with(t))).map(|l| strip(l)).filter(|l| l != "s amount 0").collect();
+    let tags = ["b ", "e ", "s ", "h ", "f ", "layout ", "furniture ", "pets ", "g ", "pandamed ", "u ", "y ", "c ", "t ", "l ", "a "];
+    let read: Vec<String> = lines.iter()
+        .filter(|l| tags.iter().any(|t| l.starts_with(t)))
+        .map(|l| strip(l)).filter(|l| l != "s amount 0").collect();
     let held: Vec<String> = owners_lines().iter().map(|l| strip(l)).collect();
-    let same = read.iter().all(|l| held.contains(l)) && held.iter().all(|l| read.contains(l));
+    let same = read.iter().collect::<std::collections::BTreeSet<_>>() == held.iter().collect::<std::collections::BTreeSet<_>>();
     tracing::info!("mod state: applied; the owners hold {} lines, {} the lines taken: {}", held.len(), if same { "the same as" } else { "NOT the same as" }, held.join("; "));
     POINTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SAMPLE_NEXT.store(0, Ordering::Relaxed);
@@ -628,6 +635,38 @@ mod tests {
         std::fs::create_dir_all(&built_in.mod_dir).unwrap();
         test(&dll, &built_in);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pandamed_only_follows_the_paid_cash_snapshot() {
+        let slot = SaveSeen { name: "SARC0015".into(), version: 64, mod_dir: PathBuf::new() };
+        let before = vec!["s main 504d4801".into(), "h 504d4801".into()];
+        let mut after = before.clone();
+        after.push("pandamed platinum".into());
+        let parsed = parse(&compose(&slot, "-", &after, Some(100), &[(500_100, 1000, before)]));
+        assert!(crate::shop::med::has_policy(&choose(&parsed, Some(100)).0));
+        assert!(!crate::shop::med::has_policy(&choose(&parsed, Some(500_100)).0));
+        assert!(!crate::shop::med::has_policy(&parse("larp-mod-state 3\ncash 100\n").lines));
+    }
+
+    #[test]
+    fn furniture_follows_the_cash_snapshot_and_does_not_leak_into_older_slots() {
+        with_slots(|dll, built_in| {
+            let before = vec!["layout 504d4805 00000000 -7444 670 2.67 90 1".into()];
+            let mut after = before.clone();
+            after.push("furniture 504d4805 a0000001".into());
+            after.push("layout 504d4805 a0000001 -7440 669 2.67 45 0".into());
+            let text = compose(dll, "-", &after, Some(100), &[(200, 1000, before.clone())]);
+            std::fs::write(file_of(dll), text).unwrap();
+            assert_eq!(read_state(dll, Some(100), None).unwrap().lines, after);
+            assert_eq!(read_state(dll, Some(200), None).unwrap().lines, before);
+            let other = SaveSeen { name: "SARC0000".into(), ..dll.clone() };
+            assert!(read_state(&other, Some(100), None).unwrap().lines.is_empty());
+            let old = SaveSeen { mod_dir: built_in.mod_dir.clone(), ..other.clone() };
+            std::fs::write(file_of(&old), compose(&old, "-", &["h 504d4805".into()], Some(100), &[])).unwrap();
+            let legacy = read_state(&other, Some(100), Some(&built_in.mod_dir)).unwrap();
+            assert_eq!(legacy.lines, ["h 504d4805"]);
+        });
     }
 
     #[test]

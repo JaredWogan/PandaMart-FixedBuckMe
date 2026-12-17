@@ -66,7 +66,7 @@ const STORE_STATE: Addr = Addr(0x4a7_e690);
 /// tyre, bool) -> bool; SET_VEHICLE_TYRE_BURST (vehicle 2, tyre, on rim, f32).
 const LIGHTS_GET: Addr = Addr(0x4a8_3f70);
 const LIGHTS_SET: Addr = Addr(0x4a9_0310);
-const BODY_GET: Addr = Addr(0x4a8_6150);
+pub(super) const BODY_GET: Addr = Addr(0x4a8_6150);
 const BODY_SET: Addr = Addr(0x4a9_1fd0);
 const TYRE_BURST_IS: Addr = Addr(0x4a8_aaf0);
 const TYRE_BURST: Addr = Addr(0x4a9_4c70);
@@ -159,14 +159,14 @@ fn text8(b: &[u8; 8]) -> String {
 unsafe fn parts(image: usize, v: [u64; 2]) -> Option<(usize, usize, usize)> {
     // SAFETY: the title's own lookups (no writes), by contract.
     unsafe {
-        let of_handle: extern "C" fn(*const u64) -> usize = std::mem::transmute(image + VEHICLE_OF_HANDLE);
+        let of_handle: extern "win64" fn(*const u64) -> usize = std::mem::transmute(image + VEHICLE_OF_HANDLE);
         let veh = of_handle(v.as_ptr());
         if veh == 0 {
             return None;
         }
         let id = u32_at(&read(veh + 0x9c, 4)?, 0);
-        let modc: extern "C" fn(u32) -> usize = std::mem::transmute(image + MOD_COMPONENT);
-        let shc: extern "C" fn(u32) -> usize = std::mem::transmute(image + SHADER_COMPONENT);
+        let modc: extern "win64" fn(u32) -> usize = std::mem::transmute(image + MOD_COMPONENT);
+        let shc: extern "win64" fn(u32) -> usize = std::mem::transmute(image + SHADER_COMPONENT);
         Some((veh, modc(id), shc(id)))
     }
 }
@@ -181,7 +181,7 @@ unsafe fn plate_data(image: usize, shader: usize) -> Option<(usize, usize)> {
     }
     let owner = u64_at(&read(shader + 8, 8)?, 0) as usize;
     // SAFETY: the title's lookup (masks the owner, reads its +0x28).
-    let data: extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(image + PLATE_DATA) };
+    let data: extern "win64" fn(usize) -> usize = unsafe { std::mem::transmute(image + PLATE_DATA) };
     let d = data(owner);
     (d != 0).then_some((owner, d))
 }
@@ -195,7 +195,7 @@ unsafe fn plate_shown(image: usize, shader: usize) -> [u8; 8] {
     // SAFETY: by contract.
     unsafe {
         let Some((_, d)) = plate_data(image, shader) else { return [0; 8] };
-        let get: extern "C" fn(usize) -> usize = std::mem::transmute(image + PLATE_GET);
+        let get: extern "win64" fn(usize) -> usize = std::mem::transmute(image + PLATE_GET);
         let s = get(d);
         if s == 0 {
             return [0; 8];
@@ -224,10 +224,10 @@ pub(super) unsafe fn plate_put(image: usize, v: [u64; 2], text: &[u8; 8]) -> boo
     unsafe {
         let Some((_, modc, shader)) = parts(image, v) else { return false };
         let Some((owner, d)) = plate_data(image, shader) else { return false };
-        let lock: extern "C" fn(usize) = std::mem::transmute(image + LOCK);
-        let unlock: extern "C" fn(usize) = std::mem::transmute(image + UNLOCK);
-        let set: extern "C" fn(usize, *const u8, i32, i32) -> i32 = std::mem::transmute(image + PLATE_SET);
-        let apply: extern "C" fn(usize, usize) = std::mem::transmute(image + PLATE_APPLY);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(image + LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(image + UNLOCK);
+        let set: extern "win64" fn(usize, *const u8, i32, i32) -> i32 = std::mem::transmute(image + PLATE_SET);
+        let apply: extern "win64" fn(usize, usize) = std::mem::transmute(image + PLATE_APPLY);
         let mut buf = [0u8; 16];
         buf[..8].copy_from_slice(text);
         lock(image + VEHICLE_LOCK);
@@ -408,6 +408,30 @@ pub(super) fn differences(a: &Record, b: &Record) -> Vec<String> {
 /// what happens): body health and burst tyres, source / copy.
 pub(super) fn damage_notes(a: &Record, b: &Record) -> String {
     format!("body health {:.0} / {:.0}, burst tyres {:02x} / {:02x}", a.body, b.body, a.tyres, b.tyres)
+}
+
+/// Vehicle audit only. Compare the inventory's candidate key against the
+/// existing IDs. Calling game_state here would create another stored state.
+pub(crate) fn audit_stored_build(image: usize, key: u32) -> Option<(usize, bool)> {
+    let at = image + STATES;
+    let head = read(at, 0x10)?;
+    let count = u32_at(&head, 4) as usize;
+    if count == 0 || count > 4096 || count > u32_at(&head, 0) as usize {
+        return None;
+    }
+    let list = u64_at(&head, 8) as usize;
+    let ptrs = read(list, count * 8)?;
+    let mut found = false;
+    for i in 0..count {
+        let obj = u64_at(&ptrs, i * 8) as usize;
+        let id = read(obj.checked_add(0x10)?, 4)?;
+        if u32_at(&id, 0) == key {
+            found = true;
+            break;
+        }
+    }
+    // An unreadable or changing list cannot establish a missing ID.
+    (read(at, 0x10)? == head && read(list, count * 8)? == ptrs).then_some((count, found))
 }
 
 /// The title's detailed stored state of a car, offset by offset: the id
@@ -1192,11 +1216,14 @@ static OWN_CHECKS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 /// # Safety
 /// On a script thread; `v` a live vehicle.
 pub(super) unsafe fn tie_of(image: usize, v: [u64; 2]) -> (u32, [u32; 4]) {
+    if [VEHICLE_OF_HANDLE, MOD_COMPONENT, SHADER_COMPONENT, VEHICLE_EXTENSION].iter().any(|&a| image + a == 0) {
+        return (0, [0; 4]);
+    }
     // SAFETY: the title's lookups, read only.
     unsafe {
         let Some((veh, _, _)) = parts(image, v) else { return (0, [0; 4]) };
         let Some(id) = read(veh + 0x9c, 4).map(|b| u32_at(&b, 0)) else { return (0, [0; 4]) };
-        let ext: extern "C" fn(u32) -> usize = std::mem::transmute(image + VEHICLE_EXTENSION);
+        let ext: extern "win64" fn(u32) -> usize = std::mem::transmute(image + VEHICLE_EXTENSION);
         let e = ext(id);
         if e == 0 {
             return (0, [0; 4]);

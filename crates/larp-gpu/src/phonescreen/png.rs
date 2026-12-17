@@ -1,6 +1,47 @@
-//! A small PNG reader for the shop's catalogue pictures (8-bit RGB or
+//! PNG output and a small reader for the shop's catalogue pictures (8-bit RGB or
 //! RGBA, grey, grey with alpha; not interlaced): what the photo tool writes
 //! (`phone-mod\tools\catalog_photos.py`). Anything else is refused.
+
+/// Write opaque screen captures or the transparent grid badge from RGBA rows.
+pub(super) fn encode(w: u32, h: u32, px: &[[u8; 4]], alpha: bool) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        let c = crc(&out[start..]);
+        out.extend(c.to_be_bytes());
+    }
+    let channels = if alpha { 4 } else { 3 };
+    let mut raw = Vec::with_capacity((w as usize * channels + 1) * h as usize);
+    for y in 0..h as usize {
+        raw.push(0);
+        for p in &px[y * w as usize..(y + 1) * w as usize] {
+            raw.extend_from_slice(&p[..channels]);
+        }
+    }
+    let mut z = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, _) = zlib_rs::compress_slice(&mut z, &raw, zlib_rs::DeflateConfig::new(6));
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut head = Vec::new();
+    head.extend(w.to_be_bytes());
+    head.extend(h.to_be_bytes());
+    head.extend([8, if alpha { 6 } else { 2 }, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &head);
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
 
 /// A picture: `width` x `height` pixels, RGB, rows top to bottom.
 pub(crate) struct Image {
@@ -15,6 +56,25 @@ fn be32(b: &[u8]) -> u32 {
 
 /// Decodes `bytes`, or says why not.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Image, String> {
+    let (width, height, channels, rows) = decode_rows(bytes)?;
+    let pixels = rows
+        .chunks_exact(channels)
+        .map(|p| match channels {
+            1 | 2 => [p[0]; 3],
+            _ => [p[0], p[1], p[2]],
+        })
+        .collect();
+    Ok(Image { width, height, pixels })
+}
+
+/// Both VISE icons keep their original alpha channel on PengVIn.
+#[cfg(target_os = "linux")]
+pub fn icon_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height, channels, rows) = decode_rows(bytes).ok()?;
+    (channels == 4).then_some((width, height, rows))
+}
+
+fn decode_rows(bytes: &[u8]) -> Result<(u32, u32, usize, Vec<u8>), String> {
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("not a PNG".into());
     }
@@ -94,12 +154,5 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, String> {
         }
         prev.copy_from_slice(row);
     }
-    let pixels = rows
-        .chunks_exact(channels)
-        .map(|p| match channels {
-            1 | 2 => [p[0]; 3],
-            _ => [p[0], p[1], p[2]],
-        })
-        .collect();
-    Ok(Image { width, height, pixels })
+    Ok((width, height, channels, rows))
 }

@@ -182,6 +182,12 @@ fn valid([f, r]: [f32; 2]) -> bool {
     FLOOR.get(row as usize).is_some_and(|v| v & (1u128 << bit) != 0)
 }
 
+// The aft lift is on both levels. Keep camera probes on the surveyed
+// promenade footprint until the car takes over, even above the stairs.
+pub(super) fn promenade_lens(p: [f32; 2]) -> bool {
+    valid(p) || super::car::portal(Stop::Top, p)
+}
+
 pub(super) fn add([x, y]: [f32; 2], [a, b]: [f32; 2]) -> [f32; 2] {
     [x + a, y + b]
 }

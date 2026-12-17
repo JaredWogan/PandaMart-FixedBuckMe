@@ -679,6 +679,25 @@ pub(crate) fn tick(image: usize, handler: usize) {
     BUSY.store(false, Ordering::Release);
 }
 
+/// The armored ambulance has finished its physical trip. Use exactly
+/// the normal home exit, only after the caller confirms ground clearance.
+/// # Safety
+/// As `call`, for the live player on the script thread.
+pub(crate) unsafe fn return_patient(image: usize, me: [u64; 2], door: [f32; 4]) -> bool {
+    if [REQUEST_COLLISION_AT_COORD, SET_ENTITY_COORDS, SET_ENTITY_HEADING, IN_ANY_VEHICLE, GET_INTERIOR_FROM_ENTITY]
+        .iter().any(|a| image + *a == 0) {
+        return false;
+    }
+    unsafe {
+        if call(image + IN_ANY_VEHICLE, &[me[0], me[1], 0, 0, 0])[0] & 255 != 0
+            || call(image + GET_INTERIOR_FROM_ENTITY, &me)[0] as u32 != 0 {
+            return false;
+        }
+        put(image, me, door);
+    }
+    true
+}
+
 /// Puts the ped at `to` facing `to[3]`.
 ///
 /// # Safety

@@ -1,9 +1,10 @@
 //! BuckMe extension: PandaMart can now book up to $1 billion into the
 //! player's existing BuckMe account. See shopbuckme.rs. An above-limit
 //! change uses the checked cash item under the inventory lock. An
-//! unconfirmed bank can never pay. Without a confirmed account, a unique
-//! above-limit wallet can take a separate checked cash debit. The notes
-//! below describe the original game request route, still used otherwise.
+//! unconfirmed bank can never pay. A unique above-limit wallet can
+//! cover a complete order even when other accounts exist. The same is
+//! true for one independently verified over-limit 33894998 account. The
+//! notes below describe the game request route, still used otherwise.
 //!
 //! The mod's ONE money route (merge of 2026-12-11; first written for the
 //! businesses, business engineer, runs 104-109): every payment and every
@@ -64,6 +65,8 @@
 
 #[path = "shopbuckme.rs"]
 pub(crate) mod buckme;
+#[path = "shopdaily.rs"]
+pub(crate) mod daily;
 use crate::modaddr::Addr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -106,6 +109,9 @@ static CASH_READY: AtomicBool = AtomicBool::new(false);
 static PARACHUTE_READY: AtomicBool = AtomicBool::new(false);
 static CHARGE_AMOUNT_AT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -339,6 +345,9 @@ const SLOT_FULL: u32 = 0x18f2_26cb;
 const WALLET_CAP: i64 = 20_000;
 const WALLET: u32 = 0xed7f_9a66;
 const CASH_SLOT: u32 = 0xf824_8dc6;
+const PRIMARY: u32 = 0x3389_4998;
+const PRIMARY_CAP: i64 = 85_000;
+const PRIMARY_CASH_SLOT: u32 = 0x81cc_2559;
 type Place = ([u32; 4], u32);
 
 fn shortfall(remaining: i64, available: i64) -> Option<String> {
@@ -400,16 +409,33 @@ impl Purse {
     }
 
     fn display(&self, shown: Option<[i64; 2]>) -> i64 {
+        // A trainer can leave more than the game's carry limit in cash.
+        // Show that source exactly once when it can pay. A displayed but
+        // ambiguous bank is never added to a verified wallet.
+        if self.over_limit_wallet().is_some() {
+            return if self.confirmed { total(&self.mine) } else { self.pocket };
+        }
         if !self.confirmed {
             return shown.and_then(|[a, b]| a.checked_add(b)).unwrap_or(0).max(0);
         }
         total(&self.mine) - self.pocket
     }
 
+    fn wallet_cash(&self) -> Option<Item> {
+        let guid = self.wallet?;
+        let w = self.mine.iter().find(|c| c.guid == guid)?;
+        (w.id == CASH && w.slot == CASH_SLOT && self.pocket == w.count
+            && self.ids.contains(&(w.parent, WALLET))).then_some(*w)
+    }
+
     fn wallet_only(&self) -> Option<Item> {
-        let [w] = self.mine.as_slice() else { return None };
-        (self.wallet == Some(w.guid) && w.id == CASH && w.slot == CASH_SLOT &&
-            self.pocket == w.count && self.ids.contains(&(w.parent, WALLET))).then_some(*w)
+        if self.mine.len() != 1 { return None; }
+        self.wallet_cash()
+    }
+
+    fn over_limit_wallet(&self) -> Option<Item> {
+        if self.pocket <= WALLET_CAP { return None; }
+        self.wallet_cash()
     }
 
     fn can_receive(&self, c: &Item) -> bool {
@@ -444,7 +470,7 @@ impl Purse {
 fn cap_of(id: u32) -> Option<i64> {
     match id {
         buckme::ID => Some(buckme::NATIVE),
-        0x3389_4998 => Some(85_000),
+        PRIMARY => Some(PRIMARY_CAP),
         0xdb44_180c => Some(STACK_MOST),
         _ => None,
     }
@@ -521,9 +547,9 @@ const PROLOGUES: [(Addr, &[u8]); 3] = [
 /// # Safety
 /// As `call`.
 pub(crate) unsafe fn shown_bank(image: usize) -> Option<[i64; 2]> {
-    type EntityOf = unsafe extern "C" fn(u32) -> usize;
-    type BucketCount = unsafe extern "C" fn(usize, u32, u32) -> i64;
-    type Lock = unsafe extern "C" fn(usize);
+    type EntityOf = unsafe extern "win64" fn(u32) -> usize;
+    type BucketCount = unsafe extern "win64" fn(usize, u32, u32) -> i64;
+    type Lock = unsafe extern "win64" fn(usize);
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *OK.get_or_init(|| {
         let bad: Vec<String> = PROLOGUES.iter().filter(|(at, b)| read(image + *at, b.len()).as_deref() != Some(*b)).map(|(at, _)| format!("{at:#x}")).collect();
@@ -602,13 +628,17 @@ fn bank_reload_equal_balances() {
 ///
 /// # Safety
 /// As `call`.
-unsafe fn by_bank_figure(image: usize, all: &[Item], parents: &[([u32; 4], u32)], wallet_kind: Option<u32>, cache: &[([u32; 4], Option<Item>)]) -> Option<(Vec<[u32; 4]>, String)> {
+unsafe fn by_bank_figure(image: usize, all: &[Item], parents: &[([u32; 4], u32)], cache: &[([u32; 4], Option<Item>)]) -> Option<(Vec<[u32; 4]>, String)> {
     // SAFETY: by contract.
     let [a, b] = unsafe { shown_bank(image) }?;
+    bank_accounts([a, b], all, parents, cache, false)
+}
+
+fn bank_accounts([a, b]: [i64; 2], all: &[Item], parents: &[([u32; 4], u32)], cache: &[([u32; 4], Option<Item>)], require_holder: bool) -> Option<(Vec<[u32; 4]>, String)> {
     // Each account: what it may count for (all its stacks, or one of them).
     let accounts: Vec<([u32; 4], Vec<i64>)> = parents
         .iter()
-        .filter(|p| Some(p.1) != wallet_kind)
+        .filter(|p| p.1 != WALLET)
         .map(|p| {
             let counts: Vec<i64> = all.iter().filter(|c| c.parent == p.0).map(|c| c.count).collect();
             let mut ways = vec![counts.iter().sum::<i64>()];
@@ -661,7 +691,9 @@ unsafe fn by_bank_figure(image: usize, all: &[Item], parents: &[([u32; 4], u32)]
     let mut picks: Vec<u32> = pairs.iter().map(|&(ma, mb)| ma | mb).collect();
     picks.sort_unstable();
     picks.dedup();
-    if picks.len() > 1 {
+    // A direct account write needs the holder and primary/secondary split
+    // even if there is only one possible union of both buckets.
+    if require_holder || picks.len() > 1 {
         let items: Vec<_> = accounts.iter().map(|(g, _)| cache.iter().find(|c| c.0 == *g).and_then(|c| c.1)).collect();
         picks.clear();
         for (ma, mb) in pairs {
@@ -698,11 +730,9 @@ unsafe fn by_bank_figure(image: usize, all: &[Item], parents: &[([u32; 4], u32)]
 /// # Safety
 /// As `call`.
 unsafe fn purse(image: usize, inventory: u32, all: &[Item]) -> Purse {
-    let hi = crate::shop::personal_storage()[2];
     // SAFETY: by contract, throughout.
     unsafe {
         let pocket = call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(CASH), 0])[0] as i64;
-        let wallet = all.iter().find(|c| c.count == pocket && c.guid[2] == hi).or_else(|| all.iter().find(|c| c.count == pocket)).copied();
         let mut cache = Vec::new();
         let mut parents: Vec<([u32; 4], u32)> = Vec::new();
         for c in all {
@@ -711,11 +741,14 @@ unsafe fn purse(image: usize, inventory: u32, all: &[Item]) -> Purse {
                 parents.push((c.parent, id));
             }
         }
+        // Resolve the wallet independently of the bank display. Choosing
+        // the first stack with the same count can select a bank or the
+        // other protagonist's wallet immediately after a trainer edit.
+        let wallet = unique_wallet(all, pocket).filter(|w| parents.contains(&(w.parent, WALLET)));
         let mut mine_parents: Vec<[u32; 4]> = Vec::new();
         let mut how = "no wallet found".to_owned();
         // 1. The accounts whose sum is the title's own bank figure.
-        let wallet_kind = wallet.map(|w| item_id(image, inventory, w.parent, &mut cache));
-        if let Some(found) = by_bank_figure(image, all, &parents, wallet_kind, &cache) {
+        if let Some(found) = by_bank_figure(image, all, &parents, &cache) {
             how = found.1;
             mine_parents = found.0;
             if let Some(w) = wallet {
@@ -805,9 +838,11 @@ unsafe fn purse(image: usize, inventory: u32, all: &[Item]) -> Purse {
 // The wallet parent and slot were measured independently of stack GUIDs
 // (runs 114 and 129). A balance match alone cannot authorise a debit.
 fn unique_wallet(all: &[Item], pocket: i64) -> Option<Item> {
-    let mut matches = all.iter().filter(|c| c.count == pocket);
+    // An unrelated account may have the exact same number of dollars.
+    // Two carried stacks with the same count remain ambiguous.
+    let mut matches = all.iter().filter(|c| c.count == pocket && c.slot == CASH_SLOT);
     let c = *matches.next()?;
-    (pocket > 0 && matches.next().is_none() && c.id == CASH && c.slot == CASH_SLOT
+    (pocket > 0 && matches.next().is_none() && c.id == CASH
         && c.guid[0] == 0x8000_0000 && c.parent[0] == 0x8000_0000
         && all.iter().filter(|other| other.parent == c.parent).count() == 1).then_some(c)
 }
@@ -836,8 +871,14 @@ struct WalletChange {
 
 impl WalletChange {
     fn debit(p: &Purse, price: u32, save: u64, inventory: u32) -> Option<Self> {
-        let cash = p.wallet_only()?;
-        if cash.count <= WALLET_CAP || price == 0 || i64::from(price) >= cash.count { return None; }
+        let cash = p.over_limit_wallet()?;
+        if price == 0 || i64::from(price) >= cash.count { return None; }
+        // Preserve extended BuckMe as the first single-source payment.
+        // Otherwise use one complete checked wallet debit before asking
+        // the game for any native part or a $1 change destination.
+        if buckme::account(p).and_then(|c| buckme::change(c.count, Ask::Charge(price))) == Some(-i64::from(price)) {
+            return None;
+        }
         Some(Self { cash, after: cash.count - i64::from(price), save, inventory })
     }
 
@@ -887,6 +928,132 @@ static REFUND: Mutex<Option<WalletChange>> = Mutex::new(None);
 static UNCERTAIN: Mutex<Option<u64>> = Mutex::new(None);
 const CHECK_CASH: &str = "Check your cash before continuing. Reload your save.";
 
+// The title refused an oversized 33894998 payer (0x59cd03f1, run
+// 110519) and the normal split then spent the owner's other accounts.
+// Admit one complete debit before starting any native request.
+fn primary_candidate(p: &Purse, ask: Ask, who: &str) -> Option<(Item, u32)> {
+    let Ask::Charge(price) = ask else { return None };
+    if price == 0 || who == "a save after sleeping" || !p.confirmed
+        || buckme::account(p).and_then(|c| buckme::change(c.count, ask)) == Some(-i64::from(price)) {
+        return None;
+    }
+    let c = p.mine.iter().copied().find(|c| c.count > PRIMARY_CAP && c.count > i64::from(price)
+        && p.ids.contains(&(c.parent, PRIMARY)))?;
+    Some((c, price))
+}
+
+#[derive(Clone, Copy)]
+struct PrimaryChange {
+    cash: Item,
+    after: i64,
+    buckets: [i64; 2],
+    holder: [u32; 4],
+    inventory: u32,
+    save: u64,
+}
+
+impl PrimaryChange {
+    fn delta(self) -> i64 {
+        self.after - self.cash.count
+    }
+
+    fn final_buckets(self) -> Option<[i64; 2]> {
+        Some([self.buckets[0].checked_add(self.delta())?, self.buckets[1]])
+    }
+
+    // Only the original debit can be reversed. Keep the credit as a spent
+    // receipt until the next shop purchase, so a replay cannot become income.
+    fn refund(self, ask: Ask, inventory: u32, save: u64) -> Option<Self> {
+        if self.save != save || self.inventory != inventory || self.delta() >= 0
+            || !matches!(ask, Ask::Income(n) if i64::from(n) == -self.delta()) { return None; }
+        Some(Self {
+            cash: Item { count: self.after, ..self.cash }, after: self.cash.count,
+            buckets: self.final_buckets()?, ..self
+        })
+    }
+
+    // No inventory-tree fallback. Require a unique cash item, account and
+    // matching active primary bucket with the actual parent items resolved.
+    fn proven(self, all: &[Item], ids: &[([u32; 4], u32)], cache: &[([u32; 4], Option<Item>)]) -> bool {
+        let c = self.cash;
+        if c.id != CASH || c.slot != PRIMARY_CASH_SLOT || c.count < 1 || self.after < 1
+            || c.guid[0] != 0x8000_0000 || c.parent[0] != 0x8000_0000
+            || self.buckets[0] < c.count || self.buckets[1] < 0 || self.holder == [0; 4]
+            || !ids.contains(&(c.parent, PRIMARY)) || ids.iter().filter(|p| p.1 == PRIMARY).count() != 1
+            || all.iter().filter(|s| s.guid == c.guid || s.parent == c.parent).count() != 1
+            || !all.iter().any(|s| same_cash(*s, c))
+            || ids.len() != cache.len() || ids.iter().zip(cache).any(|(&(guid, id), &(key, item))| {
+                guid != key || id == 0 || !item.is_some_and(|v| v.guid == guid && v.id == id
+                    && (id != PRIMARY || (v.parent == self.holder && v.slot == 0x58dd_14da)))
+            }) { return false; }
+        bank_accounts(self.buckets, all, ids, cache, true)
+            .is_some_and(|(active, _)| active.contains(&c.parent))
+    }
+
+    /// # Safety
+    /// As start, under JOB on the script thread.
+    unsafe fn verified(self, image: usize, count: i64, buckets: [i64; 2]) -> bool {
+        let c = self.cash;
+        let inv = self.inventory;
+        // SAFETY: only the current inventory's observed GUIDs are queried.
+        unsafe {
+            let Some(top) = top_item(image, inv) else { return false };
+            let Some(holder) = crate::shop::get_item(image, inv, self.holder) else { return false };
+            let Some(bank) = crate::shop::get_item(image, inv, c.parent) else { return false };
+            holder.guid == self.holder && holder.id == 0x33d9_3b8c && holder.parent == top && holder.slot == 0xc83a_e766
+                && bank.guid == c.parent && bank.id == PRIMARY && bank.parent == self.holder && bank.slot == 0x58dd_14da
+                && find(image, inv, c.parent, CASH, c.slot) == Some(c.guid)
+                && crate::shop::get_item(image, inv, c.guid).is_some_and(|s| same_cash(s, Item { count, ..c }))
+                && shown_bank(image) == Some(buckets) && crate::modsave::ready() && crate::modsave::generation() == self.save
+        }
+    }
+}
+
+static PRIMARY_RECEIPT: Mutex<Option<PrimaryChange>> = Mutex::new(None);
+
+/// # Safety
+/// As start. JOB is held and the wallet route has already declined.
+unsafe fn primary_payment(image: usize, inventory: u32, p: &Purse, all: &[Item], ask: Ask, who: &str) -> Result<Option<i64>, String> {
+    let mut receipt = PRIMARY_RECEIPT.lock().unwrap_or_else(|e| e.into_inner());
+    let save = crate::modsave::generation();
+    // SAFETY: start supplied the current inventory and its full cash snapshot.
+    unsafe {
+        let change = if who == "a refund" {
+            let Some(original) = *receipt else { return Ok(None) };
+            original.refund(ask, inventory, save).ok_or(AMBIGUOUS)?
+        } else {
+            let Some((cash, price)) = primary_candidate(p, ask, who) else { return Ok(None) };
+            let holder = crate::shop::get_item(image, inventory, cash.parent).ok_or(AMBIGUOUS)?.parent;
+            PrimaryChange { cash, after: cash.count - i64::from(price), buckets: shown_bank(image).ok_or(AMBIGUOUS)?, holder, inventory, save }
+        };
+        let cache = p.ids.iter().map(|&(g, _)| (g, crate::shop::get_item(image, inventory, g))).collect::<Vec<_>>();
+        let c = change.cash;
+        let after = change.final_buckets().ok_or(AMBIGUOUS)?;
+        if !p.confirmed || !p.mine.iter().any(|s| same_cash(*s, c)) || !change.proven(all, &p.ids, &cache) {
+            return Err(AMBIGUOUS.into());
+        }
+        let mut expected = all.to_vec();
+        expected.iter_mut().find(|s| same_cash(**s, c)).ok_or(AMBIGUOUS)?.count = change.after;
+        // A shop that cannot deliver must be able to prove the same owner
+        // after the debit. Reject a projected tie before moving any cash.
+        if who == "a shop purchase" && let Ask::Charge(price) = ask
+            && !change.refund(Ask::Income(price), inventory, save).is_some_and(|undo| undo.proven(&expected, &p.ids, &cache)) {
+            return Err(AMBIGUOUS.into());
+        }
+        if !exact_cash(all.to_vec(), &stacks(image, inventory)) || !change.verified(image, c.count, change.buckets)
+            || cell_for_cash(image, inventory, &c, Some(change.after)).is_none() {
+            return Err(AMBIGUOUS.into());
+        }
+        if !change.verified(image, change.after, after) || !exact_cash(expected, &stacks(image, inventory)) {
+            *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(save);
+            tracing::error!("money: primary account readback failed for {who}, payment stopped");
+            return Err(CHECK_CASH.into());
+        }
+        if matches!(who, "a shop purchase" | "a refund") { *receipt = Some(change); }
+        Ok(Some(change.delta()))
+    }
+}
+
 /// The ordinary income request can spill into other accounts and the
 /// wallet. Daily legal takings have exactly one permitted destination.
 ///
@@ -896,7 +1063,7 @@ const CHECK_CASH: &str = "Check your cash before continuing. Reload your save.";
 pub(crate) unsafe fn deposit_business(image: usize, inventory: u32, all: &[Item], due: u64) -> Option<(u32, Vec<Item>)> {
     let job = JOB.try_lock().ok()?;
     let save = crate::modsave::generation();
-    if job.is_some() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) { return None; }
+    if daily::busy() || job.is_some() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) { return None; }
     // SAFETY: the idle script thread owns this inventory and money guard.
     let p = unsafe { purse(image, inventory, all) };
     let c = buckme::account(&p)?;
@@ -938,12 +1105,17 @@ unsafe fn wallet_payment(image: usize, inventory: u32, p: &Purse, all: &[Item], 
         previous.reverse(ask, save, inventory).ok_or(AMBIGUOUS)?
     } else {
         if who == "a shop purchase" { *receipt = None; }
-        if p.pocket <= WALLET_CAP || p.wallet_only().is_none() || ask == Ask::Charge(0) { return Ok(None); }
-        // Sleeping requires a native request. Never deposit extra cash
-        // in an overfull wallet or attempt a partial ambiguous payment.
-        let Ask::Charge(price) = ask else { return Err(AMBIGUOUS.into()) };
-        if who == "a save after sleeping" { return Err(AMBIGUOUS.into()); }
-        WalletChange::debit(p, price, save, inventory).ok_or(AMBIGUOUS)?
+        if p.over_limit_wallet().is_none() || ask == Ask::Charge(0) { return Ok(None); }
+        let debit = match ask {
+            Ask::Charge(price) if who != "a save after sleeping" => WalletChange::debit(p, price, save, inventory),
+            _ => None,
+        };
+        let Some(debit) = debit else {
+            // Income, the native save request and bank-backed purchases
+            // retain their existing route. No funds have moved yet.
+            return if p.wallet_only().is_some() { Err(AMBIGUOUS.into()) } else { Ok(None) };
+        };
+        debit
     };
     let c = change.cash;
     // SAFETY: check the entire census, fresh parent, cash item and
@@ -1045,8 +1217,8 @@ pub(crate) unsafe fn request_end(image: usize, inventory: u32, id: u64) -> Optio
     // SAFETY: the title's two lookups, which only read; on a script thread.
     unsafe {
         let inventories = *((image + Addr(0xa92_2bd8)) as *const usize);
-        let find_inventory: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
-        let find_request: extern "C" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
+        let find_inventory: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xb4_4d50));
+        let find_request: extern "win64" fn(usize, u32) -> usize = std::mem::transmute(image + Addr(0xc3_8260));
         let inv = find_inventory(inventories, inventory);
         if inv == 0 {
             return None;
@@ -1102,11 +1274,11 @@ unsafe fn cash_object(image: usize, inventory: u32, s: &Item) -> Option<usize> {
 }
 
 /// Verify the currency, identity and starting balance under one command
-/// lock. Only verified BuckMe and over-limit wallet changes replace a count.
+/// lock. Only verified account and over-limit wallet changes replace a count.
 unsafe fn cell_for_cash(image: usize, inventory: u32, s: &Item, replacement: Option<i64>) -> Option<usize> {
-    type FindInventory = unsafe extern "C" fn(usize, u32) -> usize;
-    type FindItem = unsafe extern "C" fn(usize, *const u64) -> usize;
-    type Lock = unsafe extern "C" fn(usize);
+    type FindInventory = unsafe extern "win64" fn(usize, u32) -> usize;
+    type FindItem = unsafe extern "win64" fn(usize, *const u64) -> usize;
+    type Lock = unsafe extern "win64" fn(usize);
     if !checked(image) {
         return None;
     }
@@ -1147,7 +1319,7 @@ unsafe fn cell_for_cash(image: usize, inventory: u32, s: &Item, replacement: Opt
 /// # Safety
 /// As `call`.
 unsafe fn move_value(image: usize, inventory: u32, to: &Item, cap: i64, from: &[Item], amount: i64) -> i64 {
-    type Lock = unsafe extern "C" fn(usize);
+    type Lock = unsafe extern "win64" fn(usize);
     let amount = amount.min(cap - 1 - to.count).max(0);
     // SAFETY: by contract.
     let Some(target) = (unsafe { cash_object(image, inventory, to) }) else {
@@ -1282,14 +1454,19 @@ impl Outcome {
         }
     }
 
+    /// Wage handling must not depend on the language of the failure text.
+    pub(crate) fn insufficient_funds(&self) -> bool {
+        self.code == NOT_ENOUGH
+    }
+
     /// Why a charge failed, for the player.
     pub(crate) fn why(&self) -> String {
         match self.code {
-            NOT_ENOUGH => "not enough money".into(),
+            NOT_ENOUGH => larp_i18n::tr("not enough money"),
             NO_PAYER => "the game cannot charge this balance".into(),
-            0 => "the game did not answer".into(),
+            0 => larp_i18n::tr("the game did not answer"),
             // The code is in the log.
-            _ => "the game refused the payment".into(),
+            _ => larp_i18n::tr("the game refused the payment"),
         }
     }
 }
@@ -1351,7 +1528,7 @@ static TAKES: Mutex<Vec<[u32; 4]>> = Mutex::new(Vec::new());
 pub(crate) fn idle() -> bool {
     // An outcome nobody took within 2 s (its owner let it go: a load) does
     // not count.
-    JOB.try_lock().is_ok_and(|j| j.is_none()) && DONE.try_lock().is_ok_and(|d| d.iter().all(|x| x.2.elapsed().as_secs() >= 2))
+    !daily::busy() && JOB.try_lock().is_ok_and(|j| j.is_none()) && DONE.try_lock().is_ok_and(|d| d.iter().all(|x| x.2.elapsed().as_secs() >= 2))
 }
 
 /// How many requests have ended so far.
@@ -1495,8 +1672,11 @@ unsafe fn next_part(image: usize, inventory: u32, remaining: i64, tries: &mut u3
 /// player's.
 pub(crate) unsafe fn start(image: usize, inventory: u32, ask: Ask, who: &'static str) -> Result<u64, String> {
     let mut job = JOB.lock().unwrap_or_else(|e| e.into_inner());
-    if job.is_some() {
+    if daily::busy() || job.is_some() {
         return Err("Another payment is in progress. Try again in a moment.".into());
+    }
+    if who == "a shop purchase" {
+        *PRIMARY_RECEIPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     // SAFETY: by contract, throughout.
     unsafe {
@@ -1506,12 +1686,20 @@ pub(crate) unsafe fn start(image: usize, inventory: u32, ask: Ask, who: &'static
         let all = stacks(image, inventory);
         let before = total(&all);
         let mut p = purse(image, inventory, &all);
-        // This route is disjoint from BuckMe. It only runs for an
-        // absent or unresolved bank, or reversal of a prior wallet charge.
+        // Check an over-limit wallet before any partial native payment.
+        // This and the BuckMe path are mutually exclusive.
         if let Some(delta) = wallet_payment(image, inventory, &p, &all, ask, who)? {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let after = before + delta;
             tracing::info!("money: #{id} for {who} ended: {ask:?} via verified wallet, cash {} -> {} ({})",
+                money(before), money(after), money(delta));
+            remember_outcome(id, Outcome { ask, state: Some(5), code: 0, before, after });
+            return Ok(id);
+        }
+        if let Some(delta) = primary_payment(image, inventory, &p, &all, ask, who)? {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let after = before + delta;
+            tracing::info!("money: #{id} for {who} ended: {ask:?} via verified 33894998, cash {} -> {} ({})",
                 money(before), money(after), money(delta));
             remember_outcome(id, Outcome { ask, state: Some(5), code: 0, before, after });
             return Ok(id);
@@ -1845,11 +2033,8 @@ pub(crate) unsafe fn phone_money(image: usize, inventory: u32) -> (i64, i64) {
     let all = unsafe { stacks(image, inventory) };
     // SAFETY: by contract.
     let purse = unsafe { purse(image, inventory, &all) };
-    // The game's money display shows his accounts' stacks, all of them,
-    // without the wallet (FINDINGS run 117: the display adds all 667 edited
-    // stacks; the title's own bank walk, `shown_bank`, counts one a place).
-    // Two accounts can show the same balance on early saves. In that
-    // case use the game's active bank figure, never every account's sum.
+    // Normally show the same bank figure as the game (run 117).
+    // Purse::display also handles verified over-limit cash.
     let shown = if purse.confirmed { None } else { unsafe { shown_bank(image) } };
     (purse.display(shown), total(&good(&purse.mine)))
 }
@@ -1867,6 +2052,105 @@ mod payment_tests {
             confirmed: true, mine, wallet: None, pocket: 0, ids: vec![],
             crowded: vec![], into: vec![],
         }
+    }
+
+    // 110519: one oversized primary, a normal BuckMe account, another
+    // account whose 667 stacks count as one in the title, and both wallets.
+    // Only the aggregate and the counted stack matter for the crowded slot.
+    fn primary_fixture() -> (Purse, Vec<Item>, Vec<([u32; 4], Option<Item>)>, PrimaryChange) {
+        let mut all = Vec::new();
+        let mut cache = Vec::new();
+        let mut p = purse_for(Vec::new());
+        for (n, (id, count, holder)) in [
+            (PRIMARY, 7_920_000, 1), (buckme::ID, 5401, 1), (0xdb44_180c, 1_100_004, 1),
+            (0x7215_1ac3, 2, 3), (WALLET, 7666, 4), (WALLET, 19_667, 5),
+            (0xcfef_dcf1, 5000, 2), (0xb84a_2da6, 95_000, 2), (0xa61b_8949, 400_000, 2), (0x6ab8_1283, 500_000, 2),
+        ].into_iter().enumerate() {
+            let parent = [0x8000_0000, 0, 2, n as u32];
+            let slot = match id { PRIMARY => PRIMARY_CASH_SLOT, WALLET => CASH_SLOT, _ => 1 };
+            let c = Item { parent, slot, ..cash(n as u32, count) };
+            let account = Item { guid: parent, id, parent: [holder; 4], slot: 0x58dd_14da, count: 1 };
+            all.push(c);
+            p.ids.push((parent, id));
+            cache.push((parent, Some(account)));
+            if n < 5 { p.mine.push(c); }
+        }
+        p.wallet = Some(all[4].guid);
+        p.pocket = all[4].count;
+        for n in 10..676 {
+            let c = Item { parent: all[2].parent, ..cash(n, if n == 675 { 1_148_349 } else { 1_462_000 }) };
+            all.push(c);
+            p.mine.push(c);
+        }
+        let change = PrimaryChange { cash: all[0], after: 6_270_000, buckets: [9_025_405, 2], holder: [1; 4], save: 1, inventory: 3 };
+        (p, all, cache, change)
+    }
+
+    #[test]
+    fn oversized_primary_first_order_and_one_exact_refund() {
+        let (p, all, cache, change) = primary_fixture();
+        let (selected, price) = primary_candidate(&p, Ask::Charge(1_650_000), "a shop purchase").unwrap();
+        assert!(same_cash(change.cash, selected));
+        assert!(change.proven(&all, &p.ids, &cache));
+        assert_eq!(total(&all), 983_431_089);
+        assert_eq!(change.final_buckets(), Some([7_375_405, 2]));
+        let mut paid = all.clone();
+        paid[0].count = change.after;
+        assert_eq!(total(&paid), 981_781_089);
+        let mut wrong = paid.clone();
+        // Taking even a dollar from BuckMe or the other wallet cannot pass.
+        for index in [1, 5, 10] {
+            wrong[index].count -= 1;
+            wrong[0].count += 1;
+            assert!(!exact_cash(paid.clone(), &wrong));
+            wrong.clone_from(&paid);
+        }
+        let undo = change.refund(Ask::Income(price), 3, 1).unwrap();
+        assert!(undo.proven(&paid, &p.ids, &cache));
+        assert_eq!(undo.final_buckets(), Some(change.buckets));
+        assert_eq!(undo.after, selected.count);
+        assert!(undo.refund(Ask::Income(price), 3, 1).is_none());
+        assert!(change.refund(Ask::Income(price - 1), 3, 1).is_none());
+        assert!(change.refund(Ask::Income(price), 4, 1).is_none());
+        assert!(change.refund(Ask::Income(price), 3, 2).is_none());
+        paid[0].count -= 1;
+        assert!(!undo.proven(&paid, &p.ids, &cache));
+    }
+
+    #[test]
+    fn primary_cannot_use_missing_guessed_or_ambiguous_ownership() {
+        let (mut p, mut all, mut cache, change) = primary_fixture();
+        let order = Ask::Charge(1_650_000);
+        p.confirmed = false;
+        assert!(primary_candidate(&p, order, "a shop purchase").is_none());
+        assert!(!change.proven(&all, &p.ids, &[]));
+        assert!(!(PrimaryChange { holder: [2; 4], ..change }).proven(&all, &p.ids, &cache));
+        // The union matches, but the game cannot use BuckMe as its secondary account.
+        assert!(!(PrimaryChange { buckets: [7_920_000, 5401], ..change }).proven(&all, &p.ids, &cache));
+        let alt = PrimaryChange { buckets: [7_920_000, 2], ..change };
+        all[8].count = 7_920_000;
+        assert!(!alt.proven(&all, &p.ids, &cache));
+        all[8].count = 400_000;
+        all.push(Item { guid: [7; 4], ..all[0] });
+        assert!(!change.proven(&all, &p.ids, &cache));
+        let _ = all.pop();
+        cache[1].1.as_mut().unwrap().parent = [2; 4];
+        assert!(!change.proven(&all, &p.ids, &cache));
+    }
+
+    #[test]
+    fn primary_does_not_replace_ordinary_payments_or_extended_buckme() {
+        let (mut p, _, _, _) = primary_fixture();
+        let shop = "a shop purchase";
+        assert!(primary_candidate(&p, Ask::Income(5), shop).is_none());
+        assert!(primary_candidate(&p, Ask::Charge(0), shop).is_none());
+        assert!(primary_candidate(&p, Ask::Charge(1), "a save after sleeping").is_none());
+        assert!(primary_candidate(&p, Ask::Charge(7_920_000), shop).is_none());
+        p.mine[1].count = 2_000_000;
+        assert!(primary_candidate(&p, Ask::Charge(1_650_000), shop).is_none());
+        p.mine[1].count = 5401;
+        p.mine[0].count = PRIMARY_CAP;
+        assert!(primary_candidate(&p, Ask::Charge(1), shop).is_none());
     }
 
     #[test]
@@ -1924,8 +2208,8 @@ mod payment_tests {
         let (all, mut p) = logged_save();
         assert_eq!(total(&all), 27_000_140);
         p.restrict_fallback(&all);
-        assert_eq!(p.display(Some([7_000_000, 0])), 7_000_000);
-        assert_eq!(p.display(None), 0);
+        assert_eq!(p.display(Some([7_000_000, 0])), 7_920_000);
+        assert_eq!(p.display(None), 7_920_000);
         assert_eq!(p.mine.len(), 1);
         assert!(p.give_into(&[]).is_none());
         assert!(buckme::account(&p).is_none());
@@ -1975,7 +2259,12 @@ mod payment_tests {
         let mut paid = all.clone();
         paid[7].count = debit.after;
         assert_eq!(paid[7].count, paid[0].count);
-        assert!(unique_wallet(&paid, debit.after).is_none());
+        assert_eq!(unique_wallet(&paid, debit.after).unwrap().guid, all[7].guid);
+        p.mine[0] = paid[7];
+        p.pocket = debit.after;
+        let next = WalletChange::debit(&p, 650_000, 4, 3).unwrap();
+        assert!(next.matches_source(&paid));
+        assert_eq!(next.after, 6_350_000);
         let refund = debit.reverse(Ask::Income(920_000), 4, 3).unwrap();
         assert!(refund.matches_source(&paid));
         assert!(refund.exact(&paid, &all));
@@ -1988,17 +2277,79 @@ mod payment_tests {
         for n in 0..7 {
             let (mut all, mut p) = logged_save();
             match n {
-                0 => all[0].count = p.pocket,
+                0 => { all[0].count = p.pocket; all[0].slot = CASH_SLOT; }
                 1 => p.ids[0].1 = 0,
                 2 => all[7].slot = 0,
                 3 => all[7].id = 0,
                 4 => { all[7].count = WALLET_CAP; p.pocket = WALLET_CAP; }
-                5 => p.confirmed = true,
+                5 => p.wallet = Some(all[0].guid),
                 _ => all[0].parent = all[7].parent,
             }
             p.restrict_fallback(&all);
             assert!(WalletChange::debit(&p, 1, 4, 3).is_none());
         }
+    }
+
+    #[test]
+    fn first_order_with_verified_banks_can_charge_one_over_limit_wallet() {
+        // Both characters have wallets. Neither a bank transaction nor
+        // spending at a native store should be required before checkout.
+        let (mut all, mut p) = logged_save();
+        let other = Item { parent: [0x8000_0000, 0, 9, 11], slot: CASH_SLOT, ..cash(9, 19_667) };
+        all.push(other);
+        let bank = Item { count: 5_401, ..all[1] };
+        all[1] = bank;
+        p.confirmed = true;
+        p.mine = vec![bank, all[7]];
+        p.into = vec![bank];
+        p.ids.extend([(other.parent, WALLET), (bank.parent, buckme::ID)]);
+        assert_eq!(p.display(None), 7_925_401);
+        let debit = WalletChange::debit(&p, 1_650_000, 4, 3).unwrap();
+        assert!(debit.matches_source(&all));
+        assert_eq!(debit.after, 6_270_000);
+        let mut paid = all.clone();
+        paid[7].count = debit.after;
+        assert!(debit.exact(&all, &paid));
+        assert!(!debit.matches_source(&paid));
+        p.pocket = debit.after;
+        p.mine[1] = paid[7];
+        assert_eq!(p.display(None), 6_275_401);
+        let refund = debit.reverse(Ask::Income(1_650_000), 4, 3).unwrap();
+        assert!(refund.matches_source(&paid) && refund.exact(&paid, &all));
+        paid[8].count -= 1;
+        assert!(!debit.exact(&all, &paid));
+        assert!(WalletChange::debit(&p, 7_000_000, 4, 3).is_none());
+    }
+
+    #[test]
+    fn extended_buckme_has_priority_when_it_covers_the_entire_order() {
+        let (all, mut p) = logged_save();
+        let bank = cash(1, 650_001);
+        p.confirmed = true;
+        p.ids.push((bank.parent, buckme::ID));
+        p.mine = vec![all[7], bank];
+        assert!(WalletChange::debit(&p, 650_000, 4, 3).is_none());
+        // A split would require a $1 change destination. Pay the full
+        // price from the wallet before asking for any bank payment.
+        p.mine[1].count -= 1;
+        let debit = WalletChange::debit(&p, 650_000, 4, 3).unwrap();
+        assert_eq!(debit.after, 7_270_000);
+    }
+
+    #[test]
+    fn matching_carried_counts_do_not_choose_a_character_by_order() {
+        let (mut all, mut p) = logged_save();
+        let other = Item { parent: [0x8000_0000, 0, 9, 11], slot: CASH_SLOT, ..cash(9, p.pocket) };
+        all.push(other);
+        p.ids.push((other.parent, WALLET));
+        assert!(unique_wallet(&all, p.pocket).is_none());
+        all.reverse();
+        assert!(unique_wallet(&all, p.pocket).is_none());
+        p.restrict_fallback(&all);
+        assert!(p.mine.is_empty());
+        assert!(WalletChange::debit(&p, 8_150, 4, 3).is_none());
+        assert_eq!(p.display(Some([7_000_000, 0])), 7_000_000);
+        assert_eq!(p.display(None), 0);
     }
 
     #[test]

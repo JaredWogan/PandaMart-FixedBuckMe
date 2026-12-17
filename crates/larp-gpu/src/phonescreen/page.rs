@@ -9,9 +9,18 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
-use windows::Win32::Graphics::Gdi::*;
-use windows::core::PCWSTR;
+use super::text::{Font, Surface};
+
+#[path = "pandakea.rs"]
+mod pandakea;
+
+/// The ids select illustrations without using translated names or prices.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Showroom {
+    Departments(Vec<u16>),
+    Products(Vec<u16>),
+    Item(u16),
+}
 
 /// What a row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +78,7 @@ impl Row {
 /// rows, an optional notice, and a line at the bottom.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
+    pub showroom: Option<Showroom>,
     pub title: String,
     pub back: bool,
     pub rows: Vec<Row>,
@@ -89,6 +99,9 @@ pub struct Page {
     pub home_icon: bool,
     /// Current row-major native slot. The unregistered icon uses HOME_SLOT.
     pub home_slot: Option<u8>,
+    /// The home screen is Lucia's phone's, whose icons are taller
+    /// ([`home_icon`]).
+    pub lucia: bool,
     /// The icon is the chosen one: the title's white ring around it, its
     /// name in the label at the bottom, and the last app's ring taken away
     /// (from a clean picture of the screen, `super::clean`).
@@ -131,10 +144,6 @@ pub const BANNER_UNITS: f32 = 70.0;
 pub const HOME_SLOT: (f32, f32, f32) = (310.0, 724.0, 40.0);
 /// The "Y" badge on the icon: centre offset and radius.
 const BADGE_AT: (f32, f32, f32) = (30.0, -30.0, 14.0);
-/// The last app's place (Settings: row 4, column 2), where the title's ring
-/// stands while our icon is the chosen one: the box taken from a clean
-/// picture.
-pub const LAST_APP_BOX: [u32; 4] = [150, 668, 262, 780];
 /// The label under the grid that names the chosen app (run 220's dump: a
 /// pill centred at 254, 882): the strip drawn anew with our app's name.
 pub const LABEL_BOX: [u32; 4] = [80, 844, 432, 922];
@@ -151,8 +160,8 @@ fn badge_colour() -> u32 {
 /// The PandaMart badge: a panda face (an original drawing: white face, black
 /// ears, eye patches and nose) on a round badge of `bg`, in the title's flat
 /// icon style. Drawn straight into RGBA `px` (w x h) at centre (cx, cy),
-/// radius r, 4 x 4 samples a pixel, over what is there.
-fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) {
+/// radii (rx, ry), 4 x 4 samples a pixel, over what is there.
+fn panda(px: &mut [[u8; 4]], w: u32, h: u32, (cx, cy): (f32, f32), (rx, ry): (f32, f32), bg: u32) {
     const BLACK: u32 = 0x1c1c1e;
     const WHITE: u32 = 0xf8f8f6;
     // One sample in badge units (the badge is the unit circle): its colour,
@@ -189,8 +198,8 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
         Some(bg)
     };
     const S: usize = 4;
-    let (x0, x1) = ((cx - r - 1.0).floor().max(0.0) as u32, ((cx + r + 1.0).ceil() as u32).min(w.saturating_sub(1)));
-    let (y0, y1) = ((cy - r - 1.0).floor().max(0.0) as u32, ((cy + r + 1.0).ceil() as u32).min(h.saturating_sub(1)));
+    let (x0, x1) = ((cx - rx - 1.0).floor().max(0.0) as u32, ((cx + rx + 1.0).ceil() as u32).min(w.saturating_sub(1)));
+    let (y0, y1) = ((cy - ry - 1.0).floor().max(0.0) as u32, ((cy + ry + 1.0).ceil() as u32).min(h.saturating_sub(1)));
     for y in y0..=y1 {
         for x in x0..=x1 {
             let (mut acc, mut n) = ([0f32; 3], 0usize);
@@ -198,7 +207,7 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
                 for sx in 0..S {
                     let fx = x as f32 + (sx as f32 + 0.5) / S as f32;
                     let fy = y as f32 + (sy as f32 + 0.5) / S as f32;
-                    if let Some(c) = shade((fx - cx) / r, (fy - cy) / r) {
+                    if let Some(c) = shade((fx - cx) / rx, (fy - cy) / ry) {
                         acc[0] += (c >> 16 & 0xff) as f32;
                         acc[1] += (c >> 8 & 0xff) as f32;
                         acc[2] += (c & 0xff) as f32;
@@ -211,6 +220,15 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
             }
             let cover = n as f32 / (S * S) as f32;
             let p = &mut px[(y * w + x) as usize];
+            // Straight alpha for the native phone picture. The existing
+            // opaque on-screen badge is composited over the page below.
+            if p[3] == 0 {
+                *p = [0, 0, 0, (255.0 * cover).round() as u8];
+                for i in 0..3 {
+                    p[i] = (acc[i] / n as f32).round() as u8;
+                }
+                continue;
+            }
             for i in 0..3 {
                 let ours = acc[i] / n as f32;
                 p[i] = (ours * cover + f32::from(p[i]) * (1.0 - cover)).round() as u8;
@@ -219,26 +237,48 @@ fn panda(px: &mut [[u8; 4]], w: u32, h: u32, cx: f32, cy: f32, r: f32, bg: u32) 
     }
 }
 
-/// The centre of the title's home-screen slot `slot` (row by row, four to
-/// a row) on a 512 x 1024 screen.
-pub fn slot_centre(slot: u8) -> (f32, f32) {
-    const COLUMNS: [f32; 4] = [100.0, 206.0, 310.0, 416.0];
-    const ROWS: [f32; 4] = [372.0, 490.0, 606.0, 724.0];
-    (COLUMNS[usize::from(slot % 4)], ROWS[usize::from(slot / 4).min(3)])
+/// The same badge as the standalone grid, with transparent corners for VISE.
+pub fn panda_icon_png() -> &'static [u8] {
+    static PNG: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    PNG.get_or_init(|| {
+        const SIDE: u32 = 128;
+        let r = SIDE as f32 / 2.0;
+        let mut px = vec![[0; 4]; (SIDE * SIDE) as usize];
+        panda(&mut px, SIDE, SIDE, (r, r), (r, r), badge_colour());
+        super::png::encode(SIDE, SIDE, &px, true)
+    })
 }
 
-fn home_circle(page: &Page, scale: f32) -> (f32, f32, f32) {
-    let (x, y) = page.home_slot.map(slot_centre).unwrap_or((HOME_SLOT.0, HOME_SLOT.1));
-    (x * scale, y * scale, HOME_SLOT.2 * scale)
+/// The centre of the title's home-screen slot `slot` (row by row, four to
+/// a row) on a 512 x 1024 screen: on Lucia's phone the rows are lower.
+pub fn slot_centre(slot: u8, lucia: bool) -> (f32, f32) {
+    const COLUMNS: [f32; 4] = [100.0, 206.0, 310.0, 416.0];
+    const ROWS: [f32; 4] = [372.0, 490.0, 606.0, 724.0];
+    const LUCIA_ROWS: [f32; 4] = [379.0, 497.5, 616.0, 734.0];
+    let rows = if lucia { LUCIA_ROWS } else { ROWS };
+    (COLUMNS[usize::from(slot % 4)], rows[usize::from(slot / 4).min(3)])
+}
+
+/// The icon's centre and its radii across and down: the title draws round
+/// icons taller on Lucia's phone.
+fn home_icon(page: &Page, scale: f32) -> (f32, f32, f32, f32) {
+    let (x, y) = slot_centre(page.home_slot.unwrap_or(14), page.lucia);
+    let (rx, ry) = if page.lucia { (39.0, 43.0) } else { (HOME_SLOT.2, HOME_SLOT.2) };
+    (x * scale, y * scale, rx * scale, ry * scale)
 }
 
 #[test]
 fn native_panda_icon_follows_the_actual_free_slot() {
     let mut tile = Page { home_icon: true, home_slot: Some(14), no_badge: true, ..Page::default() };
-    assert_eq!(home_circle(&tile, 1.0), HOME_SLOT);
+    assert_eq!(home_icon(&tile, 1.0), (HOME_SLOT.0, HOME_SLOT.1, 40.0, 40.0));
     tile.home_slot = Some(15);
-    assert_eq!(home_circle(&tile, 1.0), (416.0, 724.0, 40.0));
+    assert_eq!(home_icon(&tile, 1.0), (416.0, 724.0, 40.0, 40.0));
     assert!(region(&tile, 512, 1024).iter().all(|rect| rect[0] > 350 && rect[2] <= 512));
+    // Lucia's phone: the whole of the title's taller icon is covered.
+    (tile.home_slot, tile.lucia) = (Some(12), true);
+    let boxes = region(&tile, 512, 1024);
+    assert_eq!((boxes[0][1], boxes[boxes.len() - 1][3]), (691, 777));
+    assert_eq!((boxes.iter().map(|b| b[0]).min(), boxes.iter().map(|b| b[2]).max()), (Some(61), Some(139)));
 }
 
 /// The ring's room around a slot's icon: from just outside the icon to
@@ -259,34 +299,35 @@ pub fn region(page: &Page, width: u32, height: u32) -> Vec<[u32; 4]> {
         return vec![[0, 0, width, height]];
     }
     let s = width as f32 / 512.0;
-    let (cx, cy, mut r) = home_circle(page, s);
+    let (cx, cy, mut rx, mut ry) = home_icon(page, s);
     let mut boxes = Vec::new();
     if page.home_selected {
         // The ring's room, the last app's place and the label.
         if !page.game_ring {
-            r += 8.0 * s;
+            rx += 8.0 * s;
+            ry += 8.0 * s;
         }
         let sc = |b: [u32; 4]| {
             let v = b.map(|v| (v as f32 * s) as u32);
             [v[0].min(width), v[1].min(height), v[2].min(width), v[3].min(height)]
         };
         if let Some(slot) = page.ring_off {
-            let (x, y) = slot_centre(slot);
+            let (x, y) = slot_centre(slot, page.lucia);
             let m = RING_TO + 2.0;
             boxes.push(sc([(x - m) as u32, (y - m) as u32, (x + m) as u32, (y + m) as u32]));
         }
         boxes.push(sc(LABEL_BOX));
     }
     let (bx, by, br) = if page.no_badge { (cx, cy, 0.0) } else { (cx + BADGE_AT.0 * s, cy + BADGE_AT.1 * s, BADGE_AT.2 * s) };
-    let top = (by - br).min(cy - r).floor().max(0.0) as u32;
-    let bottom = ((cy + r).ceil() as u32).min(height);
+    let top = (by - br).min(cy - ry).floor().max(0.0) as u32;
+    let bottom = ((cy + ry).ceil() as u32).min(height);
     for y in top..bottom {
         let fy = y as f32 + 0.5;
         let mut span: Option<(f32, f32)> = None;
-        for (x, yc, rad) in [(cx, cy, r), (bx, by, br)] {
+        for (x, yc, across, down) in [(cx, cy, rx, ry), (bx, by, br, br)] {
             let dy = (fy - yc).abs();
-            if dy < rad {
-                let dx = (rad * rad - dy * dy).sqrt();
+            if dy < down {
+                let dx = across * (1.0 - (dy / down).powi(2)).sqrt();
                 span = Some(match span {
                     Some((a, b)) => (a.min(x - dx), b.max(x + dx)),
                     None => (x - dx, x + dx),
@@ -363,12 +404,12 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     let mut px = c.pixels();
     let s = width as f32 / 512.0;
     if page.home_icon {
-        let (x, y, radius) = home_circle(page, s);
-        panda(&mut px, width, height, x, y, radius, badge_colour());
+        let (x, y, rx, ry) = home_icon(page, s);
+        panda(&mut px, width, height, (x, y), (rx, ry), badge_colour());
     } else if page.title_mark && !page.banner {
         // Before the serif title (units of UNITS across).
         let u = width as f32 / UNITS;
-        panda(&mut px, width, height, MARK.0 * u, MARK.1 * u, MARK.2 * u, badge_colour());
+        panda(&mut px, width, height, (MARK.0 * u, MARK.1 * u), (MARK.2 * u, MARK.2 * u), badge_colour());
     }
     // The title's ring taken off the slot its cursor stays on: each pixel
     // of the ring's room becomes the picture's pixel just outside it on the
@@ -376,7 +417,7 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     // does not reach that far).
     if let (true, Some(slot), Some(base)) = (page.home_icon && page.home_selected, page.ring_off, base.filter(|b| b.len() == (width * height) as usize)) {
         let s = width as f32 / 512.0;
-        let (cx, cy) = slot_centre(slot);
+        let (cx, cy) = slot_centre(slot, page.lucia);
         let (cx, cy) = (cx * s, cy * s);
         let (r0, r1) = (RING_FROM * s, RING_TO * s);
         let take = (RING_TO + 1.5) * s;
@@ -406,12 +447,10 @@ pub fn draw_on(page: &Page, width: u32, height: u32, base: Option<&[[u8; 4]]>) -
     px
 }
 
-/// A GDI memory picture (32-bit, top-down) the page is drawn into.
+/// The picture (32-bit, top-down) the page is drawn into.
 struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u8,
+    surface: Surface,
+    lang: larp_i18n::Lang,
     w: i32,
     h: i32,
     /// Pixels per unit.
@@ -432,28 +471,7 @@ struct Canvas {
 impl Canvas {
     fn new(width: u32, height: u32) -> Canvas {
         let (w, h) = (width.max(1) as i32, height.max(1) as i32);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        // SAFETY: plain GDI object creation; the bits live as long as the
-        // bitmap, which `Drop` deletes after the DC lets go of it.
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap_or_default();
-            let old = SelectObject(dc, bitmap.into());
-            SetBkMode(dc, TRANSPARENT);
-            Canvas { dc, bitmap, old, bits: bits.cast(), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
-        }
+        Canvas { surface: Surface::new(w, h), lang: larp_i18n::current(), w, h, u: w as f32 / UNITS, based: false, shrink: 0.78, indent: false, clip: (0, h) }
     }
 
     /// The bitmap takes `base`'s pixels (RGBA, w x h).
@@ -472,12 +490,11 @@ impl Canvas {
 
     /// The BGRA bytes of pixel (x, y).
     fn at(&mut self, x: i32, y: i32) -> Option<&mut [u8]> {
-        if self.bits.is_null() || x < 0 || y < self.clip.0 || x >= self.w || y >= self.h || y >= self.clip.1 {
+        if x < 0 || y < self.clip.0 || x >= self.w || y >= self.h || y >= self.clip.1 {
             return None;
         }
         let i = ((y * self.w + x) * 4) as usize;
-        // SAFETY: inside the bitmap's w x h x 4 bytes.
-        Some(unsafe { std::slice::from_raw_parts_mut(self.bits.add(i), 4) })
+        self.surface.bytes().get_mut(i..i + 4)
     }
 
     /// `rgb` laid over pixel (x, y) by `cover` (0..1).
@@ -547,40 +564,24 @@ impl Canvas {
         }
     }
 
-    fn font(&self, units: f32, weight: i32, face: &str) -> HFONT {
-        let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
-        // SAFETY: a plain font creation; the name lives through the call.
-        unsafe {
-            CreateFontW(
-                -self.px(units),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_TT_ONLY_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
-                0,
-                PCWSTR(name.as_ptr()),
-            )
-        }
+    fn font(&self, units: f32, weight: i32, face: &str) -> Font {
+        let face = if self.lang.unspaced() && matches!(face, SERIF | SANS) {
+            self.lang.faces(face == SERIF).first().copied().unwrap_or(face)
+        } else {
+            face
+        };
+        Font::new(self.px(units), weight, face)
+    }
+
+    // Both row sizing and painting use the same font and pixel width.
+    fn wrap_px(&self, text: &str, width: i32, face: &str, units: f32) -> Vec<String> {
+        let font = self.font(units, 400, face);
+        larp_i18n::wrap(text, width.max(1), &|s| self.measure(&font, s))
     }
 
     /// The width of `text` in pixels with `font`.
-    fn measure(&self, font: HFONT, text: &str) -> i32 {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut size = SIZE::default();
-        // SAFETY: a live DC and font; `size` is written.
-        unsafe {
-            let old = SelectObject(self.dc, font.into());
-            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut size);
-            SelectObject(self.dc, old);
-        }
-        size.cx
+    fn measure(&self, font: &Font, text: &str) -> i32 {
+        self.surface.measure(font, text)
     }
 
     /// `text` with its top left at (x, y), cut with an ellipsis to `max`
@@ -594,16 +595,12 @@ impl Canvas {
         let least = (units * self.shrink).max(10.0);
         let mut units = units;
         let mut font = self.font(units, weight, face);
-        while self.measure(font, text) > max && units - 0.5 >= least {
-            // SAFETY: the font made above, let go of before the next.
-            unsafe {
-                let _ = DeleteObject(font.into());
-            }
+        while self.measure(&font, text) > max && units - 0.5 >= least {
             units -= 0.5;
             font = self.font(units, weight, face);
         }
         let mut shown = text.to_owned();
-        while self.measure(font, &shown) > max && shown.chars().count() > 1 {
+        while self.measure(&font, &shown) > max && shown.chars().count() > 1 {
             shown.pop();
             while shown.ends_with(' ') {
                 shown.pop();
@@ -613,29 +610,26 @@ impl Canvas {
                 shown.push('\u{2026}');
             }
         }
-        let width = self.measure(font, &shown);
+        let width = self.measure(&font, &shown);
         let x = match align {
             1 => x - width / 2,
             2 => x - width,
             _ => x,
         };
-        let wide: Vec<u16> = shown.encode_utf16().collect();
-        // SAFETY: a live DC; the font is let go of and deleted after.
-        unsafe {
-            let old = SelectObject(self.dc, font.into());
-            SetTextColor(self.dc, COLORREF(rgb_to_colorref(rgb)));
-            // (Cut at the scrolled part's edges.)
-            let cut = RECT { left: 0, top: self.clip.0, right: self.w, bottom: self.clip.1 };
-            let _ = ExtTextOutW(self.dc, x, y, ETO_CLIPPED, Some(&cut as *const RECT), PCWSTR(wide.as_ptr()), wide.len() as u32, None);
-            SelectObject(self.dc, old);
-            let _ = DeleteObject(font.into());
-        }
+        // (Cut at the scrolled part's edges.)
+        self.surface.text(&font, x, y, rgb, &shown, [0, self.clip.0, self.w, self.clip.1]);
     }
 
     /// The picture at `path` scaled to cover the box, its corners rounded.
     fn picture(&mut self, path: &std::path::Path, x0: i32, y0: i32, x1: i32, y1: i32, r: f32) -> bool {
         let (bw, bh) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
         let Some(img) = scaled(path, bw, bh) else { return false };
+        self.paint_photo(&img,x0,y0,x1,y1,r);
+        true
+    }
+
+    fn paint_photo(&mut self, img: &super::png::Image, x0:i32,y0:i32,x1:i32,y1:i32,r:f32) {
+        let bw=img.width;
         for y in y0.max(0)..y1.min(self.h) {
             for x in x0.max(0)..x1.min(self.w) {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -648,18 +642,20 @@ impl Canvas {
                 self.blend(x, y, u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]), cover);
             }
         }
-        true
     }
 
     fn paint(&mut self, page: &Page) {
         let (w, h) = (self.w, self.h);
+        if let Some(view) = &page.showroom {
+            return pandakea::paint(self, page, view);
+        }
         if page.home_icon {
             // The icon as the title's: a round badge with a symbol; the
             // "Y" badge where the title puts its red notice dots. Only the
             // circles are copied (`region`), so what is drawn around them
             // does not show.
             let s = w as f32 / 512.0;
-            let (cx, cy, r) = home_circle(page, s);
+            let (cx, cy, r, _) = home_icon(page, s);
             if !self.based {
                 self.round_rect(0, 0, w, h, 0.0, BACKGROUND);
             }
@@ -671,11 +667,7 @@ impl Canvas {
                 }
                 // The label: a dark pill with the app's name.
                 let font = self.font(14.0, 400, "Segoe UI");
-                let tw = self.measure(font, APP_NAME);
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                let tw = self.measure(&font, APP_NAME);
                 let (lx, ly) = (254.0 * s, 882.0 * s);
                 let (pw, ph) = (tw as f32 + 36.0 * s, 38.0 * s);
                 let (x0, y0, x1, y1) = ((lx - pw / 2.0) as i32, (ly - ph / 2.0) as i32, (lx + pw / 2.0) as i32, (ly + ph / 2.0) as i32);
@@ -707,11 +699,7 @@ impl Canvas {
         let money_w = match &page.money {
             Some(m) => {
                 let font = self.font(14.0, 400, SANS);
-                let mw = self.measure(font, m);
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                let mw = self.measure(&font, m);
                 self.text(w - margin, self.px(HEAD_Y), 14.0, 400, SANS, SOFT, m, mw + 4, 2);
                 mw
             }
@@ -752,11 +740,7 @@ impl Canvas {
             let mut widths: Vec<i32>;
             loop {
                 let font = self.font(size, 400, SANS);
-                widths = page.tabs.iter().map(|t| self.measure(font, t)).collect();
-                // SAFETY: the font made just above.
-                unsafe {
-                    let _ = DeleteObject(font.into());
-                }
+                widths = page.tabs.iter().map(|t| self.measure(&font, t)).collect();
                 let used: i32 = widths.iter().sum::<i32>() + gap * (page.tabs.len() as i32 - 1);
                 if used <= x1 - x0 || size <= 8.0 {
                     break;
@@ -797,7 +781,7 @@ impl Canvas {
             0
         };
         self.indent = page.rows.iter().any(|r| r.kind == RowKind::Item && r.thumb.is_some());
-        let heights: Vec<i32> = page.rows.iter().map(|r| self.row_height(r)).collect();
+        let heights: Vec<i32> = page.rows.iter().map(|r| self.row_height(r, w - 2 * margin)).collect();
         let rows_h: i32 = heights.iter().sum();
         // The inside photo under the rows: in view when it fits, else when the
         // last button is chosen (the page scrolls to its end).
@@ -856,7 +840,7 @@ impl Canvas {
         if let Some(path) = inside {
             let y0 = y + self.px(8.0);
             if self.picture(path, 0, y0, w, y0 + ph, 0.0) {
-                self.text(margin, y0 + self.px(6.0), 12.0, 400, SANS, TEXT, "Inside", w / 2, 0);
+                self.text(margin, y0 + self.px(6.0), 12.0, 400, SANS, TEXT, &larp_i18n::tr("Inside"), w / 2, 0);
             }
         }
         // The fades: above when scrolled, below when more follows.
@@ -879,7 +863,7 @@ impl Canvas {
         if let Some(footer) = &page.footer {
             // Two lines at most, 14 units (at 12 it was hard to read on the
             // tilted phone, run 1089).
-            let lines = wrap_words(footer, 40);
+            let lines = self.wrap_px(footer, w - 2 * margin, SANS, 14.0);
             let n = lines.len().min(2) as f32;
             for (i, line) in lines.iter().take(2).enumerate() {
                 self.text(margin, h - self.px(10.0 + 18.0 * (n - i as f32)), 14.0, 400, SANS, 0x9aa0aa, line, w - 2 * margin, 0);
@@ -888,7 +872,7 @@ impl Canvas {
         if let Some(notice) = &page.notice {
             // A plain box over the top of the page, as the phone's own notices.
             let (x0, x1) = (self.px(10.0), w - self.px(10.0));
-            let lines = wrap_words(notice, 42);
+            let lines = self.wrap_px(notice, x1 - x0 - self.px(24.0), SANS, 14.0);
             let nh = self.px(22.0 + 19.0 * lines.len().min(4) as f32);
             // (Under the title, so the page's name stays readable.)
             let y0 = self.px(TITLE_Y + TITLE_SIZE + 10.0);
@@ -919,14 +903,17 @@ impl Canvas {
         }
     }
 
-    fn row_height(&self, row: &Row) -> i32 {
+    fn row_height(&self, row: &Row, width: i32) -> i32 {
         match row.kind {
             RowKind::Header => self.px(26.0),
             RowKind::Note => {
-                let lines = wrap_words(row.detail.as_deref().unwrap_or(""), 36).len().max(1) as f32;
+                let lines = self.wrap_px(row.detail.as_deref().unwrap_or(""), width, SERIF, 15.0).len().max(1) as f32;
                 self.px(14.0 + 21.0 * lines + if row.label.is_empty() { 0.0 } else { 24.0 })
             }
-            RowKind::Button if row.detail.is_some() => self.px(30.0 + 24.0 + 18.0 * wrap_words(row.detail.as_deref().unwrap_or(""), 40).len().max(1) as f32),
+            RowKind::Button if row.detail.is_some() => {
+                let lines = self.wrap_px(row.detail.as_deref().unwrap_or(""), width - 2 * self.px(14.0), SANS, 13.0).len() as f32;
+                self.px(30.0 + 24.0 + 18.0 * lines)
+            }
             RowKind::Button => self.px(50.0),
             RowKind::Bar => self.px(44.0),
             RowKind::State => self.px(32.0),
@@ -938,11 +925,7 @@ impl Canvas {
     /// Money and counts right-aligned at `right`, the label's room left of it.
     fn value_right(&mut self, right: i32, ty: i32, size: f32, rgb: u32, value: &str) -> i32 {
         let font = self.font(size, 400, SANS);
-        let vw = self.measure(font, value);
-        // SAFETY: the font made just above.
-        unsafe {
-            let _ = DeleteObject(font.into());
-        }
+        let vw = self.measure(&font, value);
         self.text(right, ty, size, 400, SANS, rgb, value, vw + 4, 2);
         right - vw - self.px(12.0)
     }
@@ -986,7 +969,7 @@ impl Canvas {
                     self.text(x0, ty, 12.0, 400, SANS, DIM, &row.label, x1 - x0, 0);
                     ty += self.px(24.0);
                 }
-                for line in wrap_words(row.detail.as_deref().unwrap_or(""), 36) {
+                for line in self.wrap_px(row.detail.as_deref().unwrap_or(""), x1 - x0, SERIF, 15.0) {
                     self.text(x0, ty, 15.0, 400, SERIF, PITCH, &line, x1 - x0, 0);
                     ty += self.px(21.0);
                 }
@@ -1009,11 +992,7 @@ impl Canvas {
                 let right = match &row.value {
                     Some(v) => {
                         let font = self.font(17.0, if chosen { 700 } else { 400 }, SANS);
-                        let vw = self.measure(font, v);
-                        // SAFETY: the font made just above.
-                        unsafe {
-                            let _ = DeleteObject(font.into());
-                        }
+                        let vw = self.measure(&font, v);
                         self.text(bx1 - pad, ty, 17.0, if chosen { 700 } else { 400 }, SANS, fg, v, vw + 4, 2);
                         bx1 - pad - vw - self.px(12.0)
                     }
@@ -1022,7 +1001,7 @@ impl Canvas {
                 self.text(bx0 + pad, ty, 17.0, if chosen { 700 } else { 400 }, SANS, fg, &row.label, (right - bx0 - pad).max(self.px(40.0)), 0);
                 if let Some(detail) = &row.detail {
                     let mut ly = by0 + self.px(32.0);
-                    for line in wrap_words(detail, 40) {
+                    for line in self.wrap_px(detail, bx1 - bx0 - 2 * pad, SANS, 13.0) {
                         self.text(bx0 + pad, ly, 13.0, 400, SANS, sub, &line, bx1 - bx0 - 2 * pad, 0);
                         ly += self.px(18.0);
                     }
@@ -1071,11 +1050,7 @@ impl Canvas {
         // A word beside the name ("Yours"), faint, takes its room first.
         if let Some(tag) = &row.tag {
             let font = self.font(12.5, 400, SANS);
-            let tw = self.measure(font, tag);
-            // SAFETY: the font made just above.
-            unsafe {
-                let _ = DeleteObject(font.into());
-            }
+            let tw = self.measure(&font, tag);
             label_max = (label_max - tw - self.px(10.0)).max(self.px(40.0));
             self.text(right, ty + self.px(4.0), 12.5, 400, SANS, DIM, tag, tw + 4, 2);
         }
@@ -1090,54 +1065,12 @@ impl Canvas {
 
     /// The picture as RGBA, every pixel opaque.
     fn pixels(&mut self) -> Vec<[u8; 4]> {
-        // SAFETY: GDI's queued drawing is finished before the bits are read.
-        unsafe {
-            let _ = GdiFlush();
-        }
+        self.surface.flush();
         let n = (self.w * self.h) as usize;
-        let mut out = Vec::with_capacity(n);
-        if self.bits.is_null() {
-            out.resize(n, [0, 0, 0, 255]);
-            return out;
-        }
-        // SAFETY: the bitmap's n pixels of 4 bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(self.bits, n * 4) };
-        for p in bytes.chunks_exact(4) {
-            out.push([p[2], p[1], p[0], 255]);
-        }
+        let mut out: Vec<[u8; 4]> = self.surface.bytes().chunks_exact(4).map(|p| [p[2], p[1], p[0], 255]).collect();
+        out.resize(n, [0, 0, 0, 255]);
         out
     }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        // SAFETY: the objects made in `new`, let go of in order.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.bitmap.into());
-            let _ = DeleteDC(self.dc);
-        }
-    }
-}
-
-/// 0xRRGGBB as GDI's 0x00BBGGRR.
-fn rgb_to_colorref(rgb: u32) -> u32 {
-    ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
-}
-
-/// Words of `text` in lines of at most `width` characters.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    lines
 }
 
 #[cfg(test)]
@@ -1146,42 +1079,43 @@ mod tests {
 
     /// Writes RGBA pixels as an RGB PNG (for looking at a page by eye).
     fn write_png(path: &std::path::Path, w: u32, h: u32, px: &[[u8; 4]]) {
-        fn crc(bytes: &[u8]) -> u32 {
-            let mut c = !0u32;
-            for &b in bytes {
-                c ^= u32::from(b);
-                for _ in 0..8 {
-                    c = (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
-                }
-            }
-            !c
+        std::fs::write(path, super::super::png::encode(w, h, px, false)).unwrap();
+    }
+
+    #[test]
+    fn browsing_past_four_hundred_photos_keeps_recent_visible_sizes() {
+        let mut cache = PhotoCache::default();
+        let key = |id| (Source::Furniture(id), 105, 61);
+        let large = (Source::Furniture(0), 480, 270);
+        let visible = std::sync::Arc::new(super::super::png::Image { width: 1, height: 1, pixels: vec![[0; 3]] });
+        cache.put(key(0), Some(visible.clone()));
+        for id in 1..400 { cache.put(key(id), None); }
+        assert!(cache.get(&key(0)).unwrap().is_some());
+        cache.put(large.clone(), None);
+        cache.put(large.clone(), None);
+        cache.put(key(400), None);
+        assert_eq!(cache.entries.len(), PhotoCache::LIMIT);
+        assert!(std::sync::Arc::ptr_eq(&cache.get(&key(0)).unwrap().unwrap(), &visible));
+        assert!(cache.get(&key(1)).is_none() && cache.get(&key(2)).is_none());
+        assert!(matches!(cache.get(&large), Some(None)));
+        assert!(matches!(cache.get(&key(3)), Some(None)));
+    }
+
+    #[test]
+    fn native_badge_is_a_transparent_rgba_png() {
+        let png = panda_icon_png();
+        assert_eq!(png[25], 6);
+        let image = super::super::png::decode(png).unwrap();
+        assert_eq!((image.width, image.height), (128, 128));
+        assert_eq!(image.pixels[64 * 128 + 64], [248, 248, 246]);
+        let mut pixels = [[0; 4]; 16 * 16];
+        panda(&mut pixels, 16, 16, (8.0, 8.0), (8.0, 8.0), 0x3fae6a);
+        assert_eq!(pixels[0][3], 0);
+        assert_eq!(pixels[8 * 16 + 8][3], 255);
+        assert!(pixels.iter().any(|p| (1..255).contains(&p[3])));
+        if let Some(dir) = std::env::var_os("LARP_PHONE_PAGE_OUT") {
+            std::fs::write(std::path::PathBuf::from(dir).join("pandamart-icon.png"), png).unwrap();
         }
-        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-            out.extend((data.len() as u32).to_be_bytes());
-            let start = out.len();
-            out.extend(kind);
-            out.extend(data);
-            let c = crc(&out[start..]);
-            out.extend(c.to_be_bytes());
-        }
-        let mut raw = Vec::new();
-        for y in 0..h as usize {
-            raw.push(0);
-            for p in &px[y * w as usize..(y + 1) * w as usize] {
-                raw.extend_from_slice(&p[..3]);
-            }
-        }
-        let mut z = vec![0u8; zlib_rs::compress_bound(raw.len())];
-        let (idat, _) = zlib_rs::compress_slice(&mut z, &raw, zlib_rs::DeflateConfig::new(6));
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut head = Vec::new();
-        head.extend(w.to_be_bytes());
-        head.extend(h.to_be_bytes());
-        head.extend([8, 2, 0, 0, 0]);
-        chunk(&mut png, b"IHDR", &head);
-        chunk(&mut png, b"IDAT", idat);
-        chunk(&mut png, b"IEND", &[]);
-        std::fs::write(path, png).unwrap();
     }
 
     /// `LARP_PHONE_PAGE_OUT=<folder>`: the private broker look's page kinds
@@ -1403,14 +1337,60 @@ mod tests {
 
 /// The picture at `path` read and scaled to cover `w` x `h` (centred),
 /// kept for the next drawing (lists draw the same thumbnails again).
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Source {
+    File(PathBuf),
+    Furniture(u16),
+}
+
 fn scaled(path: &std::path::Path, w: u32, h: u32) -> Option<std::sync::Arc<super::png::Image>> {
-    use std::collections::HashMap;
-    static CACHE: std::sync::Mutex<Option<HashMap<(PathBuf, u32, u32), Option<std::sync::Arc<super::png::Image>>>>> = std::sync::Mutex::new(None);
-    let key = (path.to_path_buf(), w, h);
-    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key) {
-        return hit.clone();
+    scaled_photo(Source::File(path.to_owned()), w, h)
+}
+
+type PhotoKey = (Source, u32, u32);
+type Photo = std::sync::Arc<super::png::Image>;
+
+#[derive(Default)]
+struct PhotoCache {
+    entries: std::collections::HashMap<PhotoKey, (u64, Option<Photo>)>,
+    tick: u64,
+}
+
+impl PhotoCache {
+    const LIMIT: usize = 400;
+
+    // Retain cached misses too. Opening one more product should never
+    // evict the rest of the visible page and decode it all over again.
+    fn get(&mut self, key: &PhotoKey) -> Option<Option<Photo>> {
+        let (seen, photo) = self.entries.get_mut(key)?;
+        self.tick += 1;
+        *seen = self.tick;
+        Some(photo.clone())
     }
-    let made = std::fs::read(path).ok().and_then(|bytes| super::png::decode(&bytes).ok()).map(|img| {
+
+    fn put(&mut self, key: PhotoKey, photo: Option<Photo>) {
+        self.tick += 1;
+        self.entries.insert(key, (self.tick, photo));
+        if self.entries.len() > Self::LIMIT {
+            // Scan only on a new size or product once the cache is full.
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.0).map(|(k, _)| k.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn scaled_photo(source: Source, w: u32, h: u32) -> Option<Photo> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<PhotoCache>> = std::sync::LazyLock::new(Default::default);
+    let key = (source, w, h);
+    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit;
+    }
+    let image = match &key.0 {
+        Source::File(path) => std::fs::read(path).ok().and_then(|bytes| super::png::decode(&bytes).ok()),
+        Source::Furniture(id) => super::FURNITURE_PHOTOS.get(*id as usize).and_then(|png| super::png::decode(png).ok()),
+    };
+    let made = image.map(|img| {
         // Cover: the larger scale, centred; each target pixel the average
         // of the source pixels it covers (area), so thumbnails stay sharp
         // without shimmer.
@@ -1439,11 +1419,6 @@ fn scaled(path: &std::path::Path, w: u32, h: u32) -> Option<std::sync::Arc<super
         }
         std::sync::Arc::new(super::png::Image { width: w, height: h, pixels })
     });
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let map = cache.get_or_insert_with(HashMap::new);
-    if map.len() > 400 {
-        map.clear();
-    }
-    map.insert(key, made.clone());
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).put(key, made.clone());
     made
 }

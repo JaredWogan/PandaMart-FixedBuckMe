@@ -85,6 +85,36 @@ impl Purchase {
     }
 }
 
+/// Read-only identity for an explicit island dock recall. A parked item
+/// or a similar vehicle without this purchase's serial cannot qualify.
+///
+/// # Safety
+/// On the script thread with the player's current inventory.
+pub(crate) unsafe fn active_purchase(image: usize, inv: u32, spec: u32) -> Option<Guid> {
+    if image + IS_PERSONAL == 0 || !super::BUY.try_lock().is_ok_and(|b| b.is_none()) {
+        return None;
+    }
+    let storage = super::personal_storage();
+    // SAFETY: current inventory only. Recheck the item and its attached
+    // data, then ask the title to confirm that it is still active.
+    unsafe {
+        let mut candidates = children(image, inv, storage).into_iter().filter(|v| v.id == spec && v.parent == storage);
+        let item = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let car = Purchase { item, model: crate::shopvalet::vehicle_model(spec)?, property: 0, legacy: false };
+        let data = car.current(image, inv)?;
+        if data[4] >> 32 != u64::from(PERSONAL) {
+            return None;
+        }
+        let g = item.guid;
+        let key = [g[0], g[1], g[2], g[3], 0, 0, 0, 0];
+        let active = call(image + IS_PERSONAL, &[u64::from(inv), key.as_ptr() as u64])[0] & 255 != 0;
+        active.then_some(g)
+    }
+}
+
 /// For irreversible operations accept only a confirmed parked purchase.
 /// An old item becomes eligible after the normal registration pass.
 pub(super) fn parked_purchase(item: Item, property: u32, data: &Data) -> bool {
@@ -111,12 +141,25 @@ fn upgrade(mut data: Data, personal: bool) -> Option<Data> {
 // Check the slot on each delivery poll, since a factory preset (D10) can
 // restore the item after the first pass. Never strip a different upgrade.
 #[derive(Default)]
-struct Tracker {
+pub(crate) struct Tracker {
     last: Option<u32>,
     attempts: u8,
 }
 
 impl Tracker {
+    /// Caller holds a verified vehicle on the maker thread.
+    pub(crate) unsafe fn check_vehicle(&mut self, image: usize, h: [u64; 2]) -> Option<(u32, u32)> {
+        let (get, remove) = (image + ITEM_IN_SLOT, image + REMOVE_MOD_ITEM);
+        if get == 0 || remove == 0 { return None; }
+        // Getter takes the slot hash. Removal takes the exact item.
+        unsafe {
+            self.check(
+                || call(get, &[h[0], h[1], u64::from(TRACKER_SLOT)])[0] as u32,
+                |id| { call(remove, &[h[0], h[1], u64::from(id)]); },
+            )
+        }
+    }
+
     fn check(&mut self, read: impl Fn() -> u32, remove: impl FnOnce(u32)) -> Option<(u32, u32)> {
         let before = read();
         let changed = self.last.replace(before) != Some(before);
@@ -141,6 +184,7 @@ pub(crate) struct Watch {
     attempted: Vec<Guid>,
     pending: Option<(Purchase, u64, u64)>,
     live: Vec<([u64; 2], Guid, u32, Tracker)>,
+    audit: std::collections::HashMap<Guid, (u32, u32, Option<Data>)>,
 }
 
 impl Watch {
@@ -156,7 +200,33 @@ impl Watch {
         let Some(model) = crate::shopvalet::vehicle_model(item.id) else { return };
         let mut car = Purchase { item, model, property, legacy: false };
         // SAFETY: item retrieved from the player's vehicle containers.
-        if let Some(d) = unsafe { vehicle_data(image, inv, item.guid) }.filter(|d| car.matches(item, d)) {
+        let data = unsafe { vehicle_data(image, inv, item.guid) };
+        // Optional read-only comparison of the game's own vehicles and our
+        // purchases before registration and after a My Vehicles request.
+        // Use the existing scan, never a second inventory traversal.
+        static AUDIT: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("LARP_SHOP_VEHICLE_AUDIT").as_deref() == Ok("1"));
+        if *AUDIT {
+            let sample = (property, item.slot, data);
+            if self.audit.insert(item.guid, sample) != Some(sample) {
+                let purchase = data.is_some_and(|d| car.matches(item, &d));
+                let build = match data.as_ref().map(|d| d[4] as u32) {
+                    None => "no data".to_owned(),
+                    Some(0) => "no key".to_owned(),
+                    Some(key) => match crate::shoprooms::lot::audit_stored_build(image, key) {
+                        Some((n, true)) => format!("{key:08x} present in {n} states"),
+                        Some((n, false)) => format!("{key:08x} absent from {n} states"),
+                        None => format!("{key:08x} list unavailable"),
+                    },
+                };
+                tracing::info!(
+                    "vehicle audit: {:08x}:{:08x} spec {:08x} model {model:016x} parent {:08x}:{:08x} property {property:08x} slot {:08x} count {} purchase {purchase} data[+08..] {:016x?} build {build}",
+                    item.guid[2], item.guid[3], item.id, item.parent[2], item.parent[3], item.slot, item.count,
+                    data.as_ref().map(|d| &d[1..])
+                );
+            }
+        }
+        if let Some(d) = data.filter(|d| car.matches(item, d)) {
             car.legacy = upgrade(d, property == 0).is_some();
             self.cars.push(car);
         }
@@ -267,7 +337,7 @@ impl Watch {
     /// # Safety
     /// On the script thread. The caller just verified the live handle's
     /// inventory tie belongs to the player's own inventory.
-    pub(crate) unsafe fn live(&mut self, image: usize, generation: u64, inv: u32, h: [u64; 2], item: Guid, model: u64) {
+    pub(crate) unsafe fn live(&mut self, image: usize, generation: u64, inv: u32, h: [u64; 2], item: Guid, model: u64, defer_tracker: bool) {
         let mut matches = self.cars.iter().filter(|p| p.tied(item, model));
         let Some(&car) = matches.next() else { return };
         if matches.next().is_some() || inv != self.inventory || [IS_STOLEN, SET_OWNED, SET_STOLEN].iter().any(|&a| image + a == 0) {
@@ -286,16 +356,8 @@ impl Watch {
                 self.live.push((h, g, car.property, Tracker::default()));
                 self.live.len() - 1
             });
-            let (get, remove) = (image + ITEM_IN_SLOT, image + REMOVE_MOD_ITEM);
-            if get != 0 && remove != 0 {
-                let tracker = &mut self.live[i].3;
-                // Getter takes the slot hash. Removal takes the exact item.
-                if let Some((old, new)) = tracker.check(
-                    || call(get, &[h[0], h[1], u64::from(TRACKER_SLOT)])[0] as u32,
-                    |id| { call(remove, &[h[0], h[1], u64::from(id)]); },
-                ) {
-                    tracing::info!("shop registration: tracker {:08x}:{:08x} spec {:08x} {old:08x} -> {new:08x}", g[2], g[3], car.item.id);
-                }
+            if !defer_tracker && let Some((old, new)) = self.live[i].3.check_vehicle(image, h) {
+                tracing::info!("shop registration: tracker {:08x}:{:08x} spec {:08x} {old:08x} -> {new:08x}", g[2], g[3], car.item.id);
             }
             let before = call(image + IS_STOLEN, &h)[0] & 0xff != 0;
             if !before && seen.is_some() {

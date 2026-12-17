@@ -16,6 +16,7 @@ mod memscan;
 mod phonegrid;
 mod mips;
 mod modsave;
+mod shoplayout;
 mod nativeargs;
 mod nativetrace;
 mod pieces;

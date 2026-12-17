@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use larp_game::settings::{Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+pub(super) use larp_gpu::overlay as furniture_overlay;
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
@@ -33,6 +34,7 @@ pub const FIRST_PERSON: u32 = 0x200;
 /// screen, the old panel in the vehicle app, "Hold Y" lines). 0x400, not
 /// our larp's 0x200, which VODKA gives FIRST_PERSON.
 pub const SHOP_KEY: u32 = 0x400;
+pub const EDIT_FURNITURE: u32 = 0x800;
 /// How long Y is held at a door the application offers to go through it.
 const DOOR_HOLD: Duration = Duration::from_millis(600);
 /// A press of Y shorter than DOOR_HOLD at a "Hold Y" line is held back and
@@ -381,7 +383,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> Share {
                 s.menu.held = held;
                 show(s);
             } else if !phoneapp::is_open() {
-                s.menu.swallow = true;
+                s.menu.swallow = !shop::furniture::capturing();
+                if let Some(panel) = shop::furniture::panel() {
+                    overlay::show(panel);
+                }
             }
             return Share::Nothing;
         }
@@ -532,7 +537,9 @@ pub(super) fn hint() {
     let guard = state();
     if let Some(s) = guard.as_ref() {
         if !s.menu.open {
-            if on_phone {
+            if let Some(panel) = shop::furniture::panel() {
+                overlay::show(panel);
+            } else if on_phone {
                 overlay::hide();
             } else if hint_shown() {
                 show_hint()
@@ -855,6 +862,19 @@ fn shop_act(s: &mut State, act: u32) {
     let n = list.len() + 1;
     let m = &mut s.menu;
     m.shop_at = m.shop_at.min(n - 1);
+    if act & (BACK | EDIT_FURNITURE) == EDIT_FURNITURE
+        && let Some(&e) = m.shop_at.checked_sub(1).and_then(|i| list.get(i))
+        && shop::live(e.key).edit_furniture
+    {
+        shop::furniture::request(e.key);
+        m.shop_sure = false;
+        close(s);
+        s.menu.swallow = false;
+        if let Some(panel) = shop::furniture::panel() {
+            overlay::show(panel);
+        }
+        return;
+    }
     if m.shop_sure {
         m.shop_sure = false;
         if act & CONFIRM != 0 {
@@ -934,7 +954,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
     );
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().expect("one line at least");
@@ -1190,6 +1210,8 @@ fn show_shop(s: &State) {
         let mut spans = vec![span(LABEL_AT, shop::shown(e), if selected { Tone::Heading } else { Tone::Text })];
         if selected && m.shop_sure {
             spans.push(span(VALUE_AT, "Press A again to buy; anything else cancels", Tone::Value));
+        } else if selected && shop::live(e.key).edit_furniture {
+            spans.push(span(VALUE_AT, "X   Edit furniture", Tone::Value));
         }
         rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
     }

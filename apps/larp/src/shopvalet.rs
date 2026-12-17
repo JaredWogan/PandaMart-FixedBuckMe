@@ -1,8 +1,11 @@
 //! The valet opens the chosen vehicle's Request page in My Vehicles.
 //! The player confirms the game's delivery fee there. The game handles
 //! the driver, the personal vehicle and its garage slot (run 781).
+//! At their own Panda Key dock an owner can recall an active, empty
+//! watercraft without starting a new delivery.
 
 use crate::modaddr::Addr;
+use crate::shoprooms::yacht::water;
 use larp_hle::settings::shop as menu;
 use std::sync::{LazyLock, Mutex};
 
@@ -37,9 +40,14 @@ pub(crate) fn vehicle_key(action: u32) -> Option<u32> {
 }
 
 pub(crate) fn live(key: u32) -> menu::Live {
+    let hint = if water::boat_spec(key) && crate::shopisland::has(crate::shopisland::DOCK) {
+        "On Panda Key, Call valet recalls your empty active boat to the dock for free if available. Otherwise choose Request in My Vehicles."
+    } else {
+        "Check the vehicle and your delivery credits in My Vehicles. Choose Request to confirm."
+    };
     menu::Live {
         button: Some("Call valet".into()),
-        lines: vec!["Check the vehicle and your delivery credits in My Vehicles. Choose Request to confirm.".into()],
+        lines: vec![hint.into()],
         disabled: action_key(key).is_none() || !crate::modsave::ready(),
         ..Default::default()
     }
@@ -80,7 +88,13 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
         if !crate::shopmoney::inventory_ready(image, inventory) {
             return;
         }
-        crate::shop::call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(key), 0])[0] as i64
+        let count = crate::shop::call(image + COUNT_WITH_ITEMID, &[u64::from(inventory), u64::from(key), 0])[0] as i64;
+        if count == 1 && menu::phone_app().0 && menu::screen() == menu::Screen::Home
+            && water::recall(image, generation, [me[0], me[1]], inventory, key)
+        {
+            return;
+        }
+        count
     };
     if count <= 0 {
         menu::status("This vehicle is no longer in My Vehicles.");

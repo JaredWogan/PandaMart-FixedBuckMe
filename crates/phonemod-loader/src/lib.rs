@@ -8,15 +8,32 @@
 //! Displaced instructions are copied as they are: a function whose first
 //! instructions branch or address relative to RIP is refused, as is one
 //! with a branch back into the displaced bytes.
+//!
+//! On Linux the mod's host places them (linux.rs), before the title starts.
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub mod pengvin;
+#[cfg(target_os = "linux")]
+pub use linux::{call_stub, host, patch, stage_entry, win};
+
+#[cfg(windows)]
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, OpKind};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, GetThreadContext};
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
     THREAD_SUSPEND_RESUME,
@@ -33,6 +50,8 @@ pub enum DetourError {
     Protect(usize),
     /// A thread stayed inside the bytes to change.
     Busy(usize),
+    /// The mod's host did not place it (Linux).
+    Refused(usize),
 }
 
 impl std::fmt::Display for DetourError {
@@ -43,6 +62,7 @@ impl std::fmt::Display for DetourError {
             DetourError::NoRoom(a) => write!(f, "no free page near {a:#x}"),
             DetourError::Protect(a) => write!(f, "the code at {a:#x} cannot be made writable"),
             DetourError::Busy(a) => write!(f, "a thread stayed inside the code at {a:#x}"),
+            DetourError::Refused(a) => write!(f, "the host did not place a detour at {a:#x}"),
         }
     }
 }
@@ -50,21 +70,27 @@ impl std::fmt::Display for DetourError {
 impl std::error::Error for DetourError {}
 
 /// Executable pages near the title, carved into stubs.
+#[cfg(windows)]
 struct Pages {
     /// (page start, bytes used)
     pages: Vec<(usize, usize)>,
 }
 
+#[cfg(windows)]
 static PAGES: Mutex<Pages> = Mutex::new(Pages { pages: Vec::new() });
+#[cfg(windows)]
 const PAGE: usize = 0x1_0000;
+#[cfg(windows)]
 const STUB: usize = 64;
 
+#[cfg(windows)]
 fn near(a: usize, b: usize) -> bool {
     let d = a.abs_diff(b);
     d < 0x7000_0000
 }
 
 /// A stub of `STUB` bytes within rel32 reach of `target`.
+#[cfg(windows)]
 fn stub_near(target: usize) -> Result<usize, DetourError> {
     let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = pages.pages.iter_mut().find(|(start, used)| near(*start, target) && used + STUB <= PAGE) {
@@ -116,15 +142,13 @@ fn near_target(i: &Instruction) -> Option<u64> {
     matches!(i.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64).then(|| i.near_branch_target())
 }
 
-/// Detours the function at `target` to `hook`; `original` gets a callable
-/// copy of the function's start (the trampoline). `end` bounds the
-/// instructions displaced (larp's meaning); a branch back into them from
-/// the next 1 KB is looked for as well.
+/// How many bytes a detour of the function at `target` displaces: whole
+/// instructions, none of them a branch or relative to RIP, and no branch
+/// into them from the next 1 KB.
 ///
 /// # Safety
-/// `target` is the start of a function of the mapped title, readable for
-/// 1 KB; `hook` has its signature.
-pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+/// As [`detour_found`].
+unsafe fn displaced_len(target: usize, end: usize) -> Result<usize, DetourError> {
     // SAFETY: by contract the first bytes are code.
     let first = unsafe { decode(target, (end - target).clamp(16, 0x60)) };
     let mut len = 0usize;
@@ -146,6 +170,21 @@ pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &At
     if body.iter().filter_map(near_target).any(|t| t > target as u64 && t < (target + len) as u64) {
         return Err(DetourError::OtherCode(target));
     }
+    Ok(len)
+}
+
+/// Detours the function at `target` to `hook`; `original` gets a callable
+/// copy of the function's start (the trampoline). `end` bounds the
+/// instructions displaced (larp's meaning); a branch back into them from
+/// the next 1 KB is looked for as well.
+///
+/// # Safety
+/// `target` is the start of a function of the mapped title, readable for
+/// 1 KB; `hook` has its signature.
+#[cfg(windows)]
+pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+    // SAFETY: by contract.
+    let len = unsafe { displaced_len(target, end) }?;
     let stub = stub_near(target)?;
     // The stub: [jmp [rip+0]; hook] then the trampoline [displaced bytes; jmp [rip+0]; target+len].
     let mut code = [0xccu8; STUB];
@@ -169,6 +208,22 @@ pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &At
     unsafe { write_stopped(target, &jump, None) }
 }
 
+/// As on Windows; the host writes the jump and keeps the trampoline.
+///
+/// # Safety
+/// `target` is the start of a function of the mapped title, readable for
+/// 1 KB; `hook` has its signature and the title's calling convention.
+#[cfg(target_os = "linux")]
+pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+    if !win::readable(target, 0x400) {
+        return Err(DetourError::OtherCode(target));
+    }
+    // SAFETY: by contract, and readable.
+    let len = unsafe { displaced_len(target, end) }?;
+    // SAFETY: as above.
+    unsafe { linux::detour(target, len, hook, original) }
+}
+
 /// The game's script observer used by the VISE phone compatibility mode.
 /// Accept only the existing adapter for that call. In particular an active
 /// VISE native tracer must keep the call and leave this adapter uninstalled.
@@ -176,6 +231,7 @@ pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &At
 /// # Safety
 /// The game build and call site have been checked by shoprooms. The
 /// adapter matches that script ABI and lives for the entire game session.
+#[cfg(windows)]
 pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
     if target == 0 || old != [0xc5, 0xf8, 0x77, 0x41, 0xff, 0xd7] || stub.len() != 27 {
         return Err(DetourError::OtherCode(target));
@@ -198,6 +254,7 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
 ///
 /// # Safety
 /// `target` is code of the mapped title and `new` is valid there.
+#[cfg(windows)]
 pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourError> {
     // SAFETY: by contract readable.
     let now = unsafe { std::slice::from_raw_parts(target as *const u8, old.len()) };
@@ -214,6 +271,7 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
 ///
 /// # Safety
 /// `at` is code; the bytes are valid code there.
+#[cfg(windows)]
 unsafe fn write_stopped(at: usize, bytes: &[u8], expected: Option<&[u8]>) -> Result<(), DetourError> {
     let ids = other_threads();
     let mut handles: Vec<HANDLE> = Vec::with_capacity(ids.len());
@@ -267,6 +325,7 @@ unsafe fn write_stopped(at: usize, bytes: &[u8], expected: Option<&[u8]>) -> Res
     Err(DetourError::Busy(at))
 }
 
+#[cfg(windows)]
 fn resume(handles: &[HANDLE]) {
     for &h in handles {
         // SAFETY: handles we opened and suspended.
@@ -278,6 +337,7 @@ fn resume(handles: &[HANDLE]) {
 }
 
 /// The ids of this process's threads other than the calling one.
+#[cfg(windows)]
 fn other_threads() -> Vec<u32> {
     let mut out = Vec::new();
     // SAFETY: a snapshot of the system's threads; read and closed here.
@@ -305,13 +365,16 @@ fn other_threads() -> Vec<u32> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[inline(never)]
     extern "C" fn add(a: u64, b: u64) -> u64 {
         std::hint::black_box(a.wrapping_mul(3).wrapping_add(b))
     }
 
+    #[cfg(windows)]
     static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(windows)]
     extern "C" fn hooked(a: u64, b: u64) -> u64 {
         let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
         f(a, b) + 1000
@@ -325,6 +388,7 @@ mod tests {
         assert!(is_branch(&i[0]));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_function_is_detoured_and_its_start_still_runs() {
         let f = add as *const () as usize;

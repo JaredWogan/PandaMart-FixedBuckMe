@@ -124,7 +124,7 @@ const INTO_VEHICLE: Addr = Addr(0x4bf_8ea0);
 const ENGINE_ON: Addr = Addr(0x4a9_3160);
 const SET_BOAT_ANCHOR: Addr = Addr(0x4a8_e620);
 const FORWARD_SPEED: Addr = Addr(0x4a9_33c0);
-const IS_PED_ON_FOOT: Addr = Addr(0x4bd_1280);
+pub(super) const IS_PED_ON_FOOT: Addr = Addr(0x4bd_1280);
 const CLEAR_NOW: Addr = Addr(0x44b_d5c0);
 const SET_ENTITY_AS_MISSION_ENTITY: Addr = Addr(0x3c1_2f00);
 const DELETE_VEHICLE: Addr = Addr(0x4a8_0530);
@@ -339,7 +339,7 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
         } else if super::has_fixture(KEY, p.group) {
             menu::Live { button: Some(p.name.to_owned()), tag: Some("In place".into()), disabled: true, ..Default::default() }
         } else {
-            menu::Live { button: Some(format!("Buy {}", lower(p.name))), price: Some(money(i64::from(crate::shopconfig::money(p.price)))), ..Default::default() }
+            menu::Live { button: Some(larp_i18n::tr_args("Buy {0}", &[&lower(p.name)])), price: Some(money(i64::from(crate::shopconfig::money(p.price)))), ..Default::default() }
         };
         live.push((p.key, l));
     }
@@ -409,7 +409,7 @@ pub(crate) fn ask(key: u32) {
             }
             _ => {
                 w.sail = Some((i, false));
-                format!("The captain sets course: {}.", DESTS[i].name)
+                larp_i18n::tr_args("The captain sets course: {0}.", &[DESTS[i].name])
             }
         };
         tracing::info!("cruise: {key:#x} asked: {text}");
@@ -441,7 +441,7 @@ pub(crate) fn ask(key: u32) {
         }
         b.generation = crate::modsave::generation();
         b.asked = Some(Some(i));
-        menu::status(format!("Paying {} for the {}.", money(i64::from(crate::shopconfig::money(p.price))), lower(p.name)));
+        menu::status_args("Paying {0} for the {1}.", &[&money(i64::from(crate::shopconfig::money(p.price))), &lower(p.name)]);
         return;
     }
     if key != KEY {
@@ -471,7 +471,7 @@ pub(crate) fn ask(key: u32) {
     }
     b.generation = crate::modsave::generation();
     b.asked = Some(None);
-    menu::status(format!("Paying {} for the cruise ship.", money(i64::from(price()))));
+    menu::status_args("Paying {0} for the cruise ship.", &[&money(i64::from(price()))]);
 }
 
 const INVENTORY_ID_FROM_PED: Addr = Addr(0x3e8_a2d0);
@@ -507,7 +507,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
             Ok(t) => b.job = Some((t, what)),
             Err(e) => {
                 tracing::info!("cruise: the {name} not bought: {e}");
-                menu::status(format!("The {name} not bought. {e}"));
+                menu::status_args("The {0} not bought. {1}", &[&name, &e]);
             }
         }
         return;
@@ -518,7 +518,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
     let name = what.map_or_else(|| "cruise ship".to_owned(), |i| lower(PACKS[i].name));
     if !o.charged() {
         tracing::warn!("cruise: the {name} not charged: {o:?}");
-        menu::status(format!("The {name} not bought. {}.", o.why()));
+        menu::status_args("The {0} not bought. {1}.", &[&name, &o.why()]);
         return;
     }
     if let Some(i) = what {
@@ -526,7 +526,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
         super::set_fixture(KEY, p.group, true);
         crate::shophome::ask_save();
         tracing::info!("cruise: {} bought for {} (cash {} -> {})", p.name, money(i64::from(crate::shopconfig::money(p.price))), money(o.before), money(o.after));
-        menu::status(format!("Bought the {} for {}.", lower(p.name), money(i64::from(crate::shopconfig::money(p.price)))));
+        menu::status_args("Bought the {0} for {1}.", &[&lower(p.name), &money(i64::from(crate::shopconfig::money(p.price)))]);
         return;
     }
     {
@@ -536,7 +536,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
     }
     crate::shophome::ask_save();
     tracing::info!("cruise: bought for {} (cash {} -> {})", money(i64::from(price())), money(o.before), money(o.after));
-    menu::status(format!("The cruise ship is now yours, for {}. She waits south of Fisher Island. Press Go aboard on this page to go to her.", money(i64::from(price()))));
+    menu::status_args("The cruise ship is now yours, for {0}. She waits south of Fisher Island. Press Go aboard on this page to go to her.", &[&money(i64::from(price()))]);
 }
 
 // ---------------------------------------------------------------------------
@@ -677,12 +677,37 @@ const WAYPOINT_NEAR: f32 = 40.0;
 // frame. The 18 m stop circle must still contain the pivot in a tight turn.
 pub(super) const PIVOT: f32 = 12.;
 
+// Compare the original drive position without changing live steering.
+fn drive_offset() -> f32 {
+    static OFFSET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        if super::switch("LARP_CRUISE_MOTION").as_deref() == Some("1")
+            && super::switch("LARP_CRUISE_TEST").is_some_and(|s| s.split('|').any(|v| v == "sail1@w306"))
+        {
+            match super::switch("LARP_CRUISE_CENTER_TEST").as_deref() {
+                Some("1") => {
+                    tracing::info!("cruise test: centered drive for aft departure");
+                    return 0.;
+                }
+                // At the aft stairs the player stands 117 m behind center.
+                // Probe inside 85 m without changing the normal steering.
+                Some("aft36") => {
+                    tracing::info!("cruise test: drive 36 m aft for departure");
+                    return -36.;
+                }
+                _ => {}
+            }
+        }
+        PIVOT
+    })
+}
+
 fn drive_point(b: [f32; 3], h: f32) -> [f32; 3] {
-    if port_copy() { deck::world(b, h, [PIVOT, 0.], b[2]) } else { b }
+    if port_copy() { deck::world(b, h, [drive_offset(), 0.], b[2]) } else { b }
 }
 
 pub(super) fn deck_origin(p: [f32; 3], h: f32) -> [f32; 3] {
-    if port_copy() { deck::world(p, h, [-PIVOT, 0.], p[2]) } else { p }
+    if port_copy() { deck::world(p, h, [-drive_offset(), 0.], p[2]) } else { p }
 }
 
 #[derive(Clone, Copy)]
@@ -1036,7 +1061,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             } else { (None, None) }
         };
         unsafe {
-            let take = take.filter(|(_, lens, _)| *lens != film::Lens::Passenger
+            let take = take.filter(|(_, lens, _)| !matches!(lens, film::Lens::Passenger(_))
                 || (image + IS_PED_ON_FOOT != 0 && image + deck::DEAD_OR_DYING != 0
                     && call(image + IS_PED_ON_FOOT, &me)[0] & 255 != 0
                     && call(image + deck::DEAD_OR_DYING, &[me[0], me[1], 1])[0] & 255 == 0));
@@ -1129,7 +1154,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     let task = with_program(image, maker.native, || {
                         let t = call(image + CREATE_VEHICLE, &cells)[0] as usize;
                         if t != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), t as u64);
                         }
                         t
@@ -1145,7 +1170,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                     let status = b.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > since + 30_000 {
                         let e = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut h = holder;
                         unpin(h.as_mut_ptr());
                         w.task = None;
@@ -1376,6 +1401,9 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
             if let Some(l) = &mut w.levels { l.at = levels::Stop::Top; }
             w.mode = Mode::Away;
             w.notice = Some(("You are on the Dalton Island jetties. Your cruise ship waits where you left her.".to_owned(), now + 7000));
+            if let Some(check) = &mut s.handoff {
+                check.mark(super::studio::AfterRun::Ship);
+            }
             tracing::info!("cruise: the player put ashore; the ship waits at ({:.1} {:.1})", b[0], b[1]);
             return;
         }
@@ -1459,8 +1487,9 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 // (The stop for his place: the sun deck's north side is the
                 // sun deck, so its props are not let go for a moment.)
                 w.mode = Mode::Below(stop_at([a[0], a[1], z]));
-                let more = if to == 0 { " Its lifts go up to the top deck." } else { "" };
-                w.notice = Some((format!("You are {}.{more}", room.here), now + 6000));
+                let here = larp_i18n::tr_args("You are {0}.", &[&larp_i18n::tr(room.here)]);
+                let more = if to == 0 { larp_i18n::tr("Its lifts go up to the top deck.") } else { String::new() };
+                w.notice = Some((if more.is_empty() { here } else { format!("{here} {more}") }, now + 6000));
                 tracing::info!("cruise: below decks: the player in {} (interior {id:#x}) after {} ms, floor {z:.2}", room.name, now - since);
             } else if now >= since + TRAVEL_WAIT {
                 call(image + FREEZE, &[me[0], me[1], 0]);
@@ -1732,7 +1761,7 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
                     let t = with_program(image, maker.native, || {
                         let t = call(image + CREATE_PED, &cells)[0] as usize;
                         if t != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), t as u64);
                         }
                         t
@@ -1748,7 +1777,7 @@ unsafe fn captain(image: usize, maker: super::Maker, w: &mut World, plate: [u64;
                     let status = bytes.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > since + 30_000 {
                         let e = [u64_at(&bytes, 0x28), u64_at(&bytes, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut hh = holder;
                         unpin(hh.as_mut_ptr());
                         w.captain.0 = None;
@@ -2047,7 +2076,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
                 tracing::info!("cruise: waypoint stop at ({:.1} {:.1}), {d:.1} m from planned stop", b[0], b[1]);
                 "The captain has anchored at the end of your route.".to_owned()
             } else {
-                format!("We have arrived: {}.", DESTS[i].name)
+                larp_i18n::tr_args("We have arrived: {0}.", &[DESTS[i].name])
             };
             w.notice = Some((arrival, now + 6000));
             crate::shophome::ask_save();
@@ -2129,7 +2158,27 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
         let speed = f32::from_bits(call(image + SPEED, &[boat[0], boat[1]])[0] as u32);
         // Out of the water (the forward speed set on every tick could push
         // her over a sandbar or a quay and still read as headway): not moving.
-        let wet = call(image + IN_WATER, &[boat[0], boat[1]])[0] & 0xff != 0 && b[2] < 2.0;
+        let water_contact = call(image + IN_WATER, &[boat[0], boat[1]])[0] & 0xff != 0;
+        let wet = water_contact && b[2] < 2.0;
+        if !wet && (now >= w.helm_log || now > moved + 4_000)
+            && std::env::var_os("LARP_TEST_DND").is_some()
+        {
+            // On the private drive, compare native hull contact with measured
+            // water under the real drive point. Never waive the stop on a miss.
+            let pivot = drive_point(b, h);
+            let probes = [0., 6., 12.].map(|offset| {
+                let x = pivot[0] - h.sin() * offset;
+                let y = pivot[1] + h.cos() * offset;
+                let q = place([x, y, 10.]);
+                let mut wh = [0u64; 2];
+                if call(image + WATER_HEIGHT, &[q[0], q[1], wh.as_mut_ptr() as u64])[0] & 255 == 0 { return None; }
+                let top = f32::from_bits(wh[0] as u32);
+                if !top.is_finite() { return None; }
+                let floor = super::ray(image, [x, y, top - 0.1], [x, y, top - 60.], 1);
+                Some((top, floor.map(|(_, hit)| top - hit[2])))
+            });
+            tracing::info!("cruise: water check contact {water_contact} pivot {pivot:.2?} surface and depth {probes:.2?} dry {} ms", now.saturating_sub(moved));
+        }
         // (While he is below decks, in the docked ship kilometres off, the
         // game may not move her at all: no stop then; she goes on when he is
         // back on deck.)
@@ -2320,7 +2369,7 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
     if let Some((_, holder, _)) = w.task.take() {
         // SAFETY: our own pinned task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
         }
@@ -2339,7 +2388,7 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
     if let Some((_, holder, _)) = w.captain.0.take() {
         // SAFETY: our own pinned task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
         }
@@ -2377,6 +2426,13 @@ unsafe fn let_go(image: usize, s: &mut Rooms, w: &mut World, now: u64) {
     w.rigged = false;
     w.mode = Mode::Away;
     tracing::info!("cruise: let go (he is far from it and not aboard)");
+}
+
+pub(super) fn ashore_and_drained(pos: [f32; 3]) -> bool {
+    super::dist(pos, [ASHORE[0], ASHORE[1], ASHORE[2]]) < 12.
+        && WORLD.try_lock().is_ok_and(|w| w.mode == Mode::Away && !w.rigged
+            && w.ship == [0; 2] && w.plate == [0; 2] && w.boat == [0; 2]
+            && w.captain.1 == [0; 2] && w.captain.0.is_none() && w.crew.drained())
 }
 
 /// Test switch `LARP_CRUISE_TEST=buy|aboard|ashore|helm|below|lift|save@w<s>|...`:

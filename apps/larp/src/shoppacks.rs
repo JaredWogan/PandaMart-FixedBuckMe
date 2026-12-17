@@ -241,7 +241,7 @@ pub(crate) fn detail(key: u32) -> Option<(u32, String, String)> {
     let about = if group == "staff" && crate::shoprooms::staff::cook_hired(w.key) {
         TIDY_ABOUT.to_owned()
     } else {
-        crate::shopconfig::fill(p.about)
+        crate::shopconfig::fill(&larp_i18n::tr(p.about))
     };
     Some((self::key(i, CUSTOMIZE), p.name.to_owned(), about))
 }
@@ -329,7 +329,7 @@ pub(crate) fn ask(key: u32) {
                 format!("{} installed", lower(p.name))
             })
             .collect();
-        menu::status(format!("{}: {}.", w.name, list.join(", ")));
+        menu::status_args("{0}: {1}.", &[&w.name, &list.join(", ")]);
         return;
     }
     let Some((_, w, group)) = parts(key) else { return };
@@ -355,7 +355,7 @@ pub(crate) fn ask(key: u32) {
     s.generation = crate::modsave::generation();
     s.asked = Some(key);
     if price(w.key, p) > 0 {
-        menu::status(format!("Paying {} for the {} in {}.", money(i64::from(price(w.key, p))), lower(p.name), w.name));
+        menu::status_args("Paying {0} for the {1} in {2}.", &[&money(i64::from(price(w.key, p))), &lower(p.name), &w.name]);
     }
 }
 
@@ -397,7 +397,7 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
         // SAFETY: by contract.
         match unsafe { crate::shopmoney::start(image, inventory, Ask::Charge(cost), "a home's fixture") } {
             Ok(t) => s.job = Some((t, key, cost)),
-            Err(e) => menu::status(format!("The {} not bought. {e}", lower(p.name))),
+            Err(e) => menu::status_args("The {0} not bought. {1}", &[&lower(p.name), &e]),
         }
         return;
     }
@@ -408,7 +408,7 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
     let Some(p) = pack_in(w.key, group) else { return };
     if !o.charged() {
         tracing::warn!("packs: {} for {} not charged: {o:?}", p.name, w.name);
-        menu::status(format!("The {} not bought. {}.", lower(p.name), o.why()));
+        menu::status_args("The {0} not bought. {1}.", &[&lower(p.name), &o.why()]);
         return;
     }
     crate::shoprooms::set_fixture(w.key, group, true);

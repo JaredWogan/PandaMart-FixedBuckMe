@@ -309,7 +309,7 @@ pub(crate) fn detail(key: u32) -> Option<(u32, String, String)> {
     Some(match item {
         Item::CrewPage => (yacht.key, "Crew".to_owned(), format!("Hire a crew for your {}. They are aboard whenever you are near it and stay hired.", yacht.name)),
         Item::DeckPage => (yacht.key, "Deck".to_owned(), format!("Furniture for the decks of your {}. It is in place whenever you are near the yacht.", yacht.name)),
-        Item::Role(r) => (self::key(y, CREW_PAGE), ROLES[r].name.to_owned(), crate::shopconfig::fill(ROLES[r].about)),
+        Item::Role(r) => (self::key(y, CREW_PAGE), ROLES[r].name.to_owned(), crate::shopconfig::fill(&larp_i18n::tr(ROLES[r].about))),
         Item::Pack(p) => {
             let about = match shared(y, p) {
                 Some(o) => format!("{} It takes the {}'s spot: buying it takes the {} out.", PACKS[p].about, lower(PACKS[o].name), lower(PACKS[o].name)),
@@ -403,7 +403,7 @@ pub(crate) fn live(owned: &[u32]) -> (Vec<(u32, menu::Live)>, Vec<u32>) {
             } else if hired(y, r) {
                 menu::Live { button: Some(role.name.to_owned()), tag: Some("Hired".into()), disabled: true, ..Default::default() }
             } else {
-                menu::Live { button: Some(format!("Hire {}", lower(role.name))), price: Some(money(i64::from(crate::shopconfig::money(role.price)))), ..Default::default() }
+                menu::Live { button: Some(larp_i18n::tr_args("Hire {0}", &[&lower(role.name)])), price: Some(money(i64::from(crate::shopconfig::money(role.price)))), ..Default::default() }
             };
             live.push((key(y, r as u32), l));
         }
@@ -415,7 +415,7 @@ pub(crate) fn live(owned: &[u32]) -> (Vec<(u32, menu::Live)>, Vec<u32>) {
             } else if bought(y, p) {
                 menu::Live { button: Some(PACKS[p].name.to_owned()), tag: Some("In place".into()), disabled: true, ..Default::default() }
             } else {
-                menu::Live { button: Some(format!("Buy {}", lower(PACKS[p].name))), price: Some(money(i64::from(crate::shopconfig::money(PACKS[p].price)))), ..Default::default() }
+                menu::Live { button: Some(larp_i18n::tr_args("Buy {0}", &[&lower(PACKS[p].name)])), price: Some(money(i64::from(crate::shopconfig::money(PACKS[p].price)))), ..Default::default() }
             };
             live.push((key(y, PACK_BASE + p as u32), l));
         }
@@ -478,7 +478,7 @@ pub(crate) fn ask(key: u32) {
         return;
     }
     b.asked = Some(key);
-    menu::status(format!("Paying {} for the {} on your {}.", money(i64::from(price_of(item))), name_of(item), yacht.name));
+    menu::status_args("Paying {0} for the {1} on your {2}.", &[&money(i64::from(price_of(item))), &name_of(item), &yacht.name]);
 }
 
 const INVENTORY_ID_FROM_PED: Addr = Addr(0x3e8_a2d0);
@@ -506,7 +506,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
             Ok(t) => b.job = Some((t, key)),
             Err(e) => {
                 tracing::info!("yacht: the {} not bought: {e}", name_of(item));
-                menu::status(format!("The {} not bought. {e}", name_of(item)));
+                menu::status_args("The {0} not bought. {1}", &[&name_of(item), &e]);
             }
         }
         return;
@@ -517,7 +517,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
     let Some((y, item)) = parts(key) else { return };
     if !o.charged() {
         tracing::warn!("yacht: the {} for the {} not charged: {o:?}", name_of(item), YACHTS[y].name);
-        menu::status(format!("The {} not bought. {}.", name_of(item), o.why()));
+        menu::status_args("The {0} not bought. {1}.", &[&name_of(item), &o.why()]);
         return;
     }
     let mut gone = String::new();
@@ -537,7 +537,7 @@ pub(crate) unsafe fn buy_tick(image: usize, original: usize) {
     }
     tracing::info!("yacht: {} bought for the {} for {} (cash {} -> {})", name_of(item), YACHTS[y].name, money(i64::from(price_of(item))), money(o.before), money(o.after));
     let what = if matches!(item, Item::Role(_)) { "Hired a" } else { "Bought the" };
-    menu::status(format!("{what} {} for your {} for {}.{gone}", name_of(item), YACHTS[y].name, money(i64::from(price_of(item)))));
+    menu::status_args("{0} {1} for your {2} for {3}.{4}", &[&what, &name_of(item), &YACHTS[y].name, &money(i64::from(price_of(item))), &gone]);
 }
 
 // ---------------------------------------------------------------------------
@@ -939,7 +939,7 @@ unsafe fn scan(image: usize, me: [u64; 2], pos: [f32; 3], w: &mut World) {
         for (model, at, entry) in near {
             let Some(&(_, y)) = models.iter().find(|m| m.0 == model) else { continue };
             let mut h = [0u64; 2];
-            let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+            let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
             handle(entry, h.as_mut_ptr(), 2);
             if h == [0; 2] {
                 continue;
@@ -1047,7 +1047,7 @@ unsafe fn to_berth(image: usize, me: [u64; 2], w: &mut World, h: [u64; 2], y: us
             crate::shophud::note_jump();
         }
         tracing::info!("yacht: delivered {} moved to {} ({:.2} {:.2}, heading {:.0}); the player {}", YACHTS[y].name, b.name, b.boat[0], b.boat[1], b.boat[2], if on_foot { "goes aboard once it settles" } else { "left where he is (not on foot)" });
-        w.notice = Some((format!("Your {} is at {}.", YACHTS[y].name, b.name), 0));
+        w.notice = Some((larp_i18n::tr_args("Your {0} is at {1}.", &[YACHTS[y].name, b.name]), 0));
     }
 }
 
@@ -1066,7 +1066,7 @@ unsafe fn crew(image: usize, pos: [f32; 3], maker: super::Maker, w: &mut World, 
             let status = b.get(0x12).copied().unwrap_or(0);
             if status == 5 || status == 6 || status == 7 || now > m.since + 30_000 {
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 let mut h = m.holder;
                 unpin(h.as_mut_ptr());
                 m.task = 0;
@@ -1150,7 +1150,7 @@ unsafe fn crew(image: usize, pos: [f32; 3], maker: super::Maker, w: &mut World, 
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_PED, &cells)[0] as usize;
             if t != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), t as u64);
             }
             t

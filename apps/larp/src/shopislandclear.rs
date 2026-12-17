@@ -51,7 +51,7 @@ const MODELS: &[u64] = &[
 mod port;
 #[path = "shopislandvilla.rs"]
 mod villa;
-pub(crate) use port::{DOCK, PAD, on_dock};
+pub(crate) use port::{DOCK, PAD, PIER_END, on_dock};
 
 const VILLA: [f32; 3] = [-7632.7, -5602.2, 3.45];
 const UPGRADES: [u32; 3] = [shopisland::MANSION, shopisland::HELIPAD, shopisland::DOCK];
@@ -161,7 +161,13 @@ impl Clearing {
         }
         let deed = listed && crate::modsave::ready() && crate::shopentry::owned(shopisland::KEY);
         let owned = self.trial || deed;
-        let close = dist(pos, ZONES[0].0) < if self.applied == 0 { 420.0 } else { 500.0 };
+        // The pilot checks the platform before descending. A route that
+        // climbed over an obstacle can still be above the 420 m sphere.
+        let mut approach = pos;
+        if deed && super::air::active() && shopisland::has(shopisland::HELIPAD) {
+            approach[2] = ZONES[0].0[2];
+        }
+        let close = dist(approach, ZONES[0].0) < if self.applied == 0 { 420.0 } else { 500.0 };
         let target = if owned && close { COUNT } else { 0 };
         if deed || self.enabled.contains(&true) {
             self.sync_upgrades(now, deed && close && self.applied == COUNT, pos);

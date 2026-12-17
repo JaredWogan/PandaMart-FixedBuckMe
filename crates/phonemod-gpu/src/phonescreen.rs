@@ -4,7 +4,18 @@
 mod page;
 #[path = "../../larp-gpu/src/phonescreen/png.rs"]
 mod png;
-pub use page::{Page, Row, RowKind};
+#[cfg(windows)]
+#[path = "../../larp-gpu/src/phonescreen/text.rs"]
+mod text;
+#[cfg(target_os = "linux")]
+pub mod text;
+#[cfg(target_os = "linux")]
+pub use page::{draw, region};
+#[cfg(target_os = "linux")]
+pub use png::icon_rgba;
+pub use page::{Page, Row, RowKind, Showroom, panda_icon_png};
+
+static FURNITURE_PHOTOS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/furniture_photos.rs"));
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

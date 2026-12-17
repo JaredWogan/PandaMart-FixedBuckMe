@@ -77,11 +77,11 @@ pub(crate) struct Snapshot {
     balance: i64,
 }
 
-fn key(g: [u32; 4]) -> String {
+pub(super) fn key(g: [u32; 4]) -> String {
     format!("{:08x}{:08x}{:08x}{:08x}", g[0], g[1], g[2], g[3])
 }
 
-fn parse_key(text: &str) -> Option<[u32; 4]> {
+pub(super) fn parse_key(text: &str) -> Option<[u32; 4]> {
     if text.len() != 32 || !text.is_ascii() { return None }
     let mut out = [0; 4];
     for (i, word) in out.iter_mut().enumerate() {

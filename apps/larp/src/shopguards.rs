@@ -457,7 +457,7 @@ pub(crate) fn rows() -> Vec<menu::Entry> {
         v.push(menu::Entry { key: tier_key(t), name: format!("  Hire {} {}", tier.one, crate::shopconfig::short_money(tier.fee())) });
     }
     for slot in 0..CAP {
-        v.push(menu::Entry { key: dismiss_key(slot), name: format!("  Dismiss guard {}", slot + 1) });
+        v.push(menu::Entry { key: dismiss_key(slot), name: format!("  {}", larp_i18n::tr_args("Dismiss guard {0}", &[&(slot + 1).to_string()])) });
     }
     v
 }
@@ -644,7 +644,11 @@ struct Hostile {
     thread: u32,
 }
 
+#[path = "shopguardspair.rs"]
+mod pair;
+
 struct State {
+    pair: Option<pair::Drill>,
     /// The tier of the guard in each slot (saved).
     hired: [Option<usize>; CAP],
     /// The day their wages are paid to (saved; 0 not known yet).
@@ -756,6 +760,10 @@ impl State {
                 }
             }
         }
+        // Pair consumes the one fixture order. Never leak it through
+        // to the single-actor serial queue, even on a rejected drill.
+        let pair = (switch("LARP_GUARDS_MED_PAIR").as_deref() == Some("1"))
+            .then(pair::Drill::default);
         let s = State {
             hired: [None; CAP],
             paid_day: 0,
@@ -782,7 +790,8 @@ impl State {
             hires: slot_list("LARP_GUARDS_HIRE"),
             dos: timed("LARP_GUARDS_DO"),
             kills: slot_list("LARP_GUARDS_KILL"),
-            hostiles: timed("LARP_GUARDS_HOSTILE"),
+            hostiles: if pair.is_some() { Vec::new() } else { timed("LARP_GUARDS_HOSTILE") },
+            pair,
             looks: slot_list("LARP_GUARDS_LOOK"),
             look: None,
             hostile: None,
@@ -888,7 +897,7 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     }
     for i in 0..CAP {
         match s.hired[i] {
-            Some(t) if ready => live.push((dismiss_key(i), menu::Live { button: Some(format!("Dismiss guard {}", i + 1)), price: Some(TIERS[t].name.into()), ..Default::default() })),
+            Some(t) if ready => live.push((dismiss_key(i), menu::Live { button: Some(larp_i18n::tr_args("Dismiss guard {0}", &[&(i + 1).to_string()])), price: Some(TIERS[t].name.into()), ..Default::default() })),
             _ => hidden.push(dismiss_key(i)),
         }
     }
@@ -919,7 +928,7 @@ pub(crate) fn ask(key: u32) {
     }
     if let Some(slot) = slot_of_key(key) {
         let Some(t) = s.hired[slot] else {
-            menu::status(format!("Guard {} is not hired.", slot + 1));
+            menu::status_args("Guard {0} is not hired.", &[&(slot + 1).to_string()]);
             return;
         };
         s.hired[slot] = None;
@@ -930,7 +939,7 @@ pub(crate) fn ask(key: u32) {
     let Some(t) = tier_of_key(key) else { return };
     let tier = &TIERS[t];
     if s.count() >= CAP {
-        menu::status(format!("Not hired. You have {CAP} bodyguards, the most you can have."));
+        menu::status_args("Not hired. You have {0} bodyguards, the most you can have.", &[&CAP]);
         return;
     }
     if s.asked.is_some() || s.job.is_some() {
@@ -938,7 +947,7 @@ pub(crate) fn ask(key: u32) {
         return;
     }
     s.asked = Some(Asked::Hire(t));
-    menu::status(format!("Hiring a {} for {}.", tier.one, money(i64::from(tier.fee()))));
+    menu::status_args("Hiring a {0} for {1}.", &[&tier.one, &money(i64::from(tier.fee()))]);
 }
 
 /// The state's lines for the save being written: one per guard,
@@ -1073,7 +1082,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                         }
                     } else {
                         tracing::warn!("guards: a {} not hired: {o:?}", t.one);
-                        menu::status(format!("Not hired: {}. Nothing was taken.", o.why()));
+                        menu::status_args("Not hired: {0}. Nothing was taken.", &[&o.why()]);
                     }
                 }
                 Job::Wages { amount, days } => {
@@ -1081,7 +1090,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                         s.paid_day += days;
                         tracing::info!("guards: wages of {} for {days} day(s) paid: cash {} -> {}; paid to day {}", money(i64::from(amount)), money(o.before), money(o.after), s.paid_day);
                         s.say(format!("Paid {} in bodyguard wages.", money(i64::from(amount))));
-                    } else if o.why() == "not enough money" {
+                    } else if o.insufficient_funds() {
                         unpaid(s);
                     } else {
                         tracing::warn!("guards: wages of {} not paid: {o:?}; asked again in 10 s", money(i64::from(amount)));
@@ -1099,7 +1108,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
         if let Some(Asked::Hire(t)) = s.asked.take() {
             let tier = &TIERS[t];
             if free_slot(&s.hired).is_none() {
-                menu::status(format!("Not hired. You have {CAP} bodyguards, the most you can have."));
+                menu::status_args("Not hired. You have {0} bodyguards, the most you can have.", &[&CAP]);
                 return;
             }
             if menu::free() {
@@ -1113,7 +1122,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
             }
             match crate::shopmoney::start(image, inventory, Ask::Charge(tier.fee()), "a bodyguard") {
                 Ok(ticket) => s.job = Some((ticket, Job::Hire { tier: t, fee: tier.fee() })),
-                Err(why) => menu::status(format!("Not hired. {why}")),
+                Err(why) => menu::status_args("Not hired. {0}", &[&why]),
             }
             return;
         }
@@ -1238,7 +1247,7 @@ unsafe fn delete(image: usize, ped: [u64; 2]) {
 ///
 /// # Safety
 /// As `call`.
-unsafe fn let_go(image: usize, ped: [u64; 2]) {
+pub(super) unsafe fn let_go(image: usize, ped: [u64; 2]) {
     // SAFETY: by contract; the native writes 16 bytes at the handle's address.
     unsafe {
         let mut h = ped;
@@ -1303,7 +1312,14 @@ unsafe fn model_of(image: usize, s: &mut State, t: usize) -> Option<u64> {
 /// As `call`.
 unsafe fn heading_deg(image: usize, e: [u64; 2]) -> f32 {
     // SAFETY: by contract.
-    unsafe { f32::from_bits(call(image + GET_HEADING, &[e[0], e[1]])[0] as u32) }.to_degrees().rem_euclid(360.0)
+    unsafe { heading_rad(image, e) }.to_degrees().rem_euclid(360.0)
+}
+
+/// On the maker thread, with a verified live vehicle or ped.
+pub(super) unsafe fn heading_rad(image: usize, e: [u64; 2]) -> f32 {
+    if image + GET_HEADING == 0 { return 0.0; }
+    let yaw = f32::from_bits(unsafe { call(image + GET_HEADING, &e) }[0] as u32);
+    if yaw.is_finite() { yaw } else { 0.0 }
 }
 
 unsafe fn spot_near(image: usize, me: [u64; 2], pos: [f32; 3], slot: usize) -> ([f32; 3], f32) {
@@ -1421,9 +1437,15 @@ pub(super) unsafe fn posted_security(image: usize, ped: [u64; 2]) {
 /// Called by the maker thread with a validated member of our own staff.
 pub(super) unsafe fn post_tier(image: usize, ped: [u64; 2], tier: usize) {
     unsafe {
-        call(image + SET_REL, &[ped[0], ped[1], u64::from(REL_PLAYER_ALLY)]);
+        make_ally(image, ped);
         arm(image, ped, tier, 0);
     }
+}
+
+/// Assign only a newly created employee. Emergency drivers should share
+/// the team's allegiance without inheriting its combat task or leaving the cab.
+pub(super) unsafe fn make_ally(image: usize, ped: [u64; 2]) {
+    unsafe { call(image + SET_REL, &[ped[0], ped[1], u64::from(REL_PLAYER_ALLY)]); }
 }
 
 /// What the guard holds, for the log: hash, armed, the weapon's kind.
@@ -1585,6 +1607,11 @@ pub(super) unsafe fn maker_tick(image: usize, me: [u64; 2], rooms: &mut Rooms, n
             slot_step(image, me, pos, my_car, s, i, maker, ok, now);
         }
         assist(image, me, pos, s, now);
+        if let Some(drill) = &mut s.pair {
+            let safe = ok && settled && s.away_check && s.hired.iter().all(Option::is_none)
+                && s.hires.is_empty() && s.kills.is_empty() && s.looks.is_empty() && s.dos.is_empty();
+            drill.step(image, maker, me, pos, now, safe);
+        }
         tests(image, me, pos, rooms, s, maker, now);
         if s.log_every != 0 && now >= s.log_at {
             s.log_at = now + s.log_every;
@@ -1619,7 +1646,7 @@ unsafe fn poll(image: usize, me: [u64; 2], s: &mut State, thread: u32, now: u64)
                 continue;
             }
             let entity = [u64_at(&blk, 0x28), u64_at(&blk, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = b.holder;
             unpin(h.as_mut_ptr());
             if exists(image, entity) {
@@ -1738,7 +1765,7 @@ unsafe fn slot_step(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u
                 };
                 make(image, s, i, t, at, heading, maker, now);
             }
-            (Some(t), Here::Yes) => {
+            (Some(_), Here::Yes) => {
                 if !exists(image, b.ped) {
                     tracing::info!("guards: guard {} is gone from the world (not dead): made again", i + 1);
                     s.bodies[i] = Body { retry_at: now + 2000, wait_at: b.wait_at, ..Body::none() };
@@ -1804,7 +1831,7 @@ unsafe fn make(image: usize, s: &mut State, i: usize, t: usize, at: [f32; 3], he
             let r = call(image + CREATE_PED, &cells);
             let task = r[0] as usize;
             if task != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), task as u64);
             }
             task
@@ -2003,6 +2030,52 @@ unsafe fn behave(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u64;
 /// already fighting (once a second).
 ///
 /// # Safety
+/// Emergency crews are temporary, never part of the saved guard payroll.
+pub(super) unsafe fn equip_medic(image:usize,ped:[u64;2]){
+    let [a,b]=ped;
+    unsafe {
+        post_tier(image,ped,2);
+        call(image+BLOCK_EVENTS,&[a,b,1]);
+        call(image+FLEE_ATTRIBUTES,&[a,b,0,0]);
+        for (attr,on) in [(CA_ALWAYS_FIGHT,1),(CA_DISABLE_FLEE,1),(CA_ALWAYS_FLEE,0),(CA_USE_COVER,1),(CA_EQUIP_BEST,1)] {
+            call(image+COMBAT_ATTR,&[a,b,attr,on]);
+        }
+        call(image+COMBAT_ABILITY,&[a,b,2]);
+        call(image+ACCURACY,&[a,b,75]);
+        for zone in 0..6 {
+            call(image+ARMOUR_SET,&[a,b,f(100.0),zone,0]);
+        }
+    }
+}
+
+pub(super) unsafe fn remove_medic(image:usize,ped:[u64;2]){
+    unsafe { delete(image,ped) }
+}
+
+/// Use the same positive enemy check as the bodyguards. No blanket
+/// hostility to a neighbourhood, faction, passers-by or the player's staff.
+pub(super) unsafe fn attackers(image:usize,me:[u64;2],pos:[f32;3],team:&[[u64;2]])->Vec<[u64;2]> {
+    unsafe {
+        let targets: Vec<_> = people_within(image,pos,50.0).into_iter()
+            .filter(|(h,_,_)| *h != me && !team.contains(h)
+                && yes(call(image+IN_COMBAT,&[h[0],h[1],me[0],me[1]]))
+                && !yes(call(image+DEAD_OR_DYING,&[h[0],h[1],1]))
+                && !super::staff::other_mod_actor(*h))
+            .map(|(h,_,_)|h).collect();
+        pair::observe(image, me, &targets, team);
+        targets
+    }
+}
+
+pub(super) unsafe fn cover(image:usize,p:[u64;2],target:[u64;2]){
+    unsafe {
+        if !yes(call(image+DEAD_OR_DYING,&[p[0],p[1],1])) && !yes(call(image+IN_COMBAT,&[p[0],p[1],0,0])){
+            call(image+COMBAT_PED,&[p[0],p[1],target[0],target[1],0,0,u64::from(u32::MAX),0]);
+            tracing::info!("PandaMed: assigned medic {p:x?} to defend patient against {target:x?}");
+        }
+    }
+}
+
 /// As `call`, on the maker thread.
 unsafe fn assist(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut State, now: u64) {
     if now < s.assist_at || !s.bodies.iter().any(|b| b.here == Here::Yes) {
@@ -2096,7 +2169,7 @@ unsafe fn tests(image: usize, me: [u64; 2], pos: [f32; 3], rooms: &mut Rooms, s:
                     let status = blk.get(0x12).copied().unwrap_or(0);
                     if status == 5 || status == 6 || status == 7 || now > h.since + 30_000 {
                         let entity = [u64_at(&blk, 0x28), u64_at(&blk, 0x30)];
-                        let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                        let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                         let mut hh = h.holder;
                         unpin(hh.as_mut_ptr());
                         h.task = 0;
@@ -2144,7 +2217,7 @@ unsafe fn tests(image: usize, me: [u64; 2], pos: [f32; 3], rooms: &mut Rooms, s:
                         let r = call(image + CREATE_PED, &cells);
                         let task = r[0] as usize;
                         if task != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), task as u64);
                         }
                         task

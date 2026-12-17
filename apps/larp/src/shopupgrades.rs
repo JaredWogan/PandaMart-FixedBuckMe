@@ -400,7 +400,7 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
                 } else if blocked(row).is_some() {
                     menu::Live { button: Some(name), tag: Some(money(i64::from(price))), disabled: true, ..Default::default() }
                 } else {
-                    menu::Live { button: Some(format!("Buy {}", lower(&name))), price: Some(money(i64::from(price))), ..Default::default() }
+                    menu::Live { button: Some(larp_i18n::tr_args("Buy {0}", &[&lower(&name)])), price: Some(money(i64::from(price))), ..Default::default() }
                 }
             }
         };
@@ -479,7 +479,7 @@ pub(crate) fn ask(key: u32) {
                 upgrade(r).map(|(n, _, p, b)| if bits(r) & b != 0 { format!("{} installed", lower(&n)) } else { format!("{} {}", lower(&n), money(i64::from(p))) })
             })
             .collect();
-        menu::status(format!("{place}: {}.", list.join(", ")));
+        menu::status_args("{0}: {1}.", &[&place, &list.join(", ")]);
         return;
     };
     let text = if !owned_kept(row) {
@@ -499,7 +499,7 @@ pub(crate) fn ask(key: u32) {
         return;
     }
     s.asked = Some(key);
-    menu::status(format!("Paying {} for the {} at {place}.", money(i64::from(price)), lower(&name)));
+    menu::status_args("Paying {0} for the {1} at {2}.", &[&money(i64::from(price)), &lower(&name), &place]);
 }
 
 const INVENTORY_ID_FROM_PED: crate::modaddr::Addr = crate::modaddr::Addr(0x3e8_a2d0);
@@ -533,7 +533,7 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
         let Some((name, _, price, _)) = upgrade(row) else { return };
         if menu::free() {
             set(row, true);
-            menu::status(format!("Added the {} for free.", lower(&name)));
+            menu::status_args("Added the {0} for free.", &[&lower(&name)]);
             return;
         }
         // SAFETY: by contract; a native with no argument, then one with the ped.
@@ -544,7 +544,7 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
         // SAFETY: by contract.
         match unsafe { crate::shopmoney::start(image, inventory, Ask::Charge(price), "an upgrade") } {
             Ok(t) => s.job = Some((t, key, price)),
-            Err(e) => menu::status(format!("The {} not bought. {e}", lower(&name))),
+            Err(e) => menu::status_args("The {0} not bought. {1}", &[&lower(&name), &e]),
         }
         return;
     }
@@ -556,12 +556,12 @@ pub(crate) unsafe fn tick(image: usize, original: usize) {
     let (_, place) = place(row);
     if !o.charged() {
         tracing::warn!("upgrades: {name} for {place} not charged: {o:?}");
-        menu::status(format!("The {} not bought. {}.", lower(&name), o.why()));
+        menu::status_args("The {0} not bought. {1}.", &[&lower(&name), &o.why()]);
         return;
     }
     set(row, true);
     tracing::info!("upgrades: {name} bought for {place} for {} (cash {} -> {})", money(i64::from(price)), money(o.before), money(o.after));
-    menu::status(format!("Bought the {} for {place} for {}. {text}", lower(&name), money(i64::from(price))));
+    menu::status_args("Bought the {0} for {1} for {2}. {3}", &[&lower(&name), &place, &money(i64::from(price)), &text]);
 }
 
 fn set(row: Row, on: bool) {

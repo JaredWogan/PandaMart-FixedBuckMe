@@ -56,20 +56,49 @@ impl Post {
         }
     }
 
+    fn stern_lift_guard(self) -> bool {
+        let [f, r, z, _] = self.at();
+        self.role == Role::Security && [f, r, z] == [-132., -7., super::PROMENADE_Z]
+    }
+
+    // The moving landing plates and the promenade edge beside the aft lift
+    // can pull stationary actors down. The roster changes order as the player
+    // walks, so match the surveyed post rather than its current slot.
+    fn isolate_contact(self) -> bool {
+        let [forward, _, floor, _] = self.at();
+        self.role == Role::Party
+            || (forward < -90. && (floor <= super::car::HEIGHT || floor == 39.76))
+            || self.stern_lift_guard()
+    }
+
     // The game's scenario task samples a floor even with contact disabled.
     // Hold only routines over a displaced landing. Keep the actor, attached
     // point and rig carriage live. Allow for one 200 ms crew check on entry.
     fn crossing_stairs(self, [f, r, z]: [f32; 3]) -> bool {
         let [forward, side, floor, _] = self.at();
+        if self.stern_lift_guard() {
+            // The stern guard can sink when WAIT_POSE starts on this
+            // crossing, even with collision disabled. Leave the rig active
+            // and resume the routine after the player clears the rim.
+            return (z - floor).abs() <= 0.25
+                && (-120.0..=-115.0).contains(&f)
+                && (-2.0..=6.0).contains(&r);
+        }
         if forward < -90. && floor <= super::car::HEIGHT && (5.5..=10.5).contains(&z) {
             // The lift-side post is just inside the opposite rim. The
             // lobby plate slides at R 1.5625. Stop its floor-seeking
             // routine one crew check early and keep the post in place.
             if floor == super::car::HEIGHT && side > 12.5 && r < 2.25 { return true; }
-            // Both plates descend from F -114 to -110. On deck 3 the
-            // lobby is still three metres below its posts, but the stores
-            // apron is clear again. The forward lobby uses another plate.
-            return f > -114.75 && (floor == super::car::HEIGHT || f < -109.25);
+            // The stores guard stands on the high side of the passage.
+            // Across the aisle, the same plate lifts the dancer 28 cm
+            // above the apron until the player clears the turn at F -102.
+            // Allow one crew update for the return trip as well.
+            let clear = if self.role == Role::Party && [forward, side] == [-100.15, -4.25] {
+                -101.25
+            } else {
+                -109.25
+            };
+            return f > -114.75 && (floor == super::car::HEIGHT || f < clear);
         }
         if floor == 39.76 && f < -91. && z > 33. {
             // Aft followers include the sun terrace even when walking
@@ -166,7 +195,7 @@ impl Request {
             .map_or([0; 2], |b| [u64_at(&b, 0x28), u64_at(&b, 0x30)]);
         // SAFETY: staff::ask checked both entry points and pinned this task.
         unsafe {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             unpin(done.holder.as_mut_ptr());
         }
         Some((done.post, done.model, entity))
@@ -265,13 +294,9 @@ impl Member {
         unsafe { call(image + staff::SCENARIO_IN_PLACE, &[a, b, u64::from(scenario), 0, 1, 0, f(-1.), 0]) };
     }
 
-    // Even a frozen actor with no task can get swept along by a
-    // moving plate. Isolate the performers and only those guards over
-    // the paired aft landings. The rig carries their roots directly.
+    // The rig carries these roots directly even while a routine is paused.
     unsafe fn isolate_post(&self, image: usize) {
-        let [forward, _, floor, _] = self.post.at();
-        if self.post.role == Role::Security
-            && !(forward < -90. && (floor <= super::car::HEIGHT || floor == 39.76)) { return; }
+        if !self.post.isolate_contact() { return; }
         let set = image + SET_COLLISION;
         let get = image + COLLISION_DISABLED;
         if set == 0 || get == 0 { return; }
@@ -404,6 +429,11 @@ pub(super) struct Crew {
 }
 
 impl Crew {
+    pub(super) fn drained(&self) -> bool {
+        self.members.is_empty() && self.pending.is_none()
+            && RETIRED.try_lock().is_ok_and(|r| r.is_none())
+    }
+
     pub(super) fn contains(&self, ped: Handle) -> bool {
         self.members.iter().any(|m| m.entity == ped)
     }
@@ -591,6 +621,37 @@ mod tests {
     }
 
     #[test]
+    fn only_the_affected_promenade_guard_skips_contact() {
+        let mut affected = Vec::new();
+        for index in 0..security::POSTS.len() {
+            let post = Post { role: Role::Security, index };
+            let [f, r, z, _] = post.at();
+            if z == super::super::PROMENADE_Z && post.isolate_contact() {
+                affected.push((f, r));
+                assert!(post.crossing_stairs([-117.49, 1., z]));
+            }
+        }
+        assert_eq!(affected, [(-132., -7.)]);
+    }
+
+    #[test]
+    fn only_the_stern_guard_pauses_on_the_promenade_lift_approach() {
+        let deck = super::super::PROMENADE_Z;
+        for index in 0..security::POSTS.len() {
+            let post = Post { role: Role::Security, index };
+            let [f, r, z, _] = post.at();
+            if z != deck { continue; }
+            for side in [-2., 0., 1.69, 5.13, 6., 1., -1.] {
+                assert_eq!(post.crossing_stairs([-117.5, side, deck]), [f, r] == [-132., -7.]);
+            }
+            for here in [[-117.5, -3., deck], [-117.5, 7., deck], [-121., 1., deck],
+                         [-114., 1., deck], [-117.5, 1., car::HEIGHT], [-117.5, 1., 39.76]] {
+                assert!(!post.crossing_stairs(here));
+            }
+        }
+    }
+
+    #[test]
     fn moving_landings_only_interrupt_the_routines_above_them() {
         let party = |index| Post { role: Role::Party, index };
         for f in [10., 11., 14., 16., 17.5, 19., 25., 17., 12.] {
@@ -617,7 +678,9 @@ mod tests {
             assert!(!post.crossing_stairs([-119., 8., car::HEIGHT]));
             assert_eq!(post.crossing_stairs(lobby), post.at()[1] > 12.5);
             assert!(post.crossing_stairs(stairs));
-            assert_eq!(post.crossing_stairs(stores), post.at()[2] == car::HEIGHT);
+            let lobby_post = post.at()[2] == car::HEIGHT;
+            let apron = post.role == Role::Party && post.at()[2] < car::HEIGHT;
+            assert_eq!(post.crossing_stairs(stores), lobby_post || apron);
         }
         for post in nearby([48., 6., car::HEIGHT], [true; 2], |_| true) {
             assert!(!post.crossing_stairs(stairs));
@@ -628,6 +691,20 @@ mod tests {
             assert_eq!(post.crossing_stairs([-114., 10., super::super::PROMENADE_Z]),
                        post.at()[2] == 39.76);
         }
+    }
+
+    #[test]
+    fn stores_apron_stays_level_past_the_last_step_in_both_directions() {
+        let posts = nearby([-106., 3.5, 6.53], [true; 2], |_| true);
+        let actor = |role| posts.iter().find(|p| p.role == role && p.at()[2] < car::HEIGHT).unwrap();
+        for f in [-109.21, -106., -101.99, -101.5] {
+            let crossing = [f, 1.1, 6.52];
+            assert!(actor(Role::Party).crossing_stairs(crossing));
+            assert!(!actor(Role::Security).crossing_stairs(crossing));
+        }
+        let dancer = actor(Role::Party);
+        assert!(!dancer.crossing_stairs([-100.5, -0.5, 6.52]));
+        assert!(!dancer.crossing_stairs([-106., 1.1, super::super::PROMENADE_Z]));
     }
 
     #[test]

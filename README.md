@@ -109,6 +109,23 @@ Close the game before switching mods on or off. The next launch uses the enabled
 
 For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` disables native mods. Native loading is based on LarpCity.
 
+### PandaMart for PengVIn (Linux)
+
+Use a recent x86-64 PengVIn build with native mod ABI 1, overlay canvases and texture layers. Older host tables are rejected at startup. With the game closed, copy the entire `PandaMart` directory into PengVIn's mods folder and enable PandaMart in the launcher. The library, `mod.toml`, `pandamart.ini` and `catalog` belong together. Keep a backup of your mod save data under `.pengvin/data` when updating.
+
+Open PandaMart on the phone or use Y when the standalone shortcut appears. With compatible native VISE, launch PandaMart and Pandakea from their own tiles. Keyboard controls include arrows, Enter or Space to confirm, Backspace or Esc to return, and Q or E to change tabs. The furniture editor shows its own bindings. Set `PHONEMOD_FONT_SANS` or `PHONEMOD_FONT_SERIF` to a local font file if the installed fonts lack your language.
+
+#### Build on Linux
+
+The `pengvin` workspace shares the shop source and keeps Linux dependencies separate from the Windows DLL. Use the Rust version in `rust-toolchain.toml`. From the project root, run the following commands.
+
+```sh
+cargo test --manifest-path pengvin/Cargo.toml --workspace --release --locked
+cargo build --manifest-path pengvin/Cargo.toml --release --locked -p phonemod
+```
+
+The library is `pengvin/target/release/libphonemod.so`. To create an install folder, run `sh scripts/package-pengvin.sh /path/to/unpacked-release` from a clean Git checkout of the matching release. This needs Python 3.11+, Git and GNU binutils. The script verifies the file checksums and source revision before building. It leaves existing output alone and writes the new folder to `dist/PandaMart`. For furniture photos, set `PANDAKEA_PHOTOS` to the matching gallery with its `manifest.csv` and numbered PNGs before building. Without that directory the optional embedded furniture photos are omitted. The Linux workflow only checks the build and tests. It never publishes a release.
+
 ### Ultrawide (built-in VI-Ultrawide)
 
 Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.

@@ -106,6 +106,12 @@ pub(crate) mod doors;
 
 /// The stretch goals' feasibility tests (vehicles, peds, attaching; off
 /// unless LARP_STRETCH is set).
+#[path = "shopfurnitureplan.rs"]
+pub(crate) mod furnitureplan;
+#[path = "shopstudio.rs"]
+mod studio;
+#[path = "shopfurniture.rs"]
+mod furniture;
 #[path = "shopislandclear.rs"]
 pub(crate) mod islandclear;
 #[path = "shopislandcouriers.rs"]
@@ -144,6 +150,8 @@ mod gymmotion;
 mod air;
 #[path = "shoprides.rs"]
 pub(crate) mod rides;
+#[path = "shoprescue.rs"]
+mod rescue;
 #[path = "shophangar.rs"]
 pub(crate) mod hangar;
 
@@ -348,6 +356,9 @@ const PED_TASK: u64 = 0x50c4_00f3_3d4a_0d55;
 /// "System.Threading.Tasks.Task`1<RSGS.Core.Prop>": VI_CREATE_OBJECT_ASYNC's.
 const PROP_TASK: u64 = 0x5a67_ca80_1eb4_3ec7;
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -437,7 +448,7 @@ fn make_spot(rooms: &[Room], at: [f32; 3]) -> [f32; 3] {
 }
 
 fn switch(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    larp_core::given::var(name).filter(|v| !v.trim().is_empty())
 }
 
 fn times(name: &str) -> Vec<u64> {
@@ -460,6 +471,10 @@ const THREAD_VTABLES: [Addr; 3] = [Addr(0x654_fd20), Addr(0x656_0430), Addr(0x65
 /// The calling thread's script block: the TLS slot whose +0x1478 holds a
 /// script thread (one of the title's script-thread vtables).
 fn script_block(image: usize) -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    if !larp_loader::win::title_thread() {
+        return None;
+    }
     let t: usize;
     // SAFETY: reads the thread's own TLS array pointer (gs:[0x58] on x64
     // Windows); nothing is written.
@@ -651,7 +666,7 @@ static GAME_TASKS: Mutex<Vec<(usize, u64, &'static str)>> = Mutex::new(Vec::new(
 fn watch(slot: usize, context: *mut Context) {
     let original = WATCH_ORIGINAL[slot].load(Ordering::Acquire);
     // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     let (rva, name, token_cell) = WATCHED[slot];
     let _ = rva;
     let seen = WATCH_SEEN[slot].fetch_add(1, Ordering::Relaxed);
@@ -692,16 +707,16 @@ fn watch(slot: usize, context: *mut Context) {
     }
 }
 
-extern "C" fn watch0(c: *mut Context) {
+extern "win64" fn watch0(c: *mut Context) {
     watch(0, c)
 }
-extern "C" fn watch1(c: *mut Context) {
+extern "win64" fn watch1(c: *mut Context) {
     watch(1, c)
 }
-extern "C" fn watch2(c: *mut Context) {
+extern "win64" fn watch2(c: *mut Context) {
     watch(2, c)
 }
-extern "C" fn watch3(c: *mut Context) {
+extern "win64" fn watch3(c: *mut Context) {
     watch(3, c)
 }
 
@@ -871,7 +886,7 @@ unsafe fn gym_near(image: usize, me: [u64; 2], s: &Rooms, pos: [f32; 3], model: 
             }
             let at = entity_place(&b);
             let mut h = [0u64; 2];
-            let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+            let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
             handle(e, h.as_mut_ptr(), 2);
             let ours = s.props.iter().any(|q| q.entity == h);
             tracing::info!("gym near {model}: one at ({:.2} {:.2} {:.2}) handle {h:x?}, ours {ours}, {:.1} m away", at[0], at[1], at[2], dist(at, pos));
@@ -974,7 +989,7 @@ fn handle_model(image: usize, h: [u64; 2]) -> u64 {
 fn trace(slot: usize, context: *mut Context) {
     let original = TRACE_ORIGINAL[slot].load(Ordering::Acquire);
     // SAFETY: the handler as it was (the detour's trampoline).
-    let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
+    let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     let world = larp_hle::settings::shop::world_ms().unwrap_or(0);
     let open = WORLD.load(Ordering::Relaxed) && !OURS.load(Ordering::Relaxed) && world >= TRACE_WINDOW[0].load(Ordering::Relaxed) && world <= TRACE_WINDOW[1].load(Ordering::Relaxed);
     if !open || TRACE_SEEN[slot].load(Ordering::Relaxed) >= 80 {
@@ -1007,8 +1022,8 @@ fn trace(slot: usize, context: *mut Context) {
 
 macro_rules! trace_hooks {
     ($($n:ident = $k:expr),*) => {
-        $(extern "C" fn $n(c: *mut Context) { trace($k, c) })*
-        const TRACE_HOOKS: [extern "C" fn(*mut Context); 12] = [$($n),*];
+        $(extern "win64" fn $n(c: *mut Context) { trace($k, c) })*
+        const TRACE_HOOKS: [extern "win64" fn(*mut Context); 12] = [$($n),*];
     };
 }
 trace_hooks!(t0 = 0, t1 = 1, t2 = 2, t3 = 3, t4 = 4, t5 = 5, t6 = 6, t7 = 7, t8 = 8, t9 = 9, t10 = 10, t11 = 11);
@@ -1057,7 +1072,7 @@ pub(crate) fn install_gym(image: usize) {
         if switch("LARP_GYM_PIN").as_deref() == Some("0") {
             return false;
         }
-        let hooks: [(Addr, extern "C" fn(*mut Context), &str); 3] = [
+        let hooks: [(Addr, extern "win64" fn(*mut Context), &str); 3] = [
             (PIN_CLOSEST_MAP_ENTITY, pin_closest, "PIN_CLOSEST_MAP_ENTITY"),
             (IS_MAP_ENTITY_PINNED, pin_is_pinned, "IS_MAP_ENTITY_PINNED"),
             (GET_PINNED_MAP_ENTITY, pin_get, "_GET_PINNED_MAP_ENTITY"),
@@ -1189,10 +1204,10 @@ pub(crate) fn gym_set_live() -> Option<&'static str> {
     })
 }
 
-extern "C" fn pin_closest(c: *mut Context) {
+extern "win64" fn pin_closest(c: *mut Context) {
     // SAFETY: the original handler (the detour's trampoline) and its context.
     unsafe {
-        let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[0].load(Ordering::Acquire));
+        let original: extern "win64" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[0].load(Ordering::Acquire));
         let args = (gym_ready() && !(*c).args.is_null() && (*c).argc >= 3).then(|| {
             let cells = std::slice::from_raw_parts((*c).args, 3);
             (cells[0], unplace(&cells[1..3]))
@@ -1204,10 +1219,10 @@ extern "C" fn pin_closest(c: *mut Context) {
     }
 }
 
-extern "C" fn pin_is_pinned(c: *mut Context) {
+extern "win64" fn pin_is_pinned(c: *mut Context) {
     // SAFETY: as pin_closest. A pin id occupies the low 32 bits of a cell.
     unsafe {
-        let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[1].load(Ordering::Acquire));
+        let original: extern "win64" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[1].load(Ordering::Acquire));
         let id = if (*c).args.is_null() || (*c).argc < 1 { u32::MAX } else { *(*c).args as u32 };
         original(c);
         if !gym_ready() || (*c).results.is_null() { return; }
@@ -1218,10 +1233,10 @@ extern "C" fn pin_is_pinned(c: *mut Context) {
     }
 }
 
-extern "C" fn pin_get(c: *mut Context) {
+extern "win64" fn pin_get(c: *mut Context) {
     // SAFETY: as pin_closest. An entity result is two cells.
     unsafe {
-        let original: extern "C" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[2].load(Ordering::Acquire));
+        let original: extern "win64" fn(*mut Context) = std::mem::transmute(PIN_ORIGINAL[2].load(Ordering::Acquire));
         let id = if (*c).args.is_null() || (*c).argc < 1 { u32::MAX } else { *(*c).args as u32 };
         original(c);
         if !gym_ready() || (*c).results.is_null() { return; }
@@ -1275,6 +1290,10 @@ thread_local! {
 fn script_hash_fast(image: usize) -> u32 {
     let slot = SCRIPT_SLOT.with(|c| {
         if c.get() == usize::MAX - 1 {
+            #[cfg(target_os = "linux")]
+            if !larp_loader::win::title_thread() {
+                return usize::MAX;
+            }
             let t: usize;
             // SAFETY: the thread's own TLS array pointer.
             unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) t, options(nostack, readonly, preserves_flags)) };
@@ -1307,9 +1326,9 @@ fn script_hash_fast(image: usize) -> u32 {
     }
 }
 
-extern "C" fn script_native(context: *mut Context, handler: usize) {
+extern "win64" fn script_native(context: *mut Context, handler: usize) {
     // SAFETY: the interpreter's handler for this call, as it was to be called.
-    let call: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(handler) };
+    let call: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(handler) };
     if !SCRIPT_TRACE_ON.load(Ordering::Relaxed) {
         call(context);
         // SAFETY: on this game's script, after the original native.
@@ -1378,6 +1397,50 @@ fn script_stub(callback: usize) -> Vec<u8> {
     v
 }
 
+/// The voyages' stub on Linux: vzeroupper; sub rsp, 0x28; call r15;
+/// mov rcx, r15; mov rax, script_polled; call rax; add rsp, 0x28; ret.
+/// The stub lies beside the title's code and calls the native itself: a call
+/// from this library would not count as the title's own (larp_loader::pengvin::Gate),
+/// and the shop's work would never run.
+#[cfg(target_os = "linux")]
+fn poll_stub(callback: usize) -> Vec<u8> {
+    let mut v = vec![0xC5, 0xF8, 0x77, 0x48, 0x83, 0xEC, 0x28, 0x41, 0xFF, 0xD7, 0x4C, 0x89, 0xF9, 0x48, 0xB8];
+    v.extend_from_slice(&(callback as u64).to_le_bytes());
+    v.extend_from_slice(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+    v
+}
+
+#[cfg(target_os = "linux")]
+extern "win64" fn script_polled(handler: usize) {
+    // SAFETY: on this game's script, after the original native.
+    unsafe { ship_poll(handler) };
+}
+
+thread_local! {
+    static IN_SCRIPT_DISPATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) struct ScriptDispatchGuard(bool);
+
+impl Drop for ScriptDispatchGuard {
+    fn drop(&mut self) {
+        IN_SCRIPT_DISPATCH.with(|c| c.set(self.0));
+    }
+}
+
+/// Marks the current call as dispatched directly from the title's script interpreter
+/// (`SCRIPT_CALL_SITE`), so `player_ped_id_from` recognizes it as a title call even though
+/// the return address sits inside `phone_event` in this shared library.
+pub(crate) fn enter_script_dispatch() -> ScriptDispatchGuard {
+    let prev = IN_SCRIPT_DISPATCH.with(|c| c.replace(true));
+    ScriptDispatchGuard(prev)
+}
+
+/// Consumes the script-dispatch marker so nested mod calls do not inherit it.
+pub(crate) fn take_script_dispatch() -> bool {
+    IN_SCRIPT_DISPATCH.with(|c| c.replace(false))
+}
+
 /// One interpreter observer shared by the VISE phone and deck motion.
 /// Never replace an active script tracer or a different game build.
 ///
@@ -1385,6 +1448,13 @@ fn script_stub(callback: usize) -> Vec<u8> {
 /// During DLL startup. The callback has script_native's ABI and forwards
 /// each call exactly once on the calling script thread.
 pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<(), String> {
+    // SAFETY: by contract.
+    unsafe { observe_with(image, &script_stub(callback)) }
+}
+
+/// # Safety
+/// As observe_scripts; `stub` calls the native in r15 once.
+unsafe fn observe_with(image: usize, stub: &[u8]) -> Result<(), String> {
     let site = image + SCRIPT_CALL_SITE;
     if !crate::modaddr::resolving() || site == 0 || site != image + SCRIPT_CALL_SITE.0 {
         return Err("unknown game build".into());
@@ -1393,7 +1463,7 @@ pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<()
         return Err("unexpected script dispatch".into());
     }
     // SAFETY: same adapter and call convention as the script observer.
-    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, &script_stub(callback)) }.map_err(|e| e.to_string())?;
+    unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, stub) }.map_err(|e| e.to_string())?;
     let _ = SHIP_READS.set((image, stretch::movement_reads(image), stretch::stop_reads(image)));
     Ok(())
 }
@@ -1403,7 +1473,11 @@ pub(crate) unsafe fn observe_scripts(image: usize, callback: usize) -> Result<()
 pub(crate) fn observe_voyages(image: usize) {
     if SCRIPT_TRACE_ON.load(Ordering::Relaxed) || switch("LARP_SCRIPT_TRACE").is_some() { return; }
     // SAFETY: called during the shop's startup, before scripts run.
-    match unsafe { observe_scripts(image, script_native as *const () as usize) } {
+    #[cfg(target_os = "linux")]
+    let placed = unsafe { observe_with(image, &poll_stub(script_polled as *const () as usize)) };
+    #[cfg(not(target_os = "linux"))]
+    let placed = unsafe { observe_scripts(image, script_native as *const () as usize) };
+    match placed {
         Ok(()) => tracing::info!("cruise: extra script updates available"),
         Err(e) => tracing::info!("cruise: using ordinary script updates ({e})"),
     }
@@ -1456,7 +1530,7 @@ pub(crate) fn install(image: usize) {
     if switch("LARP_ROOMS_WATCH").as_deref() != Some("1") {
         return;
     }
-    let hooks: [extern "C" fn(*mut Context); 4] = [watch0, watch1, watch2, watch3];
+    let hooks: [extern "win64" fn(*mut Context); 4] = [watch0, watch1, watch2, watch3];
     // The two object creators only (the ped and model ones are called all
     // through loading).
     for (slot, (rva, name, _)) in WATCHED.iter().enumerate().take(2) {
@@ -1657,7 +1731,7 @@ pub(crate) unsafe fn entity_handle(image: usize, entry: usize) -> [u64; 2] {
     let mut h = [0u64; 2];
     // SAFETY: the title's own function on a live entity of its pool, on a
     // script thread (by contract); it writes 16 bytes.
-    let handle: extern "C" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
+    let handle: extern "win64" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
     handle(entry, h.as_mut_ptr(), 2);
     h
 }
@@ -2160,11 +2234,14 @@ struct Prop {
     extra: Option<u32>,
     /// The extras' channel (0 the stash pile, 1 a switchable fixture).
     channel: u8,
+    // Match movable props by their saved group/part, even during a preview.
+    furniture: Option<(u32, u8)>,
+    preview: bool,
 }
 
 impl Prop {
     fn new(model: u64, at: [f32; 3], heading: f32, nosnap: bool, room: Option<usize>, until: u64, now: u64) -> Self {
-        Prop { model, at, heading, task: 0, holder: [0; 4], since: now, entity: [0; 2], state: PropState::Asked, room, until, thread: 0, tries: 0, nosnap, tilt: 0.0, extra: None, channel: 0 }
+        Prop { model, at, heading, task: 0, holder: [0; 4], since: now, entity: [0; 2], state: PropState::Asked, room, until, thread: 0, tries: 0, nosnap, tilt: 0.0, extra: None, channel: 0, furniture: None, preview: false }
     }
 }
 
@@ -2310,13 +2387,27 @@ pub(crate) fn fixture_groups_of(home: u32) -> Vec<&'static str> {
     FIXTURE_GROUPS.iter().enumerate().skip(1).filter(|(b, g)| props.iter().any(|x| x.0 == home && x.1.installed && usize::from(x.1.bit) == *b) || staff::has_place(home, g)).map(|(_, g)| *g).collect()
 }
 
-/// Position and orientation of the same wardrobe that the room spawns.
-pub(crate) fn wardrobe_at(home: u32) -> Option<([f32; 3], f32)> {
+/// Only the upgrade carries an interaction. Buying another copy of its
+/// model from Pandakea must not add a second prompt.
+fn fixture_pose(home: u32, name: &str, model: &str) -> Option<([f32; 3], f32)> {
     let _ = table();
-    let bit = group_bit("wardrobe")?;
-    FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter()
-        .find(|(key, group, prop)| *key == home && group.installed && group.bit == bit && prop.model == mm3("prop_am_wardrobe_01a"))
-        .map(|(_, _, prop)| (prop.at, prop.heading))
+    let bit = group_bit(name)?;
+    let model = mm3(model);
+    let prop = FIXTURE_PROPS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .find(|(key, group, prop)| *key == home && group.installed && group.bit == bit && prop.model == model)
+        .map(|(_, _, prop)| *prop)?;
+    furniture::fixture_pose(home, prop)
+}
+
+pub(crate) fn wardrobe_at(home: u32) -> Option<([f32; 3], f32)> {
+    fixture_pose(home, "wardrobe", "prop_am_wardrobe_01a")
+}
+
+pub(crate) fn fridge_at(home: u32) -> Option<[f32; 3]> {
+    let (mut pos, _) = fixture_pose(home, "fridge", "prop_am_fridge_01a")?;
+    // These fixtures drop from 10 cm above the listed floor.
+    pos[2] -= 0.10;
+    Some(pos)
 }
 
 fn group_bit(group: &str) -> Option<u8> {
@@ -2466,7 +2557,7 @@ pub(crate) fn fixture_restore(lines: &[String]) {
 /// The extras of the home the player is in, and of the sites he is near,
 /// against the props made for them: missing ones asked, unwanted ones sent
 /// away.
-fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
+fn sync_extras(image: usize, s: &mut Rooms, me: [u64; 2], pos: [f32; 3], now: u64) {
     let home = crate::shopentry::inside_home();
     // A site's prop the game took (a pickup of the empire's pile: the game
     // deletes it) is gone: asked again if it is still wanted. Twice a second.
@@ -2493,17 +2584,21 @@ fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
     active.extend(near.iter().copied().filter(|k| Some(*k) != home));
     // An unsupported gym prop still exposes the game's interact prompt,
     // which can leave the script waiting for a map entity indefinitely.
-    let want: Vec<(u32, Extra, u8)> = EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+    let mut want: Vec<(u32, Extra, u8)> = EXTRAS.lock().unwrap_or_else(|e| e.into_inner()).iter()
         .filter(|x| active.contains(&x.0))
         .flat_map(|x| x.2.iter().map(move |e| (x.0, *e, x.1)))
         .filter(|(_, e, channel)| *channel != 1 || gym_ready() || !gym_piece(e.model))
         .collect();
+    // The editor owns the movable subset, including each preview. The rest
+    // of the room (including the vault and all floors) keeps its normal diff.
+    // SAFETY: called only from step on the game's live script thread.
+    unsafe { furniture::sync(image, me, s, pos, now, home, &mut want) };
     // A failed island piece stays failed until the next visit. Do not submit
     // it every frame and starve the remaining structure of creation slots.
     let live = |p: &Prop| (matches!(p.state, PropState::Asked | PropState::Making | PropState::Made | PropState::Late)
         || (p.state == PropState::Failed && p.extra.is_some_and(islandclear::installation))) && p.until > now;
     let mut gone = 0;
-    for p in s.props.iter_mut().filter(|p| p.extra.is_some()) {
+    for p in s.props.iter_mut().filter(|p| p.extra.is_some() && p.furniture.is_none()) {
         if live(p) && !want.iter().any(|(k, w, _)| p.extra == Some(*k) && w.model == p.model && w.at == p.at) {
             p.until = now;
             gone += 1;
@@ -2511,7 +2606,7 @@ fn sync_extras(image: usize, s: &mut Rooms, pos: [f32; 3], now: u64) {
     }
     let mut added = 0;
     for (k, w, channel) in &want {
-        if !s.props.iter().any(|p| p.extra == Some(*k) && live(p) && p.model == w.model && p.at == w.at) {
+        if !s.props.iter().any(|p| p.furniture.is_none() && p.extra == Some(*k) && live(p) && p.model == w.model && p.at == w.at) {
             let mut p = Prop::new(w.model, w.at, w.heading, w.nosnap, None, u64::MAX, now);
             p.extra = Some(*k);
             p.channel = *channel;
@@ -2568,6 +2663,9 @@ struct Rooms {
     palmer: palmer::Dock,
     pet_search: staff::PetSearch,
     island: islandclear::Clearing,
+    editor: furniture::Editor,
+    handoff: Option<studio::Handoff>,
+    next_scan: u64,
     props: Vec<Prop>,
     moving_weight: Option<gymmotion::Lift>,
     /// The room the props are for (index into the table), and its interior.
@@ -2693,6 +2791,7 @@ struct Alone {
 /// time. Before a gap, and after the last one, the game's camera and the
 /// player are back.
 struct Shots {
+    studio: bool,
     /// Label, camera (place, fov), target, the player's place, start (world ms).
     list: Vec<(String, [f32; 4], [f32; 3], Option<[f32; 4]>, u64)>,
     each: u64,
@@ -3006,6 +3105,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
     unsafe { stretch::rig_frame(image, now, false) };
     // The hands animate faster than the 100 ms room scan.
     // SAFETY: the same live script callback as the ship rig.
+    unsafe { furniture::frame(image, now) };
     unsafe { gymmotion::frame(image, now) };
     unsafe { islandcouriers::frame(image, now) };
     // The lot test's walk (shoplottest.rs; nothing without LARP_LOT_TEST).
@@ -3022,6 +3122,9 @@ pub(crate) fn tick(image: usize, handler: usize) {
             palmer: palmer::Dock::default(),
             pet_search: staff::PetSearch::default(),
             island: islandclear::Clearing::default(),
+            editor: furniture::Editor::default(),
+            handoff: studio::Handoff::requested(),
+            next_scan: 0,
             props: Vec::new(),
             moving_weight: None,
             room: None,
@@ -3121,8 +3224,12 @@ pub(crate) fn tick(image: usize, handler: usize) {
         // SAFETY: on the hook's script thread inside a native call; the
         // natives are this build's and take these cells.
         let busy_thread = unsafe { step(image, handler, s, now) };
-        // Work in flight wants every tick of its thread; otherwise 100 ms.
-        NEXT_MS.store(if busy_thread { 0 } else { now + 100 }, Ordering::Relaxed);
+        // Resume normal scans immediately when a preview needs a maker
+        // thread. Editor-only ticks must never postpone the next room scan.
+        if busy_thread {
+            s.next_scan = 0;
+        }
+        NEXT_MS.store(next_tick(now, s.next_scan, s.editor.active()), Ordering::Relaxed);
     }
     drop(guard);
     BUSY.store(false, Ordering::Release);
@@ -3282,6 +3389,7 @@ fn alone_switch() -> Option<Alone> {
 }
 
 fn shots_switch() -> Option<Shots> {
+    if let Some(shots) = studio::schedule() { return Some(shots); }
     let v = switch("LARP_ROOMS_SHOTS")?;
     let mut parts = v.split('|');
     let head = parts.next()?;
@@ -3306,7 +3414,7 @@ fn shots_switch() -> Option<Shots> {
             list.push((label.trim().to_owned(), [c[0], c[1], c[2], c.get(3).copied().unwrap_or(55.0)], [t[0], t[1], t[2]], player, at_ms));
         }
     }
-    (!list.is_empty()).then_some(Shots { list, each, next: 0, asked: false, off_at: None })
+    (!list.is_empty()).then_some(Shots { list, each, next: 0, asked: false, off_at: None, studio: false })
 }
 
 /// The script camera at `from` pointed at `at`, drawn (made once, on the
@@ -3319,7 +3427,7 @@ unsafe fn cam_point(image: usize, s: &mut Rooms, from: [f32; 3], at: [f32; 3], f
     unsafe {
         if s.cam == 0 {
             let mut owner = 0u32;
-            let get_owner: extern "C" fn(*mut u32) = std::mem::transmute(image + SCRIPT_OWNER);
+            let get_owner: extern "win64" fn(*mut u32) = std::mem::transmute(image + SCRIPT_OWNER);
             get_owner(&mut owner);
             if owner == 0 {
                 tracing::warn!("rooms camera: this script may own nothing (owner id 0): no camera");
@@ -3687,6 +3795,11 @@ unsafe fn shots(image: usize, me: [u64; 2], s: &mut Rooms, world: u64) {
                     call(image + SET_ENTITY_VISIBLE, &[me[0], me[1], 0]);
                 }
             }
+            let (cam, at) = if s.shots.as_ref().is_some_and(|sh| sh.studio) {
+                studio::loaded_view(image, s, &label).unwrap_or((cam, at))
+            } else {
+                (cam, at)
+            };
             let ok = cam_point(image, s, [cam[0], cam[1], cam[2]], at, cam[3]);
             tracing::info!("rooms shots {k} {label}: camera {ok} at ({:.2} {:.2} {:.2}) fov {:.0} pointed at ({:.2} {:.2} {:.2}); player {player:?}", cam[0], cam[1], cam[2], cam[3], at[0], at[1], at[2]);
             if let Some(sh) = s.shots.as_mut() {
@@ -3697,6 +3810,9 @@ unsafe fn shots(image: usize, me: [u64; 2], s: &mut Rooms, world: u64) {
             let pos = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
             let made = s.props.iter().filter(|p| p.state == PropState::Made && p.room.is_none()).count();
             tracing::info!("rooms shots {k} {label}: frame; player at ({:.2} {:.2} {:.2}); {text}; {made} test props in the world, object pool {:?}, script entity table {:?}", pos[0], pos[1], pos[2], object_pool(image), script_pool(image));
+            if s.shots.as_ref().is_some_and(|sh| sh.studio) {
+                studio::report(image, s, &label);
+            }
             shot(&format!("shots {k} {label}"));
             // A gap before the next one, or the end: the game's camera and
             // the player back 0.6 s on.
@@ -3724,11 +3840,19 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
     unsafe {
         let me = call(handler, &[]);
         if me[0] == 0 && me[1] == 0 {
+            s.next_scan = now + 100;
             *GYM.lock().unwrap_or_else(|e| e.into_inner()) = Gym::default();
+            s.editor.close();
             return false;
         }
         let me = [me[0], me[1]];
         WORLD.store(true, Ordering::Relaxed);
+        if now < s.next_scan && s.editor.active() {
+            let pos = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
+            furniture::refresh(image, me, s, pos, now, crate::shopentry::inside_home());
+            return needs_maker(s, now);
+        }
+        s.next_scan = now + 100;
         let thread = call(image + THREAD_ID, &[])[0] as u32;
         if !s.threads_at.is_empty() {
             CENSUS.store(true, Ordering::Relaxed);
@@ -4036,7 +4160,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                             }
                             let mut h = [0u64; 2];
                             // SAFETY: the title's own function on a live object of its pool.
-                            let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+                            let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
                             handle(e, h.as_mut_ptr(), 2);
                             let heading = f32::from_bits(call(image + GET_ENTITY_HEADING, &[h[0], h[1]])[0] as u32);
                             tracing::info!("rooms find: model {model:#018x} at ({:.2} {:.2} {:.2}) heading {heading:.1} handle {h:x?}", at[0], at[1], at[2]);
@@ -4587,7 +4711,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
             tracing::info!("rooms save: status {}", call(image + SAVE_STATUS, &[0])[0] as i64);
         }
         rooms(image, me, pos, s, now);
-        sync_extras(image, s, pos, now);
+        sync_extras(image, s, me, pos, now);
         // Tests on the maker thread (the script camera must be its own).
         if s.maker.is_some_and(|m| m.thread == thread) {
             if let Some(world) = larp_hle::settings::shop::world_ms() {
@@ -4608,7 +4732,8 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 cruise::tick(image, me, s, now);
                 staff::tick(image, me, s, now);
                 fitness::tick(image, me, now);
-                bribes::makers(image, s, now);
+                bribes::makers(image, s, now, pos);
+                if s.handoff.is_some() { studio::check_handoff(image, me, s, pos, world); }
                 crate::shophome::fades(image, now);
                 bed_camera(image, s);
                 cruise::tests(world);
@@ -4617,6 +4742,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 }
                 if let Some(native) = s.maker.as_ref().map(|m| m.native) {
                     lot::maker_tick(image, native, me, now);
+                    rescue::tick(image, native, me, now);
                     rides::tick(image, native, me, now);
                     hangar::tick(image, native, me, now);
                 }
@@ -4636,7 +4762,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                 tracing::info!("rooms: {} test props asked, {skipped} skipped (the game offered their model as loot); object pool {:?}, script entity table {:?} (in use, capacity)", asked.len() - skipped, object_pool(image), script_pool(image));
             }
         }
-        let pending = air::active() || s.props.iter().any(|p| matches!(p.state, PropState::Asked | PropState::Making | PropState::Late) || p.state == PropState::Made && gone(p, s.room, now));
+        let pending = needs_maker(s, now);
         let mine = s.maker.is_some_and(|m| m.thread == thread) || s.props.iter().any(|p| p.thread == thread && matches!(p.state, PropState::Making | PropState::Late | PropState::Made));
         // The new maker takes over the props of a gone one (SET_ENTITY_AS_MISSION_ENTITY
         // makes the calling script their owner), so they can be deleted.
@@ -4655,6 +4781,12 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
         if mine {
             props(image, thread, s, now);
         }
+        // The door waits on this visit even when an unrelated site has
+        // exhausted the maker's budget. Hide-only rooms are ready at once.
+        if let Some(i) = s.room {
+            let ready = visit_furnished(&s.props, i, s.table[i].home, u64::from(s.cycles), now);
+            READY_ROOM.store(if ready { i as u64 + 1 } else { 0 }, Ordering::Relaxed);
+        }
 
         // Publish newly made pieces in the same step as placement. A prompt
         // can arrive well before the old one-second cache was refreshed.
@@ -4663,7 +4795,7 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
             NEXT_GYM.store(now + 100, Ordering::Relaxed);
             let mut pieces = Vec::new();
             for p in &s.props {
-                if p.state != PropState::Made || p.entity == [0; 2] || gone(p, s.room, now) || !gym_piece(p.model) {
+                if p.state != PropState::Made || p.entity == [0; 2] || gone(p, s.room, now) || p.preview || !gym_piece(p.model) {
                     continue;
                 }
                 if call(image + DOES_ENTITY_EXIST, &p.entity)[0] & 0xff != 0
@@ -4680,6 +4812,17 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
     }
 }
 
+fn next_tick(now: u64, scan: u64, editing: bool) -> u64 {
+    if editing { (now + 16).min(scan) } else { scan }
+}
+
+fn needs_maker(s: &Rooms, now: u64) -> bool {
+    air::active() || s.props.iter().any(|p| {
+        matches!(p.state, PropState::Asked | PropState::Making | PropState::Late)
+            || p.state == PropState::Made && gone(p, s.room, now)
+    })
+}
+
 /// Whether a made prop is to go: its room is not the one the player is in,
 /// or a test prop's time is up.
 fn gone(p: &Prop, room: Option<usize>, now: u64) -> bool {
@@ -4687,6 +4830,19 @@ fn gone(p: &Prop, room: Option<usize>, now: u64) -> bool {
         Some(r) => room != Some(r),
         None => now >= p.until,
     }
+}
+
+/// Static props use a visit number. Editable pieces, including purchased
+/// groups, use a home key and expiry instead. Late tasks are polled in the
+/// background and must not hold a door open indefinitely.
+fn visit_furnished(props: &[Prop], room: usize, home: Option<u32>, visit: u64, now: u64) -> bool {
+    !props.iter().any(|p| {
+        matches!(p.state, PropState::Asked | PropState::Making)
+            && match p.room {
+                Some(i) => i == room && p.until == visit,
+                None => p.furniture.is_some() && home.is_some() && p.extra == home && p.until > now,
+            }
+    })
 }
 
 /// Asks the capture for a frame (a file `now` in `LARP_CAPTURE`).
@@ -4875,6 +5031,7 @@ unsafe fn rooms(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut Rooms, now: u
                     s.refused
                 );
                 for &(model, at, heading, nosnap) in &r.props {
+                    if furniture::base_kind(r, model, at).is_some() { continue; }
                     if s.cycles == 1 {
                         let obj = call(image + IS_MODEL_AN_OBJECT, &[model])[0] & 0xff;
                         let cd = call(image + IS_MODEL_IN_CDIMAGE, &[model])[0] & 0xff;
@@ -5094,7 +5251,7 @@ unsafe fn strip(image: usize, r: &Room, stripped: &mut Vec<([u64; 2], [f32; 3])>
         let mut h = [0u64; 2];
         // SAFETY: the title's own function on a live object of its pool, on
         // a script thread; it writes 16 bytes.
-        let handle: extern "C" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
+        let handle: extern "win64" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
         handle(e, h.as_mut_ptr(), 2);
         // (The room's own props may be of a hidden model: never taken - by
         // handle once made, and by being at a prop's own spot while made.)
@@ -5259,7 +5416,7 @@ unsafe fn people_within(image: usize, at: [f32; 3], r: f32) -> Vec<([u64; 2], u6
         let mut h = [0u64; 2];
         // SAFETY: the title's own function on a live ped of its pool, on a
         // script thread; it writes 16 bytes.
-        let handle: extern "C" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
+        let handle: extern "win64" fn(usize, *mut u64, i32) = unsafe { std::mem::transmute(image + ENTITY_HANDLE) };
         handle(e, h.as_mut_ptr(), 2);
         if h != [0; 2] {
             v.push((h, read_u64(u64_at(&b, 0x20) as usize + 0x60).unwrap_or(0), place));
@@ -5300,7 +5457,7 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
                 }
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
                 let mut h = p.holder;
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 unpin(h.as_mut_ptr());
                 let exists = done && entity[0] != 0 && call(image + DOES_ENTITY_EXIST, &[entity[0], entity[1]])[0] & 0xff != 0;
                 if !exists {
@@ -5335,7 +5492,7 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
                 let error = u64_at(&b, 0x20);
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
                 let mut h = p.holder;
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 unpin(h.as_mut_ptr());
                 let exists = entity[0] != 0 && call(image + DOES_ENTITY_EXIST, &[entity[0], entity[1]])[0] & 0xff != 0;
                 if status == 5 && exists {
@@ -5435,7 +5592,8 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
         // An owned island streams several buildings together. A single burst
         // of 260 left the last ten task results unconfirmed (IslandBuy 110541).
         // Bound outstanding creations independently of the entity reserve.
-        if pending >= 20 && room_first.is_some_and(|i| s.props[i].extra.is_some_and(islandclear::installation)) {
+        // With the gym installed even 20 at once can stall the dock pontoons.
+        if pending >= 8 && room_first.is_some_and(|i| s.props[i].extra.is_some_and(islandclear::installation)) {
             return;
         }
         let guard_on = switch("LARP_ROOMS_GUARD").as_deref() != Some("0");
@@ -5473,7 +5631,7 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
                 let r = call(image + CREATE_OBJECT, &cells);
                 let task = r[0] as usize;
                 if task != 0 {
-                    let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                    let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                     pin(holder.as_mut_ptr(), task as u64);
                 }
                 task
@@ -5521,22 +5679,10 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
                 }
             }
         }
-        // A room with no props of its own (only hide lines: Watson Bay and the
-        // beach house in the designer's tables, run 297) is ready at once; the
-        // door waited its full 8 s for it and the hides were put back while he
-        // still stood at the door.
-        if let Some(i) = s.room {
-            if !s.props.iter().any(|p| p.room == Some(i)) {
-                READY_ROOM.store(i as u64 + 1, Ordering::Relaxed);
-            }
-        }
         if !s.props.is_empty() && s.props.iter().all(|p| matches!(p.state, PropState::Made | PropState::Failed | PropState::Late)) && s.props.iter().any(|p| p.state == PropState::Made) {
             // All of a visit's props are in: once, a frame.
             static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
             let n = u64::from(s.made);
-            if let Some(i) = s.room {
-                READY_ROOM.store(i as u64 + 1, Ordering::Relaxed);
-            }
             if LAST.swap(n, Ordering::Relaxed) != n {
                 tracing::info!("rooms: all {} props of this visit in the world; totals made {} failed {} deleted {} refused {}", s.props.len(), s.made, s.failed, s.deleted, s.refused);
                 // (Not for test props alone: their own switches ask for frames.)
@@ -5564,6 +5710,57 @@ unsafe fn props(image: usize, thread: u32, s: &mut Rooms, now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_never_delays_room_scans_or_the_maker_thread() {
+        assert_eq!(next_tick(100, 200, false), 200);
+        assert_eq!(next_tick(100, 200, true), 116);
+        assert_eq!(next_tick(196, 200, true), 200);
+        assert_eq!(next_tick(196, 0, true), 0);
+        assert_eq!(next_tick(196, 0, false), 0);
+    }
+
+    #[test]
+    fn entry_waits_for_all_parts_of_the_current_homes_furniture() {
+        let home = Some(crate::shopentry::EAST_GRACE);
+        let ready = |props: &[Prop]| visit_furnished(props, 2, home, 7, 500);
+        let mut parts = Vec::new();
+        for part in 0..2 {
+            let mut p = Prop::new(1, [0.; 3], 0., true, None, u64::MAX, 0);
+            p.extra = home;
+            p.furniture = Some((0x10009, part));
+            parts.push(p);
+        }
+        assert!(!ready(&parts));
+        parts[0].state = PropState::Made;
+        parts[1].state = PropState::Making;
+        assert!(!ready(&parts));
+        for state in [PropState::Late, PropState::Failed, PropState::Deleted, PropState::Made] {
+            parts[1].state = state;
+            assert!(ready(&parts));
+        }
+    }
+
+    #[test]
+    fn hide_only_room_ignores_other_sites_expired_edits_and_earlier_visits() {
+        let home = Some(crate::shopentry::EAST_GRACE);
+        let ready = |props: &[Prop]| visit_furnished(props, 2, home, 7, 500);
+        assert!(ready(&[]));
+        let mut p = Prop::new(1, [0.; 3], 0., true, None, u64::MAX, 0);
+        p.extra = home; // A non-furniture extra, such as a cash pile.
+        assert!(ready(std::slice::from_ref(&p)));
+        p.furniture = Some((0x10002, 0));
+        p.extra = Some(crate::shopentry::BELVILLE);
+        assert!(ready(std::slice::from_ref(&p)));
+        p.extra = home;
+        p.until = 500;
+        let mut props = vec![p, Prop::new(2, [0.; 3], 0., false, Some(2), 6, 0)];
+        assert!(ready(&props));
+        props[1].until = 7;
+        assert!(!ready(&props));
+        props[1].state = PropState::Made;
+        assert!(ready(&props));
+    }
 
     #[test]
     fn owned_room_survey_matches_approach_and_avoids_overlapping_deeds() {
@@ -5835,4 +6032,39 @@ mod tests {
         // The trailer has no Kit bed (shophome.rs gives its own bed a spot).
         assert!(!BUILT_IN.lines().any(|l| l.starts_with("prop prop_am_bed_double_02a            -2678.70")));
     }
+}
+
+/// The title's script call through the stub: the native runs once, called
+/// from beside the title and not from this library, then the poll.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_native_under_the_voyages_stub_is_still_called_by_the_title() {
+    use larp_loader::{native_hook, pengvin::is_title_code};
+    static SEEN: Mutex<Vec<(&str, usize)>> = Mutex::new(Vec::new());
+    extern "win64" fn native(context: *mut std::ffi::c_void, caller: usize) {
+        assert_eq!(context as usize, 0x77);
+        SEEN.lock().unwrap().push(("native", caller));
+    }
+    native_hook!(fn hooked => native);
+    extern "win64" fn polled(handler: usize) {
+        SEEN.lock().unwrap().push(("poll", handler));
+    }
+    unsafe extern "C" {
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+    }
+    // push r15; sub rsp, 0x20; mov r15, rdx; call the stub; add rsp, 0x20; pop r15; ret
+    let mut code = vec![0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x49, 0x89, 0xD7, 0xE8, 7, 0, 0, 0, 0x48, 0x83, 0xC4, 0x20, 0x41, 0x5F, 0xC3];
+    code.extend(poll_stub(polled as *const () as usize));
+    // SAFETY: a new private page in the low 2 GB (MAP_32BIT), as the title's code is low, with whole code in it.
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 4096, 7, 0x62, -1, 0);
+        assert_ne!(page as isize, -1);
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        let script: extern "win64" fn(usize, usize) = std::mem::transmute(page);
+        script(0x77, hooked as *const () as usize);
+    }
+    let seen = SEEN.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].0 == "native" && is_title_code(seen[0].1));
+    assert_eq!(seen[1], ("poll", hooked as *const () as usize));
 }

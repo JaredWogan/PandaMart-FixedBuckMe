@@ -2,15 +2,14 @@
 //! Y north. The public entrance faces south. All fixtures require fixed
 //! origins, including the steps sunk into the sand.
 
+use super::super::furnitureplan;
+
 type Piece = (&'static str, [f32; 3], f32);
 
 const ROOF: &str = "prop_am_mission_pergola_bk04_01a";
 const GLASS: &str = "prop_am_glass_frag_bk04_apt_1m2_2m95";
 const PANE: f32 = 1.23291;
 const THICKNESS: f32 = 0.075195;
-const PLANT: &str = "veg_pot_plantmix_lrg_01";
-const SEAT: &str = "mint_yacht_seat_01a";
-const TABLE: &str = "mint_yacht_coffee_table_01d";
 
 // IslandScout measured this panel's bounds. IslandBuy pier rays 36â€“40
 // confirmed the top surface across consecutive panels at this offset.
@@ -115,40 +114,7 @@ pub(super) fn layout(interior: bool) -> Vec<Piece> {
     glazing(&mut out, 0.0, false, -8..-2);
     glazing(&mut out, -2.0 * PANE, true, 2..6);
 
-    // The king bed anchor is at the headboard. Draw the bedside lamps
-    // on the actual 0.62 m tops used in the furnished Key Lento home.
-    out.push(("prop_am_bed_king_02a", [-6.2, 6.65, 0.0], 0.0));
-    for x in [-8.05, -4.35] {
-        out.push(("prop_am_table_side_02a", [x, 6.22, 0.0], 0.0));
-        out.push(("prop_am_light_table_01a", [x, 6.22, 0.63], 0.0));
-    }
-    out.push(("mint_rug_03b", [-6.2, 3.05, 0.01], 90.0));
-
-    // South sitting room and sea-facing lounge. Keep the center of
-    // the east-west cross aisle clear all the way out to both terraces.
-    out.extend([
-        ("prop_am_sofa_01a_3s", [-6.1, -0.67, 0.0], 0.0),
-        ("prop_am_sofa_01a_3s", [-6.1, -6.63, 0.0], 180.0),
-        ("prop_am_table_coffee_01a", [-6.1, -2.38, 0.0], 0.0),
-        (SEAT, [6.10, -1.05, 0.0], 0.0),
-        (TABLE, [6.10, -2.63, 0.0], 0.0),
-        (PLANT, [3.55, -6.27, 0.0], 0.0),
-        (PLANT, [-3.55, -6.27, 0.0], 0.0),
-    ]);
-    // North salon with a return seat facing west.
-    out.extend([
-        (SEAT, [5.65, 6.1, 0.0], 0.0),
-        (SEAT, [8.69, 3.48, 0.0], 270.0),
-        ("mint_yacht_coffee_table_01c", [5.95, 3.85, 0.0], 0.0),
-        (PLANT, [3.07, 6.25, 0.0], 180.0),
-    ]);
-    // Outdoor wings, west sun terrace and east spa.
-    out.extend([
-        ("mint_yacht_sunbed_01a", [-12.48, 1.22, 0.0], 0.0),
-        (TABLE, [-12.48, 2.59, 0.0], 0.0),
-        ("mint_yacht_sunbed_01a", [-12.48, 3.96, 0.0], 0.0),
-        ("prefab_am_garden_hottub_01a", [12.47, 2.42, 0.0], 0.0),
-    ]);
+    out.extend(furnitureplan::pieces(furnitureplan::DEFAULTS));
     out
 }
 

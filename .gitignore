@@ -1,4 +1,5 @@
 /target/
+/pengvin/target/
 /dist/
 /Run-Bench.ps1
 node_modules/

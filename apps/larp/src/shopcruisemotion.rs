@@ -8,6 +8,8 @@ use super::super::cruise::HelmOrder;
 // Average two nine-step payouts, starting two updates apart. This
 // softens both edges of a burst without retaining a permanent offset.
 const RECOVERY: [f32; 10] = [17., 16., 14., 12., 10., 8., 6., 4., 2., 1.];
+const STOP_READ_MS: u64 = 2600;
+const PARKED_COAST_MS: u64 = 1200;
 
 #[derive(Clone, Copy, Default)]
 struct Increment {
@@ -75,6 +77,12 @@ impl Wheel {
     }
 }
 
+struct CoastHit {
+    time: u64,
+    normal: [f32; 2],
+    recovered: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Motion {
     wheel: Option<Wheel>,
@@ -83,6 +91,7 @@ pub(super) struct Motion {
     span: u64,
     rudder: Option<(HelmOrder, u64)>,
     fix: Option<([f32; 3], u64)>,
+    left_anchor: bool,
     yaw_rate: f32,
     sample_frame: Option<u32>,
     fallback_at: u64,
@@ -92,6 +101,8 @@ pub(super) struct Motion {
     input: Option<([f32; 2], u64)>,
     settle_until: u64,
     stop_reads: u64,
+    test_hit: Option<CoastHit>,
+    test_foot: Option<(Walk, u64)>,
     idle: Option<(Walk, f32, u64)>,
     planted: bool,
     facing: Option<(f32, f32)>,
@@ -239,7 +250,7 @@ impl Motion {
             } else if let Some((v, _)) = prev {
                 // Follow both running and slow stops. Extra read callbacks
                 // do not change the heading or the duration of the stop.
-                self.stop_reads = now + 2600;
+                self.stop_reads = now + STOP_READ_MS;
                 if v[0].hypot(v[1]) < 0.96 {
                     self.settle_until = now + 1350;
                 }
@@ -303,12 +314,85 @@ impl Motion {
 
     pub(super) fn planted(&self) -> bool { self.planted }
 
+    // At the parked helm the engine owns the stop animation. Only use
+    // fixed contact when its coast actually pushes through a surveyed
+    // edge. Compare with the previous grounded sample before deck_turn
+    // replaces it. New input clears stop_reads on that very frame.
+    pub(super) fn blocked_coast(&self, walk: Walk, now: u64, gap: f32) -> bool {
+        self.stop_reads.saturating_sub(now) > STOP_READ_MS - PARKED_COAST_MS
+            && gap > 0.015 && gap <= 1.25 && super::flat_helm(walk)
+            && walk.support.is_some() && self.idle.is_some_and(|(last, _, t)| {
+                now.saturating_sub(t) <= 100 && last.support == walk.support
+                    && super::flat_helm(last) && distance(last, walk) < 0.001
+            })
+    }
+
+    // Private stop comparison only. In 130650 the rail rejected 5-18 cm
+    // but accepted 3-4 mm sideways. The next frame landed on target and
+    // the same overshoot repeated. A continuous slide must remain free.
+    pub(super) fn test_tangent_rebound(&mut self, walk: Walk, now: u64, miss: Option<[f32; 2]>) -> bool {
+        let prior = self.test_hit.take().filter(|hit| now.saturating_sub(hit.time) <= 100);
+        let (Some([x, y]), Some((last, h, time))) = (miss, self.idle) else { return false; };
+        let dt = now.saturating_sub(time);
+        if self.stop_reads.saturating_sub(now) <= STOP_READ_MS - PARKED_COAST_MS
+            || !(1..=100).contains(&dt) || walk.support.is_none() || walk.support != last.support
+            || !super::flat_helm(walk) || !super::flat_helm(last) || walk.z != last.z {
+            return false;
+        }
+        let gap = x.hypot(y);
+        let travel = distance(last, walk);
+        if gap <= 0.001 && travel <= 0.001 {
+            self.test_hit = prior.map(|hit| CoastHit { recovered: true, ..hit });
+            return false;
+        }
+        if !(0.03..=0.25).contains(&gap) { return false; }
+        let [nx, ny] = [x / gap, y / gap];
+        let step = [walk.step[0] - last.step[0], walk.step[1] - last.step[1]];
+        let [dx, dy, _] = super::super::cruise::deck::world([0.; 3], h, step, 0.);
+        let through = (nx * dx + ny * dy).abs();
+        let along = (nx * dy - ny * dx).abs();
+        // Exclude forward progress, a glancing touch and an actual skid
+        // along the edge, including at high rates of presentation.
+        if !(through < 0.001 && along <= 0.005_f32.min(0.10 * gap).min(0.0003 * dt as f32)) {
+            return false;
+        }
+        self.test_hit = Some(CoastHit { time: now, normal: [nx, ny], recovered: false });
+        travel >= 0.001 && prior.is_some_and(|hit| hit.recovered
+            && hit.normal[0] * nx + hit.normal[1] * ny > 0.995)
+    }
+
+    // In 133530 the actor was precisely back at contact for one frame
+    // between impacts. Keep that foot planted only while it is already
+    // there. Never chase a changing target or slide along a handrail.
+    pub(super) fn test_replant(&mut self, walk: Walk, now: u64, idle: bool, denied: bool, gap: f32) -> bool {
+        let prior = self.test_foot.take();
+        let left = self.stop_reads.saturating_sub(now);
+        if !idle || left <= STOP_READ_MS - PARKED_COAST_MS || !super::flat_helm(walk)
+            || walk.support.is_none() || walk.support == Some([0; 2]) {
+            return false;
+        }
+        if denied && (0.03..=0.25).contains(&gap) {
+            self.test_foot = Some((walk, now));
+            return false;
+        }
+        let Some((edge, t)) = prior else { return false; };
+        if !(1..=75).contains(&now.saturating_sub(t)) || !(0.0..=0.001).contains(&gap)
+            || edge.z != walk.z || edge.support != walk.support || distance(edge, walk) > 0.001 {
+            return false;
+        }
+        self.test_foot = Some((edge, now));
+        true
+    }
+
     pub(super) fn stop_reads_until(&self) -> u64 {
         if self.planted { self.stop_reads } else { 0 }
     }
 
     pub(super) fn settling(&self, now: u64) -> bool {
-        self.planted && now < self.settle_until
+        // After either a walk or a sprint, a skipped physics update can
+        // still return the feet to a stale world-space position for 2.45 s.
+        // The idle turn delay in deck_turn is independent and slow-only.
+        self.planted && now < self.stop_reads
     }
 
     pub(super) fn publish(&mut self, applied: &mut Option<Walk>, goal: Option<Walk>, now: u64) {
@@ -389,6 +473,7 @@ impl Motion {
             && o.radius.is_finite() && o.radius > 0.);
         if next.is_none() || self.rudder.is_none_or(|(_, until)| now > until) {
             self.fix = None;
+            self.left_anchor = false;
             self.yaw_rate = 0.;
         }
         self.rudder = next.map(|o| (o, now + 250));
@@ -398,6 +483,13 @@ impl Motion {
         self.rudder.map_or(0, |(_, until)| until)
     }
 
+    // Sample turn first so even a sideways drift ends the stationary phase.
+    // Use the captain's current throttle, never a synthetic yaw or position.
+    pub(super) fn departure_speed(&self, now: u64) -> Option<f32> {
+        let (order, until) = self.rudder?;
+        (!self.left_anchor && now <= until && self.fix.is_some()).then_some(order.speed)
+    }
+
     pub(super) fn turn(&mut self, point: [f32; 3], heading: f32, now: u64) -> Option<(f32, f32)> {
         let (order, until) = self.rudder?;
         if now > until {
@@ -405,6 +497,9 @@ impl Motion {
             return None;
         }
         let (last, at) = self.fix.replace((point, now))?;
+        if point[0] != last[0] || point[1] != last[1] {
+            self.left_anchor = true;
+        }
         let dt = now.saturating_sub(at).min(80) as f32 * 0.001;
         let (s, c) = heading.sin_cos();
         let advance = (point[1] - last[1]) * c - (point[0] - last[0]) * s;
@@ -645,8 +740,94 @@ mod tests {
     }
 
     #[test]
+    fn blocked_parked_coast_only_plants_at_the_edge_until_new_input() {
+        let mut m = Motion::default();
+        let mut w = Walk { riding: false, enclosed: false, ..target(-4.65, 34.78) };
+        m.walk_input([-1., 0.], 1, true);
+        let neutral = m.walk_input([0.; 2], 20, true);
+        assert!(!m.blocked_coast(w, 20, 0.10));
+        m.deck_turn(w, 0., 20, true, neutral);
+        w.step = [-4.724, -0.434];
+        assert!(!m.blocked_coast(w, 37, 0.10)); // still coasting
+        m.deck_turn(w, 0., 37, true, neutral);
+        assert!(!m.blocked_coast(w, 54, 0.001));
+        assert!(!m.blocked_coast(w, 54, 1.26));
+        assert!(!m.blocked_coast(Walk { support: Some([8, 9]), ..w }, 54, 0.10));
+        assert!(!m.blocked_coast(Walk { riding: true, ..w }, 54, 0.10));
+        assert!(!m.blocked_coast(Walk { enclosed: true, ..w }, 54, 0.10));
+        assert!(m.blocked_coast(w, 54, 0.169));
+        assert!(!m.blocked_coast(w, 151, 0.169));
+        m.deck_turn(w, 0., 54, false, neutral);
+        assert!(!m.blocked_coast(w, 71, 0.169));
+        m.deck_turn(w, 0., 71, true, neutral);
+        assert!(m.blocked_coast(w, 88, 0.169));
+        m.walk_input([1., 0.], 88, true);
+        assert!(!m.blocked_coast(w, 88, 0.169));
+        m.walk_input([0.; 2], 105, true);
+        m.deck_turn(w, 0., 1299, true, neutral);
+        assert!(!m.blocked_coast(w, 1306, 0.169));
+    }
+
+    #[test]
+    fn rail_plant_requires_a_returned_foot_and_stops_on_first_input() {
+        let w = Walk { riding: false, enclosed: false, ..target(-4.738, 34.78) };
+        let start = || {
+            let mut m = Motion::default();
+            m.walk_input([-1., 0.], 1, true);
+            m.walk_input([0.; 2], 20, true);
+            assert!(!m.test_replant(w, 24, true, false, 0.));
+            assert!(!m.test_replant(w, 40, true, true, 0.054));
+            assert!(m.test_replant(w, 56, true, false, 0.0002));
+            m
+        };
+        let mut m = start();
+        assert!(m.test_replant(w, 73, true, false, 0.));
+        m.walk_input([0., 0.9], 89, true);
+        assert!(!m.test_replant(w, 89, true, false, 0.));
+        assert!(!start().test_replant(w, 73, false, false, 0.));
+        assert!(!start().test_replant(w, 73, true, false, 0.004));
+        assert!(!start().test_replant(w, 132, true, false, 0.));
+        assert!(!start().test_replant(Walk { step: [-4.738, 0.002], ..w }, 73, true, false, 0.));
+        assert!(!start().test_replant(Walk { rise: 0.01, ..w }, 73, true, false, 0.));
+        assert!(!start().test_replant(Walk { support: None, ..w }, 73, true, false, 0.));
+        assert!(!start().test_replant(w, 1221, true, false, 0.));
+    }
+
+    #[test]
+    fn parked_tangent_needs_a_repeat_after_an_actual_correction() {
+        let edge = Walk { riding: false, enclosed: false, ..target(-4.739, 34.78) };
+        let trial = |recovered: bool, tangent: f32, forward: f32, miss, next: Walk, now| {
+            let mut m = Motion::default();
+            m.walk_input([-1., 0.], 1, true);
+            let rest = m.walk_input([0.; 2], 20, true);
+            m.deck_turn(edge, 0., 20, true, rest);
+            let first = Walk { step: [-4.739, 0.00429], ..edge };
+            assert!(!m.test_tangent_rebound(first, 37, Some([0., -0.05761])));
+            m.deck_turn(first, 0., 37, true, rest);
+            if recovered {
+                assert!(!m.test_tangent_rebound(first, 54, Some([0.; 2])));
+                m.deck_turn(first, 0., 54, true, rest);
+            }
+            let w = Walk { step: [first.step[0] + forward, first.step[1] + tangent], ..next };
+            m.test_tangent_rebound(w, now, miss)
+        };
+        let hit = Some([0., -0.054]);
+        assert!(trial(true, 0.0037, 0., hit, edge, 71));
+        assert!(!trial(false, 0.0037, 0., hit, edge, 54)); // no return to contact
+        assert!(!trial(true, 0.0037, 0., None, edge, 71)); // input, aim or gait
+        assert!(!trial(true, 0.0037, 0., hit, edge, 141)); // stale hit
+        assert!(!trial(true, 0.0037, 0., Some([0., 0.054]), edge, 71));
+        assert!(!trial(true, 0.0037, 0., hit, Walk { rise: 0.01, ..edge }, 71));
+        assert!(!trial(true, 0.0037, 0., hit, Walk { support: Some([3, 4]), ..edge }, 71));
+        assert!(!trial(true, 0.0037, 0.002, hit, edge, 71));
+        assert!(!trial(true, 0.0037, 0., hit, edge, 62)); // 0.46 m/s slide
+        assert!(!trial(true, 0.012, 0., hit, edge, 71)); // along the rail
+        assert!(!trial(true, 0.004, 0., Some([0., -0.032]), edge, 71));
+    }
+
+    #[test]
     fn extra_stop_reads_are_bounded_and_require_a_grounded_passenger() {
-        for speed in [0.45, 1.0] {
+        for speed in [0.45, 0.9668, 1.0] {
             let mut m = Motion::default();
             let mut w = target(0., 0.);
             w.riding = false;
@@ -656,9 +837,25 @@ mod tests {
                 let stick = m.walk_input([0., 0.], t, true);
                 m.deck_turn(w, 0., t, t != 81, stick);
                 assert_eq!(m.stop_reads_until(), if t == 41 || t == 60 { 2621 } else { 0 });
+                assert_eq!(m.settling(t), t == 41 || t == 60);
             }
             m.walk_input([0.55, 0.], 90, true);
             assert_eq!(m.stop_reads_until(), 0);
+        }
+    }
+
+    #[test]
+    fn sprint_release_keeps_contact_correction_but_never_suppresses_idle_turns() {
+        let mut m = Motion::default();
+        let mut w = target(8., 34.78);
+        w.riding = false;
+        m.walk_input([0.9668, 0.], 0, true);
+        for t in (20..=2660).step_by(20) {
+            m.steer(Some(HelmOrder { aim: 1., speed: 7.5, radius: 200. }), t);
+            let stick = m.walk_input([0., 0.], t, true);
+            let turn = m.deck_turn(w, t as f32 * 0.00004, t, true, stick);
+            assert_eq!(turn.is_some(), t > 20);
+            assert_eq!(m.settling(t), t > 20 && t < 2620);
         }
     }
 
@@ -669,18 +866,18 @@ mod tests {
         w.riding = false;
         let order = HelmOrder { aim: 1., speed: 7.5, radius: 200. };
         m.walk_input([0.45, 0.], 0, true);
-        for now in (20..=1400).step_by(20) {
+        for now in (20..=2660).step_by(20) {
             m.steer(Some(order), now);
             let stick = m.walk_input([0.17, 0.], now, true);
             assert_eq!(stick, [0.; 2]);
             let turn = m.deck_turn(w, now as f32 * 0.00004, now, true, stick);
             assert_eq!(m.planted(), now > 20);
             assert_eq!(turn.is_some(), now >= 1370);
-            assert_eq!(m.settling(now), now > 20 && now < 1370);
+            assert_eq!(m.settling(now), now > 20 && now < 2620);
             if let Some(delta) = turn { assert!((delta - 0.0008).abs() < 1e-6); }
         }
-        let stick = m.walk_input([-0.55, 0.], 1420, true);
-        m.deck_turn(w, 0., 1420, true, stick);
+        let stick = m.walk_input([-0.55, 0.], 2680, true);
+        m.deck_turn(w, 0., 2680, true, stick);
         assert_eq!(stick, [-0.55, 0.]);
         assert!(!m.planted());
     }
@@ -811,6 +1008,48 @@ mod tests {
             let [x, y] = p.unwrap().step;
             assert!(x < -116.75 && y > 1.25 && y < 1.30);
         }
+    }
+
+    #[test]
+    fn departure_does_not_restart_from_a_sideways_drift_or_anchor() {
+        let order = HelmOrder { aim: 1., speed: 0.4, radius: 200. };
+        let mut m = Motion::default();
+        m.steer(Some(order), 0);
+        assert_eq!(m.departure_speed(0), None);
+        for (ms, x, speed) in [(0, 5., Some(0.4)), (16, 5.01, None), (32, 5.01, None)] {
+            assert_eq!(m.turn([x, 2., 0.], 0., ms), None);
+            assert_eq!(m.departure_speed(ms), speed);
+        }
+        m.steer(Some(HelmOrder { speed: 0., ..order }), 48);
+        assert_eq!(m.turn([5.01, 2., 0.], 0., 48), None);
+        assert_eq!(m.departure_speed(48), None);
+    }
+
+    #[test]
+    fn departure_refresh_is_limited_to_the_first_stationary_interval() {
+        let order = HelmOrder { aim: 3., speed: 0.4, radius: 169. };
+        let mut m = Motion::default();
+        assert_eq!(m.departure_speed(0), None);
+        m.steer(Some(order), 0);
+        for ms in [0, 17, 33, 50] {
+            assert_eq!(m.turn([2., 8., ms as f32 * 0.005], 0., ms), None);
+            assert_eq!(m.departure_speed(ms), Some(0.4));
+        }
+        m.steer(Some(HelmOrder { speed: 0.56, ..order }), 55);
+        assert_eq!(m.departure_speed(55), Some(0.56));
+        let _ = m.turn([2., 8.01, 0.], 0., 67);
+        assert_eq!(m.departure_speed(67), None);
+        m.steer(Some(order), 80);
+        assert_eq!(m.turn([2., 8.01, 0.], 0., 84), None);
+        assert_eq!(m.departure_speed(84), None);
+        m.steer(None, 85);
+        assert_eq!(m.departure_speed(85), None);
+        m.steer(Some(order), 100);
+        let _ = m.turn([2., 8.01, 0.], 0., 100);
+        assert_eq!(m.departure_speed(100), Some(0.4));
+        assert_eq!(m.departure_speed(351), None);
+        m.at_wheel(5., 352);
+        assert_eq!(m.departure_speed(352), None);
     }
 
     #[test]

@@ -9,11 +9,14 @@
 //! (`shop::install`) and give them a group here ([`group_of`]); a row whose
 //! group is unknown is listed under "Other". Pictures are looked for as
 //! `<LARP_SHOP_PICTURES>\vehicles\<key>.png` or `buildings\<key>.png`
-//! (default: the folder `catalog` beside larp.exe).
+//! (default: the folder `catalog` beside larp.exe). Pets use `pets\<species-key>.png`.
+//! Optional guard, ride and bribe photos use the same key convention
+//! in `guards`, `rides` and `bribes`.
 
 use crate::modaddr::Addr;
+use crate::shop::med;
 use crate::shoprooms::hangar;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -191,22 +194,91 @@ fn class_of(model: &str) -> usize {
 
 /// The folder of the catalogue's pictures.
 fn pictures() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LARP_SHOP_PICTURES") {
+    if let Some(dir) = larp_core::given::var_os("LARP_SHOP_PICTURES") {
         return PathBuf::from(dir);
     }
     std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("catalog"))).unwrap_or_default()
+}
+
+/// Only use the listing's own key. In particular the two unassigned
+/// pt-*.png garage photos have no proven address-to-key pairing.
+fn photo(dir: &Path, folder: &str, key: u32, strict: bool) -> Option<PathBuf> {
+    let path = dir.join(folder).join(format!("{key:08x}.png"));
+    (strict || path.is_file()).then_some(path)
+}
+
+fn inside_photo(dir: &Path, key: u32) -> Option<PathBuf> {
+    let path = dir.join("buildings").join(format!("{key:08x}-inside.png"));
+    path.is_file().then_some(path)
+}
+
+fn empire_summary(key: u32) -> bool {
+    crate::shopempire::is_ours(key) && key & 0xfff0 == 0xfff0
+}
+
+/// A page may carry a photo. Buttons on it (e.g. extra parking spaces,
+/// destination choices and individual packs) don't need separate photos.
+fn listing_photo(dir: &Path, folder: &str, key: u32, parent: Option<u32>, strict: bool) -> Option<PathBuf> {
+    if crate::shopempire::is_ours(key) {
+        if empire_summary(key) {
+            return None; // Empire summary
+        }
+        // The operation's supply and stock rows share its front.
+        return photo(dir, "buildings", key & !0xf, strict);
+    }
+    if let Some(place) = parent {
+        if crate::shoppacks::is_customize(key) || crate::business::upgrades::page_of(key).is_some() {
+            // A dedicated upgrade shot is optional. The v6 catalogue uses
+            // the property's interior, then its front if no interior exists.
+            return photo(dir, "buildings", key, false)
+                .or_else(|| inside_photo(dir, place))
+                .or_else(|| photo(dir, "buildings", place, strict));
+        }
+        if crate::shoprooms::yacht::is_crew_page(key) || crate::shoprooms::yacht::is_deck_page(key) {
+            return photo(dir, "vehicles", key, false);
+        }
+        return None;
+    }
+    let optional = key == menu::PANDAMART || key == crate::shoprooms::guards::SUMMARY || crate::shoprooms::bribes::is_ours(key);
+    photo(dir, folder, key, strict && !optional)
+}
+
+#[test]
+fn exact_photo_keys_and_subpage_fallbacks() {
+    let dir = Path::new("absent-test-catalog");
+    let expected = |key, parent| listing_photo(dir, "buildings", key, parent, true);
+    for key in [0x1d28_5cdb, 0x3bb3_ec12, crate::shoprooms::lot::LOT] {
+        assert_eq!(expected(key, None), Some(dir.join("buildings").join(format!("{key:08x}.png"))));
+        assert_eq!(listing_photo(dir, "buildings", key, None, false), None);
+    }
+    assert_eq!(expected(crate::shoprooms::lot::MORE, Some(crate::shoprooms::lot::LOT)), None);
+    assert_eq!(expected(0xe3e0_fff0, None), None);
+    let front = expected(0xe3e0_0000, None);
+    assert_eq!(expected(0xe3e0_0001, Some(0xe3e0_0000)), front);
+    assert_eq!(expected(0x5550_80ff, Some(0xe3e0_0000)), front);
+    assert_eq!(photo(dir, "pets", 0x5054_ff0c, true), Some(dir.join("pets/5054ff0c.png")));
 }
 
 /// Gives every catalogue row its group, line and picture (once, after the
 /// catalogue is offered).
 pub(crate) fn install() {
     let dir = pictures();
+    let strict = std::env::var_os("LARP_SHOP_PICTURES_STRICT").is_some();
     let homes: Vec<(u32, &str)> = crate::shopentry::WAYS.iter().filter(|w| crate::shopentry::is_home(w)).map(|w| (w.key, w.name)).collect();
     let mut details = Vec::new();
     // Before the first inventory refresh the phone otherwise supplies a
     // default Buy button, including on actions with no vehicle selected.
     let mut initial = Vec::new();
     for e in menu::catalog() {
+        if e.key == med::KEY {
+            initial.push((e.key, med::live()));
+            details.push((10, Detail {
+                key: e.key, group: "Medical cover".into(), icon: ' ', about: med::ABOUT.into(),
+                picture: photo(&dir, "insurance", e.key, false), picture2: None,
+                parent: None, name: Some(med::NAME.into()),
+            }));
+            continue;
+        }
         if e.key == crate::shopisland::KEY {
             crate::shopisland::details(&dir, &mut details);
             crate::shopisland::live(&mut initial);
@@ -216,7 +288,7 @@ pub(crate) fn install() {
             continue;
         }
         if crate::shoppets::is_ours(e.key) {
-            crate::shoppets::details(e.key, &mut details);
+            crate::shoppets::details(e.key, photo(&dir, "pets", e.key, strict), &mut details);
             continue;
         }
         if let Some(d) = crate::shop::garage_ui::detail(e.key) {
@@ -235,9 +307,11 @@ pub(crate) fn install() {
             continue;
         }
         if let Some((about, model)) = crate::shoprooms::rides::detail(e.key) {
-            let picture = include_str!("vehicles.tsv").lines().filter_map(|line| line.split_once('\t')).find(|(_, name)| name.trim().eq_ignore_ascii_case(model))
-                .and_then(|(key, _)| u32::from_str_radix(key.trim_start_matches("0x"), 16).ok())
-                .map(|key| dir.join("vehicles").join(format!("{key:08x}.png"))).filter(|p| p.exists());
+            let picture = photo(&dir, "rides", e.key, false).or_else(|| {
+                include_str!("vehicles.tsv").lines().filter_map(|line| line.split_once('\t')).find(|(_, name)| name.trim().eq_ignore_ascii_case(model))
+                    .and_then(|(key, _)| u32::from_str_radix(key.trim_start_matches("0x"), 16).ok())
+                    .and_then(|key| photo(&dir, "vehicles", key, strict))
+            });
             details.push((13, Detail { key: e.key, group: GROUPS[13].0.into(), icon: ' ', about: about.into(), picture, parent: None, name: Some(e.name.clone()), picture2: None }));
             continue;
         }
@@ -305,20 +379,27 @@ pub(crate) fn install() {
         } else if let Some(b) = crate::business::BUSINESSES.iter().find(|b| b.key == e.key) {
             let daily = u64::from(b.per_day());
             let earnings = if daily == 0 {
-                "Base earnings are disabled.".to_owned()
+                larp_i18n::tr("Base earnings are disabled.")
             } else {
                 let days = u64::from(b.price()).div_ceil(daily);
-                let unit = if days == 1 { "day" } else { "days" };
-                format!("Base earnings of {} a day cover the price in {days} {unit}.", crate::shopmoney::money(daily as i64))
+                larp_i18n::tr_args(
+                    "Base earnings of {0} a day cover the price in {1}.",
+                    &[&larp_i18n::money(daily as i64), &crate::business::wait_days_text(days as i64)],
+                )
             };
             (
                 8,
-                format!(
-                    "A {}. {earnings} The standard safe holds {} of earnings. Each full game day pays into BuckMe. Hold Y {} to collect early.{}",
-                    b.kind,
-                    crate::business::wait_days_text(crate::shopconfig::int(crate::shopconfig::K::TAKINGS_WAIT_DAYS)),
-                    crate::business::collect_where(b),
-                    if b.partnership() { " The venue stays open to the public." } else if b.privacy { " You can make it private from this page once you own it." } else { "" }
+                larp_i18n::tr_args(
+                    "A {0}. {1} The standard safe holds {2} of earnings. Each full game day pays into BuckMe. Hold Y {3} to collect early.{4}",
+                    &[
+                        &larp_i18n::tr(b.kind),
+                        &earnings,
+                        &crate::business::wait_days_text(crate::shopconfig::int(crate::shopconfig::K::TAKINGS_WAIT_DAYS)),
+                        &crate::business::collect_where_word(b),
+                        &if b.partnership() { format!(" {}", larp_i18n::tr("The venue stays open to the public.")) }
+                            else if b.privacy { format!(" {}", larp_i18n::tr("You can make it private from this page once you own it.")) }
+                            else { String::new() },
+                    ],
                 ),
                 "buildings",
             )
@@ -357,45 +438,7 @@ pub(crate) fn install() {
             };
             (class, about, "vehicles")
         };
-        // (The empire's summary has no picture: no empty photo box.)
-        let summary_row = (crate::shopempire::is_ours(e.key) && e.key & 0xfff0 == 0xfff0) || crate::shoppacks::is_ours(e.key) || crate::shopstash::is_ours(e.key) || crate::business::is_privacy(e.key)
-            || (crate::shoprooms::guards::is_ours(e.key) && !dir.join("guards").join(format!("{:08x}.png", e.key)).exists())
-            || (crate::business::upgrades::is_ours(e.key) && crate::business::upgrades::page_of(e.key).is_none())
-            || e.key == menu::PANDAMART
-            || crate::shoprooms::yacht::is_ours(e.key)
-            || crate::shoprooms::cruise::is_pack(e.key)
-            || crate::shoprooms::cruise::is_dest(e.key)
-            || crate::shoprooms::bribes::is_ours(e.key)
-            || (crate::shoprooms::lot::is_ours(e.key) && !dir.join("buildings").join(format!("{:08x}.png", e.key)).exists());
-        let picture = (!summary_row).then(|| dir.join(folder).join(format!("{:08x}.png", e.key)));
-        // An operation's own rows (supplies and the rest) show the operation's
-        // picture (run 795: twenty pages without one).
-        let picture = if crate::shopempire::is_ours(e.key) && e.key & 0xf != 0 && e.key & 0xfff0 != 0xfff0 {
-            Some(dir.join("buildings").join(format!("{:08x}.png", e.key & !0xf)))
-        } else {
-            picture
-        };
-        // A home's Customize page shows the home's inside (else its outside).
-        // An Upgrades page likewise shows its place's inside, else its outside
-        // (run 710: the page was half empty without one).
-        let picture = match crate::business::upgrades::page_of(e.key) {
-            Some(place) => {
-                let inside = dir.join("buildings").join(format!("{place:08x}-inside.png"));
-                Some(if inside.exists() { inside } else { dir.join("buildings").join(format!("{place:08x}.png")) })
-            }
-            None => picture,
-        };
-        let picture = match crate::shoppacks::detail(e.key).filter(|_| crate::shoppacks::is_customize(e.key)) {
-            Some((home, _, _)) => {
-                let inside = dir.join("buildings").join(format!("{home:08x}-inside.png"));
-                Some(if inside.exists() { inside } else { dir.join("buildings").join(format!("{home:08x}.png")) })
-            }
-            None => picture,
-        };
-        // (A row whose photo does not exist shows no photo box rather than "No
-        // photo yet": the submersible has no model in the title to photograph,
-        // and two unnamed garages' keys are not known for their pictures.)
-        let picture = picture.filter(|p| p.exists() || std::env::var_os("LARP_SHOP_PICTURES_STRICT").is_some());
+        let picture = listing_photo(&dir, folder, e.key, parent, strict);
         // The names without the panel's prefixes and prices.
         let name = if e.key == hangar::AIRFIELD || e.key == menu::PANDAMART {
             Some(e.name.clone())
@@ -412,8 +455,11 @@ pub(crate) fn install() {
             Some(line) if !matches!(group, 4 | 5) && e.key != hangar::AIRFIELD => format!("{line} {about}"),
             _ => about,
         };
-        let inside = dir.join(folder).join(format!("{:08x}-inside.png", e.key));
-        let picture2 = ((homes.iter().any(|h| h.0 == e.key) || crate::business::is_business(e.key)) && inside.exists()).then_some(inside);
+        let picture2 = if folder == "buildings" && parent.is_none() && !empire_summary(e.key) {
+            inside_photo(&dir, e.key)
+        } else {
+            None
+        };
         details.push((group, Detail { key: e.key, group: GROUPS[group].0.to_owned(), icon: GROUPS[group].1, about, picture, parent, name, picture2 }));
     }
     // Append navigation after existing actions so purchase and management
@@ -442,6 +488,9 @@ pub(crate) fn install() {
 static PRICED: AtomicBool = AtomicBool::new(false);
 static NEXT_MS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -515,7 +564,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
     }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    crate::shopphonepage::tick();
+    crate::shopphonepage::tick(image);
     live_tick(image, handler, now);
     if PRICED.load(Ordering::Relaxed) {
         return;
@@ -537,6 +586,10 @@ pub(crate) fn tick(image: usize, handler: usize) {
     for e in menu::catalog() {
         if crate::shop::garage_ui::is_ours(e.key)
             || crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) {
+            continue;
+        }
+        if e.key == med::KEY {
+            prices.push((e.key, u64::from(med::price())));
             continue;
         }
         if let Some(price) = crate::shoppets::price(e.key) {
@@ -761,6 +814,12 @@ pub(crate) fn drive() {
                     sleep(0.25);
                 }
                 tracing::info!("phone drive: find {text}: {}", if found { "there" } else { "NOT found" });
+                if !found {
+                    // Never run the rest of a test purchase or edit against
+                    // whichever unrelated row the search happened to land on.
+                    tracing::warn!("phone drive: stopping before input on the wrong listing");
+                    return;
+                }
                 continue;
             }
             // `vrow:<model>`: DOWN as many times as the model's row is from
@@ -906,6 +965,10 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     let airfield = hangar::owned();
     let fleet = hangar::aircraft();
     for e in menu::catalog() {
+        if e.key == med::KEY {
+            live.push((e.key, med::live()));
+            continue;
+        }
         if crate::shop::garage_ui::is_ours(e.key) || crate::shopvalet::vehicle_key(e.key).is_some()
             || crate::shoprooms::rides::is_ours(e.key) { continue; }
         if crate::shoppets::is_ours(e.key) || crate::shopempire::is_ours(e.key) || crate::business::is_business(e.key) || crate::shoppacks::is_ours(e.key) || crate::shoprooms::yacht::is_ours(e.key) {
@@ -955,7 +1018,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
                 lines.push(format!("Garage spots: {spots}."));
                 lines.push(format!("Vehicles parked: {parked}."));
             }
-            menu::Live { tag: Some("Owned".into()), lines, button: Some("Owned".into()), disabled: true, price: Some("Owned".into()), ..Default::default() }
+            menu::Live { edit_furniture: homes.contains(&e.key), tag: Some("Owned".into()), lines, button: Some("Owned".into()), disabled: true, price: Some("Owned".into()), ..Default::default() }
         } else {
             // (A yacht's text says how to have it brought: not twice, run 1091.)
             let mut lines = vec![if n > 1 { format!("You own {n} of these.") } else { "You own one of these.".to_owned() }];
@@ -986,7 +1049,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
                 key,
                 menu::Live {
                     tag: Some("Owned".into()),
-                    lines: vec![format!("Takings waiting: {}.", money(i64::from(takings)))]
+                    lines: vec![larp_i18n::tr_args("Takings waiting: {0}.", &[&larp_i18n::money(i64::from(takings))])]
                         .into_iter()
                         .chain(crate::business::upgrades::earns_line(key))
                         .collect(),

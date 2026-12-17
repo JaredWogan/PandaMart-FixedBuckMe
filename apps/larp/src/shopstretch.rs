@@ -101,12 +101,48 @@ struct Stretch {
     made: Vec<Made>,
     slide: Option<Slide>,
     next_look: u64,
+    runner_hidden: bool,
     /// `follow` steps: (ped n, vehicle n, offset forward/right/up, heading
     /// turn): the ped re-placed on every tick.
     follow: Vec<(usize, usize, [f32; 3], f32)>,
 }
 
 static STATE: Mutex<Option<Stretch>> = Mutex::new(None);
+
+// Streaming furniture or staff requires a fresh placement pass, even
+// when the hull has not moved. Keep its last visible pose for walking.
+#[derive(Default)]
+struct MountPose {
+    visible: Option<[f32; 3]>,
+    dirty: bool,
+}
+
+impl MountPose {
+    fn mounted(&self) -> Option<[f32; 3]> {
+        self.visible.filter(|_| !self.dirty)
+    }
+
+    fn placed(&mut self, pose: [f32; 3]) {
+        self.visible = Some(pose);
+        self.dirty = false;
+    }
+}
+
+#[test]
+fn refreshing_mounts_keeps_stationary_passenger_input_until_a_real_jump() {
+    let pose = [1487.95, -2318.20, 6.23956];
+    let mut last = MountPose::default();
+    assert_eq!(last.visible, None);
+    last.placed(pose);
+    last.dirty = true;
+    assert_eq!(last.visible, Some(pose));
+    assert_eq!(last.mounted(), None);
+    last.placed(pose);
+    assert_eq!(last.mounted(), Some(pose));
+    last = MountPose::default();
+    assert_eq!(last.visible, None);
+    assert_eq!(last.mounted(), None);
+}
 
 /// The cruise ship rig (`rig` step): a made object put on every call of the
 /// hook (at most every 8 ms) at a made vehicle's x and y, a fixed z, and its
@@ -142,7 +178,7 @@ struct Rig {
     cash: Vec<RoomMount>,
     // Last pose actually written to frozen room pieces. Bobbing of
     // the helm does not affect their absolute deck heights.
-    fixed_pose: Option<[f32; 3]>,
+    fixed_pose: MountPose,
     fixed_walk: Option<Walk>,
     /// The boat's speed kept up on every put (`push`), m/s; 0 off.
     push: f32,
@@ -157,7 +193,7 @@ struct Rig {
 /// put on the hidden boat on every hook call; the player standing on the
 /// plate moved by the boat's travel.
 pub(super) fn rig_set(boat: [u64; 2], ship: [u64; 2], turn: f32, z: f32, offset: [f32; 2], plate: ([u64; 2], f32, [u64; 2])) {
-    *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat, ship, turn, z, offset, next: 0, next_log: 0, moves: 0, plate: Some(plate), walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: None, fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 30_000 });
+    *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat, ship, turn, z, offset, next: 0, next_log: 0, moves: 0, plate: Some(plate), walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 30_000 });
 }
 
 pub(super) struct RoomMount {
@@ -170,7 +206,7 @@ pub(super) struct RoomMount {
 pub(super) fn rig_details(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && !r.rooms.is_empty()) else { return false };
-    r.fixed_pose = None;
+    r.fixed_pose.dirty = true;
     r.details = parts;
     true
 }
@@ -179,7 +215,7 @@ pub(super) fn rig_details(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
 pub(super) fn rig_captain(boat: [u64; 2], captain: Option<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) else { return false };
-    r.fixed_pose = None;
+    r.fixed_pose.dirty = true;
     r.captain = captain;
     true
 }
@@ -187,7 +223,7 @@ pub(super) fn rig_captain(boat: [u64; 2], captain: Option<RoomMount>) -> bool {
 pub(super) fn rig_crew(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) else { return false };
-    r.fixed_pose = None;
+    r.fixed_pose.dirty = true;
     r.crew = parts.into_iter().map(|m| (m, PostWatch::default())).collect();
     true
 }
@@ -195,7 +231,7 @@ pub(super) fn rig_crew(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
 pub(super) fn rig_cash(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) else { return false };
-    r.fixed_pose = None;
+    r.fixed_pose.dirty = true;
     r.cash = parts;
     true
 }
@@ -203,7 +239,7 @@ pub(super) fn rig_cash(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
 pub(super) fn rig_rooms(boat: [u64; 2], parts: Vec<RoomMount>) -> bool {
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat && r.plate.is_some()) else { return false };
-    r.fixed_pose = None;
+    r.fixed_pose.dirty = true;
     r.details.clear();
     r.fore_shaft_hidden = false;
     let plate = mm3(super::cruise::PLATE);
@@ -249,7 +285,7 @@ pub(super) fn rig_walk(boat: [u64; 2], position: Option<Walk>, now: u64) -> bool
 pub(super) fn displayed(boat: [u64; 2]) -> Option<([f32; 3], f32)> {
     let guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let r = guard.as_ref().filter(|r| r.boat == boat && r.plate.is_some())?;
-    r.fixed_pose.map(|[x,y,h]| ([x,y,0.], h))
+    r.fixed_pose.visible.map(|[x,y,h]| ([x,y,0.], h))
 }
 
 pub(super) fn rig_wheel(boat: [u64; 2], speed_limit: f32, now: u64) {
@@ -593,7 +629,7 @@ pub(super) unsafe fn rig_jumped(image: usize, boat: [u64; 2], to: [f32; 2], h: f
     let mut guard = RIG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = guard.as_mut().filter(|r| r.boat == boat) else { return };
     r.last = None;
-    r.fixed_pose = None;
+    r.fixed_pose = MountPose::default();
     r.motion = motion::Motion::default();
     super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
     let Some((plate, pz, _)) = r.plate else { return };
@@ -643,6 +679,20 @@ pub(super) unsafe fn behind_frame(image: usize, cam: i32, v: [u64; 2], back: f32
 
 static RIG: Mutex<Option<Rig>> = Mutex::new(None);
 
+// 133530 had a 484 ms hole while the maker inspected script types.
+// For the private comparison only, take independent readings on the
+// ordinary player callback, at most every 50 ms. The maker refreshes
+// the handle, read_gait verifies its existence and stale handles expire.
+static SHORE_SAMPLE: Mutex<([u64; 2], u64, u64)> = Mutex::new(([0; 2], 0, 0));
+
+fn shore_reader(now: u64) -> Option<[u64; 2]> {
+    let mut state = SHORE_SAMPLE.try_lock().ok()?;
+    let (me, until, last) = *state;
+    if now >= until || now.saturating_sub(last) < 50 { return None; }
+    state.2 = now;
+    Some(me)
+}
+
 // Only the private controller tests request frame-by-frame readback.
 // In particular, compare people against the ship they stood on during
 // the last frame, before issuing any of this frame's position writes.
@@ -651,6 +701,156 @@ fn trace_motion() -> bool {
     *ON.get_or_init(|| super::switch("LARP_CRUISE_MOTION").as_deref() == Some("1"))
 }
 static BUSY_RIG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+// Private diagnostic only. The game controls the passenger's animation.
+fn trace_gait() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| trace_motion() && super::switch("LARP_CRUISE_GAIT").as_deref() == Some("1"))
+}
+
+fn test_coast_stop() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| trace_gait() && super::switch("LARP_CRUISE_DECK_L3").as_deref() == Some("1")
+        && super::switch("LARP_CRUISE_COAST_STOP").as_deref() == Some("1"))
+}
+
+fn test_rail_plant() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| trace_gait() && super::switch("LARP_CRUISE_DECK_L3").as_deref() == Some("1")
+        && !test_coast_stop() && super::switch("LARP_CRUISE_RAIL_PLANT").as_deref() == Some("1"))
+}
+
+fn coast_idle(([x, y], held, free): ([f32; 2], bool, bool), gait: Option<[bool; 3]>, height: f32) -> bool {
+    !held && !free && x.hypot(y) <= 0.18 && gait == Some([false; 3])
+        && (height - (super::cruise::PLATE_TOP + 1.)).abs() < 0.045
+}
+
+// The rail trial only checks contact. The older velocity comparison
+// uses the same guards and can only be selected instead of this trial.
+unsafe fn test_contact(image: usize, me: [u64; 2], brake: bool) -> bool {
+    const JUMPING: Addr = Addr(0x4bd_0ea0);
+    const IN_AIR: Addr = Addr(0x3c0_ded0);
+    const VELOCITY: Addr = Addr(0x3c1_4f10);
+    if !crate::modaddr::resolving() || me == [0; 2] { return false; }
+    let checks = [DOES_EXIST, super::cruise::IS_PED_ON_FOOT, JUMPING, IN_AIR].map(|key| image + key);
+    let velocity = if brake { image + VELOCITY } else { 0 };
+    if (brake && velocity == 0) || checks.contains(&0) { return false; }
+    // SAFETY: current script callback, current two-cell passenger handle,
+    // four bool queries and the two-cell zero vector. Never clear tasks.
+    unsafe {
+        for (addr, required) in checks.into_iter().zip([true, true, false, false]) {
+            if (call(addr, &me)[0] & 255 != 0) != required { return false; }
+        }
+        if brake { call(velocity, &[me[0], me[1], 0, 0]); }
+    }
+    true
+}
+
+// Safety: on the game's script thread with the current player handle.
+unsafe fn read_gait(image: usize, me: [u64; 2]) -> Option<[bool; 3]> {
+    // NativeDB 1794606036 and the VISE TASK profile agree on all three
+    // script IDs. These legacy keys go through the ordinary DLL resolver.
+    const WALK: Addr = Addr(0x44c_09c0);
+    const RUN: Addr = Addr(0x44c_1430);
+    const SPRINT: Addr = Addr(0x44c_14b0);
+    if !crate::modaddr::resolving() || me == [0; 2] { return None; }
+    let readers = [WALK, RUN, SPRINT].map(|key| image + key);
+    if readers.contains(&0) || image + DOES_EXIST == 0 { return None; }
+    // SAFETY: the maker or current ship frame supplies the registered
+    // player. All reads take one two-cell entity and return a bool.
+    unsafe {
+        if call(image + DOES_EXIST, &me)[0] & 255 == 0 { return None; }
+        Some(readers.map(|addr| call(addr, &me)[0] & 255 != 0))
+    }
+}
+
+fn log_gait(now: u64, area: &str, controls: ([f32; 2], bool, bool), gait: Option<[bool; 3]>) {
+    let Some(state) = gait else { return };
+    let [walk, run, sprint] = state.map(u8::from);
+    let ([x, y], held, free) = controls;
+    tracing::info!("cruise gait: {now} {area} {x:.3} {y:.3} held {held} free {free} walk {walk} run {run} sprint {sprint}");
+}
+
+// Read back the plate only in the private DeckControls trace.
+fn trace_helm_support() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| trace_motion() && super::switch("LARP_CRUISE_FIXED_HELM").as_deref() == Some("1"))
+}
+
+// In this surveyed flat area, moving the floor to the native step
+// added that movement to the next step during a reversal. Keep the
+// support at the helm and let the passenger move freely over it.
+fn helm_blend(w: Walk) -> f32 {
+    if w.enclosed || w.riding || w.offset != [0.; 2] || (w.z - 34.78).abs() >= 0.01 || w.rise != 0. {
+        return 1.;
+    }
+    // Crossing F=-6 used to move the entire support six metres in one
+    // frame. Fade the offset to zero before the stairs. The same local
+    // mount at sea prevents a second discontinuity when the helm moves.
+    let [f, r] = w.step;
+    ((f.abs() - 6.) / 4.).max((r.abs() - 2.5) / 2.5).clamp(0., 1.)
+}
+
+pub(super) fn flat_helm(w: Walk) -> bool {
+    helm_blend(w) == 0.
+}
+
+fn helm_mount(w: Walk) -> Option<([u64; 2], [f32; 3])> {
+    let support = w.support?;
+    let blend = helm_blend(w);
+    (support != [0; 2] && blend < 1.).then_some((support, [w.step[0] * blend, w.step[1] * blend, w.z]))
+}
+
+#[test]
+fn parked_support_stays_in_the_flat_helm_area() {
+    let w = Walk {
+        offset: [0.; 2], step: [-4.74, -0.67], z: 34.78, enclosed: false,
+        support: Some([2, 3]), followers: [[0; 2]; 4], rise: 0., car: None, riding: false,
+    };
+    assert!(flat_helm(w));
+    assert!(!flat_helm(Walk { step: [6.1, 0.], ..w }));
+    assert!(!flat_helm(Walk { step: [0., -2.6], ..w }));
+    assert!(!flat_helm(Walk { offset: AFT_LOBBY, ..w }));
+    assert!(!flat_helm(Walk { rise: 0.05, ..w }));
+    assert!(!flat_helm(Walk { riding: true, ..w }));
+    assert!(!flat_helm(Walk { enclosed: true, ..w }));
+    assert!(!flat_helm(Walk { z: 29., ..w }));
+}
+
+#[test]
+fn helm_plate_moves_continuously_through_both_edges_in_each_direction() {
+    let support = [2, 3];
+    let mut w = Walk {
+        offset: [0.; 2], step: [0.; 2], z: 34.78, enclosed: false,
+        support: Some(support), followers: [[0; 2]; 4], rise: 0., car: None, riding: false,
+    };
+    for at in [[0., 0.], [-4.74, -0.57], [-2.38, -0.92], [-1.74, -1.21]] {
+        w.step = at;
+        assert_eq!(helm_mount(w), Some((support, [0., 0., w.z])));
+        assert_eq!(contact_point(w, support, [0.; 3]), Some([at[0], at[1], w.z]));
+    }
+    for sign in [-1., 1.] {
+        for axis in 0..2 {
+            let mut previous = [0_f32; 2];
+            for i in (0..=1100).chain((0..1100).rev()) {
+                w.step = [-5.95, 2.4];
+                w.step[axis] = i as f32 * 0.01 * sign;
+                let [f, r, _] = helm_mount(w).map(|(_, p)| p).unwrap_or_else(|| contact_point(w, support, [0.; 3]).unwrap());
+                assert!((f - previous[0]).hypot(r - previous[1]) < 0.04);
+                assert!((f - w.step[0]).abs() <= 6.001 && (r - w.step[1]).abs() <= 2.501);
+                previous = [f, r];
+            }
+        }
+    }
+    for at in [[10., 0.], [-10., 0.], [0., -5.], [7.09, 5.52]] {
+        w.step = at;
+        assert_eq!(helm_mount(w), None);
+        assert_eq!(contact_point(w, support, [0.; 3]), Some([at[0], at[1], w.z]));
+    }
+    w.step = [0.; 2];
+    assert_eq!(helm_mount(Walk { support: None, ..w }), None);
+    assert_eq!(helm_mount(Walk { support: Some([0; 2]), ..w }), None);
+}
 
 #[derive(Default)]
 struct Readback {
@@ -664,7 +864,7 @@ struct Readback {
 impl Rig {
     unsafe fn readback(&self, image: usize) -> Readback {
         let mut result = Readback::default();
-        let Some([x,y,h]) = self.fixed_pose else { return result };
+        let Some([x,y,h]) = self.fixed_pose.mounted() else { return result };
         let actual = |[a,b]: [u64; 2]| unsafe { unplace(&call(image + GET_COORDS, &[a,b,1])) };
         let goal = |[f,r,z]: [f32; 3]| super::cruise::deck::world([x,y,0.], h, [f,r], z);
         for (slot, mount) in self.captain.iter().chain(self.crew.iter().map(|(m, _)| m)).enumerate() {
@@ -706,6 +906,20 @@ impl Rig {
 static FOLLOW: Mutex<Option<([u64; 2], f32, f32, f32, f32)>> = Mutex::new(None);
 const GET_ROTATION: Addr = Addr(0x3c0_a7b0);
 const SET_ROTATION: Addr = Addr(0x3c1_4d00);
+
+/// GET_ROTATION and SET_ROTATION use the same radians and order here.
+/// Converting a second time snapped a 50.6 degree facing to 0.88 degrees
+/// on the first frame of a slow stop, then to north on the next frame.
+fn planted_rotation(mut rotation: [f32; 3], yaw: Option<f32>) -> Option<[u64; 2]> {
+    // Heading wraps at 2π, while the Euler readback is signed. Combine
+    // the idle turn with the contact reset instead of rotating twice.
+    if let Some(angle) = yaw {
+        let (s, c) = angle.sin_cos();
+        rotation[2] = s.atan2(c);
+    }
+    rotation.iter().all(|a| a.is_finite()).then(|| place(rotation))
+}
+
 /// SET_VEHICLE_FORWARD_SPEED (vehicle 2, m/s, bool).
 const FORWARD_SPEED: Addr = Addr(0x4a9_33c0);
 const SET_VISIBLE: Addr = Addr(0x3c1_4f80);
@@ -790,6 +1004,9 @@ pub(super) fn movement_reads(image: usize) -> [usize; 8] {
 /// # Safety
 /// As `call`.
 pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
+    if !poll && test_rail_plant() && let Some(me) = shore_reader(now) {
+        log_gait(now, "shore", larp_hle::settings::shop::walk_controls(), unsafe { read_gait(image, me) });
+    }
     let Ok(mut guard) = RIG.try_lock() else {
         if trace_motion() { BUSY_RIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
         return;
@@ -838,12 +1055,25 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         if !h.is_finite() || !b.iter().all(|v| v.is_finite()) {
             return;
         }
-        let raw = larp_hle::settings::shop::walk_stick();
+        let (raw, held_a, free_aim) = larp_hle::settings::shop::walk_controls();
         let steering = if let Some(wheel) = r.motion.wheel(now) {
             let speed = f32::from_bits(call(image + SPEED, &r.boat)[0] as u32);
             wheel.step(b, h, raw[0], speed, now)
         } else {
-            r.motion.turn(b, h, now)
+            let turn = r.motion.turn(b, h, now);
+            // At the stern the distant drive can sleep through the captain's
+            // order. Repeat the current throttle at unchanged heading only
+            // until the physical drive first moves in the horizontal plane.
+            if turn.is_none() && r.plate.is_some()
+                && let Some(speed) = r.motion.departure_speed(now)
+            {
+                if trace_motion() {
+                    tracing::info!("cruise test: stationary drive refresh {now} at {:.5} {:.5} yaw {h:.6} speed {speed:.3}", b[0], b[1]);
+                }
+                Some((h, speed))
+            } else {
+                turn
+            }
         };
         if let Some((next, speed)) = steering {
             let rotation = place([0., 0., next]);
@@ -870,8 +1100,31 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             tracing::info!("stretch rig: boat ({:.2} {:.2} {:.2}) heading {:.1}, speed {:.1}; ship read back ({:.2} {:.2} {:.2}), {:.2} m from where it was last put ({} puts)", b[0], b[1], b[2], h.to_degrees(), f32::from_bits(call(image + SPEED, &[r.boat[0], r.boat[1]])[0] as u32), sp[0], sp[1], sp[2], ((sp[0] - origin[0]).powi(2) + (sp[1] - origin[1]).powi(2)).sqrt(), r.moves);
         }
         let (b, h) = pose;
-        if let Some(step) = r.walk.and_then(|step|
-            super::cruise::deck::passenger_frame(image, r.boat, step, h, now, stick, frame)) {
+        // When the helm is parked, sample actual movement before moving
+        // any support. In transit the passenger advances in the ship frame.
+        let parked = now > r.motion.steering_until()
+            && r.fixed_pose.visible == Some([b[0], b[1], h]);
+        let anchored = r.plate.filter(|_| parked && r.walk.is_some_and(|w| w.support.is_some() && !w.riding))
+            .map(|(_, _, me)| (unplace(&call(image + GET_COORDS, &[me[0], me[1], 1])), b));
+        // Read before carriage, once for both the stride and its optional
+        // diagnostic. Do not poll native tasks on idle or lift frames.
+        let moving = !free_aim && stick[0].hypot(stick[1]) > 0.18;
+        let gait = if (moving || trace_gait()) && r.walk.is_some_and(|w| w.support.is_some() && !w.riding) {
+            r.plate.and_then(|(_, _, me)| read_gait(image, me))
+        } else {
+            None
+        };
+        let sprint = moving && super::cruise::deck::fast_stride(gait, held_a);
+        let test_turn = test_rail_plant() && anchored.is_some() && moving && !held_a
+            && gait == Some([true, false, false]) && r.walk.is_some_and(flat_helm)
+            && r.plate.is_some_and(|(_, _, me)| test_contact(image, me, false));
+        let mut face = None;
+        let mut parked_coast = false;
+        if let Some((step, turn)) = r.walk.and_then(|step|
+            super::cruise::deck::passenger_frame(image, r.boat, step, h, now, frame,
+                (stick, sprint, free_aim), anchored, r.plate.map(|(_, _, passenger)| passenger), test_turn)) {
+            face = turn;
+            parked_coast = anchored.is_some() && !free_aim && stick == [0.; 2];
             r.motion.direct(&mut r.walk, step, now);
         } else {
             r.motion.sample(&mut r.walk, now);
@@ -911,7 +1164,9 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             // the walking plates, active doors and lift. Include the previous
             // followers so a plate which just left the set is put back.
             let pose_key = [b[0], b[1], h];
-            let update_all = r.fixed_pose != Some(pose_key) || r.moves % 120 == 0;
+            let previous = r.fixed_pose.mounted();
+            let update_all = previous != Some(pose_key) || r.moves % 120 == 0;
+            let helm_support = r.walk.and_then(helm_mount);
             // Use the same displayed pose as the pile and passenger, even at
             // anchor or before the first cash prop has been made.
             crate::shopstash::project_ship_spot(r.boat, |[fw, rt, z]| {
@@ -933,7 +1188,16 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                         tracing::info!("cruise cabins: shaft hidden {hidden}");
                     }
                 }
-                let point = r.walk.and_then(|w| contact_point(w, entity, [fw, rt, z])).unwrap_or([fw, rt, z]);
+                let point = if let Some((_, mount)) = helm_support.filter(|(e, _)| *e == entity) {
+                    if trace_helm_support() && anchored.is_some() && r.walk.is_some_and(flat_helm) {
+                        let prior = unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1]));
+                        let requested = [b[0], b[1], mount[2]];
+                        tracing::info!("cruise fixed support: {} previous {prior:.5?} target {requested:.5?}", frame.unwrap_or(0));
+                    }
+                    mount
+                } else {
+                    r.walk.and_then(|w| contact_point(w, entity, [fw, rt, z])).unwrap_or([fw, rt, z])
+                };
                 let q = place(super::cruise::deck::world(b, h, [point[0], point[1]], point[2]));
                 call(image + SET_COORDS_NO_OFFSET, &[entity[0], entity[1], q[0], q[1], 0, 0, 0, 0]);
                 let turn = turn + motion::door_angle(model, r.walk);
@@ -953,7 +1217,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                     if entity == me || call(image + DOES_EXIST, &entity)[0] & 255 == 0
                         || call(image + super::GET_ENTITY_MODEL, &entity)[0] != model { continue; }
                     let next = super::cruise::deck::world(b, h, [fw, rt], z);
-                    if let (Some(old), Some(watch)) = (r.fixed_pose, watch) {
+                    if let (Some(old), Some(watch)) = (previous, watch) {
                         let actual = unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1]));
                         if watch.interrupt(r.moves, old, [fw, rt, z], actual, next) {
                             if trace_motion() {
@@ -967,7 +1231,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                     call(image + super::SET_ENTITY_HEADING, &[entity[0], entity[1], f(h + turn.to_radians())]);
                 }
             }
-            r.fixed_pose = Some(pose_key);
+            r.fixed_pose.placed(pose_key);
             r.fixed_walk = r.walk;
             let pz = r.walk.map_or(pz, |walk| walk.z);
             let center = r.walk.map_or(b, |walk| super::cruise::deck::world(b, h, walk.offset, pz));
@@ -989,42 +1253,86 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                 // it from elsewhere. Carry only a change in tread height
                 // for someone standing on the last tread. Preserve jumping.
                 if let Some(step) = &mut r.walk { step.rise = 0.; }
-                let grounded = on && (p[2] - (pz + 2.98)).abs() < 0.15;
-                let turn = r.motion.deck_turn(walk, h, now, grounded, stick);
+                let grounded = on && super::cruise::deck::grounded(p[2], pz);
+                let gap = (contact[0] - p[0]).hypot(contact[1] - p[1]);
+                let mut blocked = parked_coast && grounded && r.motion.blocked_coast(walk, now, gap);
+                let mut renew = false;
+                if test_coast_stop() || test_rail_plant() {
+                    let idle = parked_coast && grounded && coast_idle((raw, held_a, free_aim), gait, p[2] - pz);
+                    let miss = idle.then_some([p[0] - contact[0], p[1] - contact[1]]);
+                    let rebound = r.motion.test_tangent_rebound(walk, now, miss);
+                    if test_rail_plant() {
+                        let valid = idle && test_contact(image, me, false);
+                        renew = r.motion.test_replant(walk, now, valid, blocked || rebound, gap);
+                        if renew {
+                            tracing::info!("cruise rail plant: {now} gap {gap:.6} idle {valid}");
+                        }
+                    } else if blocked || rebound {
+                        let applied = idle && test_contact(image, me, true);
+                        blocked |= applied;
+                        tracing::info!("cruise coast stop: {now} gap {gap:.4} idle {idle} applied {applied} rebound {rebound}");
+                    }
+                }
+                let turn = r.motion.deck_turn(walk, h, now, grounded && !free_aim, stick);
+                if trace_motion() {
+                    let heading = f32::from_bits(call(image + GET_HEADING, &me)[0] as u32);
+                    if trace_gait() && on && !walk.riding {
+                        let area = if anchored.is_some() { "anchor" } else { "sea" };
+                        log_gait(now, area, (raw, held_a, free_aim), gait);
+                    }
+                    // The frame trace records intended travel. Keep the actor's
+                    // world position before this tick's carry for comparison.
+                    tracing::info!("cruise input: anchored {} sprint {sprint} free {free_aim} heading {heading:.5} actor {:.5} {:.5} {:.5} grounded {grounded}",
+                        anchored.is_some(), p[0], p[1], p[2]);
+                }
                 super::STOP_READS_UNTIL.store(r.motion.stop_reads_until(), std::sync::atomic::Ordering::Relaxed);
                 if on && p[2] > pz + 1.8 && h.is_finite() {
                     let rise = if (p[2] - (pz - walk.rise + 2.98)).abs() < 0.4 { walk.rise } else { 0. };
                     let target = [contact[0], contact[1], p[2] + rise];
-                    if rise != 0. || (target[0]-p[0]).hypot(target[1]-p[1]) > 0.001 {
-                        let t = place(target);
+                    // Do not fight the game's walk, turn, or weapon wheel
+                    // over floating-point noise when tracking a native step.
+                    let tolerance = if anchored.is_some() && face.is_none() { 0.015 } else { 0.001 };
+                    let mut reset = None;
+                    if rise.abs() > 0.0001 || gap > tolerance || renew {
+                        // Keep the physics contact at the exact measured
+                        // position. A renewal has no displacement.
+                        let t = place(if renew { p } else { target });
                         // Match fixed crew carriage only at rest. Keep
                         // native walking, jumping and lift motion intact.
-                        let planted = u64::from(r.motion.planted());
+                        let planted = u64::from(renew || blocked || r.motion.planted());
                         call(image + SET_COORDS_NO_OFFSET, &[me[0], me[1], t[0], t[1], 1, 1, planted, 0]);
-                        // A slow stop can pull the passenger back to a world-space
-                        // foot target if physics runs without a script update.
-                        // Reapply the current orientation to reset residual motion
-                        // without freezing or requesting a new turn. Read degrees,
-                        // write radians, matching the native rotation order.
-                        if r.motion.settling(now) && image + GET_ROTATION != 0 && image + SET_ROTATION != 0 {
-                            let rot = unplace(&call(image + GET_ROTATION, &[me[0], me[1], 2]));
-                            if rot.iter().all(|v| v.is_finite()) {
-                                let [xy, z] = place(rot.map(f32::to_radians));
-                                call(image + SET_ROTATION, &[me[0], me[1], xy, z, 2, 1]);
-                            }
+                        // A missed update can pull a resting passenger back to
+                        // the last world-space foot target during a turn.
+                        if face.is_none() && (blocked || r.motion.settling(now)) && image + GET_ROTATION != 0 && image + SET_ROTATION != 0 {
+                            reset = Some(unplace(&call(image + GET_ROTATION, &[me[0], me[1], 2])));
                         }
                         r.carried += 1;
                     }
-                    if let Some(delta) = turn {
+                    if let Some((goal, ms)) = face.filter(|_| grounded && !free_aim) {
+                        let read = f32::from_bits(call(image + GET_HEADING, &me)[0] as u32);
+                        if let Some(angle) = super::cruise::deck::turn_toward(read, goal, ms) {
+                            let args = [me[0], me[1], f(angle)];
+                            call(image + super::SET_ENTITY_HEADING, &args);
+                            call(image + super::SET_PED_DESIRED_HEADING, &args);
+                        }
+                    } else {
                         // Match the calibrated on-foot doorway probe. Keep the
                         // character's desired direction in sync after repositioning.
-                        let facing = f32::from_bits(call(image + GET_HEADING, &me)[0] as u32);
-                        if let Some(angle) = r.motion.passenger_heading(facing, delta) {
+                        let turn_request = turn.and_then(|delta| {
+                            let facing = f32::from_bits(call(image + GET_HEADING, &me)[0] as u32);
+                            r.motion.passenger_heading(facing, delta).map(|angle| (facing, angle))
+                        });
+                        let yaw = turn_request.map(|(_, angle)| angle);
+                        let pose = reset.and_then(|rot| planted_rotation(rot, yaw));
+                        if let Some([xy, z]) = pose {
+                            call(image + SET_ROTATION, &[me[0], me[1], xy, z, 2, 1]);
+                        }
+                        if let Some((facing, angle)) = turn_request {
                             if r.moves % 120 == 0 && super::switch("LARP_CRUISE_WALK").as_deref() == Some("1") {
                                 tracing::info!("cruise idle: hull {:.2} facing {:.2} request {:.2}", h.to_degrees(), facing.to_degrees(), angle.to_degrees());
                             }
                             let args = [me[0], me[1], f(angle)];
-                            call(image + super::SET_ENTITY_HEADING, &args);
+                            if pose.is_none() { call(image + super::SET_ENTITY_HEADING, &args); }
                             call(image + super::SET_PED_DESIRED_HEADING, &args);
                         }
                     }
@@ -1202,6 +1510,18 @@ impl Slide {
 /// # Safety
 /// As `call`, on the rooms' maker thread.
 pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, world: u64) {
+    if (125_000..155_000).contains(&world) && trace_gait() {
+        // SAFETY: current maker callback after disembarking. The opening
+        // flyover has no controllable actor for a ground comparison.
+        if test_rail_plant() {
+            if let Ok(mut state) = SHORE_SAMPLE.try_lock() {
+                state.0 = me;
+                state.1 = now + (155_000 - world).min(500);
+            }
+        } else {
+            log_gait(now, "shore", larp_hle::settings::shop::walk_controls(), unsafe { read_gait(image, me) });
+        }
+    }
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let Some(v) = super::switch("LARP_STRETCH") else { return };
@@ -1213,7 +1533,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
             })
             .collect::<Vec<_>>();
         tracing::info!("stretch: on, {} steps", steps.len());
-        *guard = Some(Stretch { steps, slide: None, made: Vec::new(), next_look: 0, follow: Vec::new() });
+        *guard = Some(Stretch { steps, slide: None, made: Vec::new(), next_look: 0, follow: Vec::new(), runner_hidden: false });
     }
     let Some(st) = guard.as_mut() else { return };
     let Some(maker) = s.maker else { return };
@@ -1225,7 +1545,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
             let status = b.get(0x12).copied().unwrap_or(0);
             if status == 5 || status == 6 || status == 7 || now > m.since + 30_000 {
                 let entity = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 let mut h = m.holder;
                 unpin(h.as_mut_ptr());
                 m.done = true;
@@ -1281,7 +1601,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                         let r = call(image + if kind == Kind::Vehicle { CREATE_VEHICLE } else { CREATE_PED }, &cells);
                         let task = r[0] as usize;
                         if task != 0 {
-                            let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                            let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                             pin(holder.as_mut_ptr(), task as u64);
                         }
                         task
@@ -1451,6 +1771,16 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                         _ => tracing::warn!("stretch: {step}: object {child:x?} or vehicle {parent:x?} not there"),
                     }
                 }
+                ["furiacontrol"] | ["furiauntrack"] => {
+                    let untrack = step == "furiauntrack";
+                    if st.steps.iter().filter(|(op, _, _)| op == "furiacontrol").count() == 1
+                        && (!untrack || (st.steps.iter().filter(|(op, _, _)| op == "furiauntrack").count() == 1
+                            && st.steps.iter().any(|(op, at, done)| op == "furiacontrol" && *done && world >= *at + 800)))
+                        && let Some(v) = entity_of(&st.made, Kind::Vehicle, 0)
+                    {
+                        super::lottest::delivery::furia_control(image, v, untrack);
+                    }
+                }
                 ["drive", n] => match n.parse().ok().and_then(|n| entity_of(&st.made, Kind::Vehicle, n)) {
                     Some(v) => {
                         call(image + INTO_VEHICLE, &[me[0], me[1], v[0], v[1], u64::from(u32::MAX)]);
@@ -1483,6 +1813,27 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                     tracing::info!("island trial: skids and centre {hits:?}");
                 }
                 ["grove", op, arg] => grove_trial(image, me, s, op, arg),
+                // Private rehearsal only. Both copies use the same model,
+                // so target the measured hall pivot instead of the room.
+                ["runner", action @ ("hide" | "restore")] => {
+                    let hide = *action == "hide";
+                    if hide == st.runner_hidden || image + super::CREATE_MODEL_HIDE == 0
+                        || image + super::REMOVE_MODEL_HIDE == 0 { continue; }
+                    if hide && (s.room.and_then(|i| s.table.get(i)?.home) != Some(0x504d4801)
+                        || !st.steps.iter().any(|(op, at, done)| op == "runner:restore" && !*done && *at > world)) {
+                        continue;
+                    }
+                    let p = place([-1436.99, 2998.15, 14.24]);
+                    let radius = u64::from(0.50_f32.to_bits());
+                    let model = mm3("mint_rug_runner_01a");
+                    if hide {
+                        call(image + super::CREATE_MODEL_HIDE, &[p[0], p[1], radius, model, 1, 0]);
+                    } else {
+                        call(image + super::REMOVE_MODEL_HIDE, &[p[0], p[1], radius, model, 0]);
+                    }
+                    st.runner_hidden = hide;
+                    tracing::info!("Belville runner trial: {action} requested");
+                }
                 ["near", r] => {
                     let r: f32 = r.trim().parse().unwrap_or(12.0);
                     let at = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
@@ -1562,7 +1913,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                     tracing::info!("stretch cars: {} vehicles within {r} m of ({:.2} {:.2} {:.2})", cars.len(), at[0], at[1], at[2]);
                     for (model, p, e) in cars {
                         let mut h = [0u64; 2];
-                        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + super::ENTITY_HANDLE);
+                        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + super::ENTITY_HANDLE);
                         handle(e, h.as_mut_ptr(), 2);
                         let heading = if h != [0; 2] { f32::from_bits(call(image + GET_HEADING, &[h[0], h[1]])[0] as u32) } else { f32::NAN };
                         let d = dims(image, model);
@@ -1714,7 +2065,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                     match (boat, ship) {
                         (Some(b), Some(sh)) => {
                             call(image + FREEZE, &[sh[0], sh[1], 1]);
-                            *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat: b, ship: sh, offset: [0.0; 2], turn: turn.parse().unwrap_or(90.0), z: z.parse().unwrap_or(0.0), next: 0, next_log: 0, moves: 0, plate: None, walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: None, fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 1000 });
+                            *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat: b, ship: sh, offset: [0.0; 2], turn: turn.parse().unwrap_or(90.0), z: z.parse().unwrap_or(0.0), next: 0, next_log: 0, moves: 0, plate: None, walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 1000 });
                             tracing::info!("stretch: {step}: rig on");
                         }
                         _ => tracing::warn!("stretch: {step}: boat {boat:x?} or ship {ship:x?} not there"),
@@ -1977,6 +2328,48 @@ fn grove_trial_covers_only_the_surveyed_mangroves() {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coast_stop_needs_neutral_input_a_quiet_task_and_level_feet() {
+        let neutral = ([-0.005, -0.060], false, false);
+        let idle = Some([false; 3]);
+        assert!(super::coast_idle(neutral, idle, 3.006));
+        for active in [([0.2, 0.], false, false), ([0., 0.], true, false),
+            ([0., 0.], false, true), ([f32::NAN, 0.], false, false)] {
+            assert!(!super::coast_idle(active, idle, 3.006));
+        }
+        for gait in [None, Some([true, false, false]), Some([false, true, false]), Some([false, false, true])] {
+            assert!(!super::coast_idle(neutral, gait, 3.006));
+        }
+        for z in [3.03, 2.93, f32::NAN] {
+            assert!(!super::coast_idle(neutral, idle, z));
+        }
+    }
+
+    #[test]
+    fn planted_stop_never_turns_the_player_toward_north() {
+        for yaw in [0.88296, 1.49259, -0.9593, std::f32::consts::PI] {
+            let start = [-0.018, 0.03, yaw];
+            let mut rotation = start;
+            for _ in 0..150 {
+                rotation = super::unplace(&super::planted_rotation(rotation, None).unwrap());
+            }
+            assert_eq!(rotation, start);
+        }
+        assert_eq!(super::planted_rotation([0., 0., f32::NAN], None), None);
+    }
+
+    #[test]
+    fn planted_idle_turn_preserves_tilt_and_crosses_north_once() {
+        let start = [0.01, -0.03, 0.0002];
+        for yaw in [std::f32::consts::TAU - 0.00055, 0.00055, 1.01277] {
+            let pose = super::unplace(&super::planted_rotation(start, Some(yaw)).unwrap());
+            assert_eq!(&pose[..2], &start[..2]);
+            assert!((pose[2] - yaw).sin().abs() < 1e-6 && (pose[2] - yaw).cos() > 0.);
+            if yaw > 6. { assert!((pose[2] + 0.00055).abs() < 1e-6); }
+        }
+        assert!(super::planted_rotation(start, Some(f32::NAN)).is_none());
+    }
+
     #[test]
     fn crew_correction_ignores_posture_and_checks_the_rotated_post() {
         let old = [100., -50., std::f32::consts::FRAC_PI_2];

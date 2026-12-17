@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Local VISE streaming-physics-ai reference and SHVI natives_full.hpp:
 // GET_ENTITY_BONE_INDEX_BY_NAME(entity 2, name hash), then
 // GET_WORLD_POSITION_OF_ENTITY_BONE(entity 2, index) -> packed Vec3.
-const BONE_INDEX: Addr = Addr(0x3c0_9b00);
-const BONE_POSITION: Addr = Addr(0x3c0_ccf0);
+pub(super) const BONE_INDEX: Addr = Addr(0x3c0_9b00);
+pub(super) const BONE_POSITION: Addr = Addr(0x3c0_ccf0);
 const IS_ATTACHED: Addr = Addr(0x3c0_dc90);
 const COLLISION_DISABLED: Addr = Addr(0x3c0_9ca0);
 const SET_COLLISION: Addr = Addr(0x3c1_34d0);

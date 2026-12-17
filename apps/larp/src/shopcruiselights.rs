@@ -146,6 +146,11 @@ fn lamps(walk: Walk, mut emit: impl FnMut([f32; 3], f32, f32)) {
         let near = fade(distance, 2.5, 4.3);
         let power = if approach && x > a {
             near + (fade(distance, 5.8, 9.) - near) * (1. - fade(x - a, 0., 2.))
+        } else if [a, b, z] == CEILING[4] {
+            // The middle of the flight is visible from both doorways.
+            // Keep the sloped lamp at half power as the player leaves
+            // the stairs, then fade it around the corridor corners.
+            near + (1. - near) * 0.5 * fade(distance, 5.1, 6.4)
         } else {
             near
         } * (1. - cabin);
@@ -166,6 +171,11 @@ const LOWER_ACCENT: (f32, f32, f32) = (0.44, 4.35, 18_000.);
 const COOL_TRIM: [u64; 3] = [8, 86, 255];
 const TRACK_ACCENT: (f32, f32, f32) = (0.08, 1.75, 18.);
 const CABIN_SPOTS: [[f32; 2]; 2] = [[47.024, 9.439], [47.328, 11.542]];
+// The two ceiling lamps are staggered. Keep the lower pair on the
+// runner, clear of the guests along the sides. The 36k trial already
+// showed a hot spot at the edge of the carpet.
+const FORE_RUNNER: f32 = 47.304;
+const CARPET_POWER: f32 = 24_000.;
 
 // Keep the soft bounced light low and local. Raising the ceiling
 // intensity alone washes out the ceiling before the carpet is visible.
@@ -192,7 +202,7 @@ fn lobby(walk: Walk, mut emit: impl FnMut([f32; 3], [u64; 3], f32, f32)) {
     // The forward cabin lobby has the same blue ceiling recess and
     // two illuminated numbers. Positions include the shaft correction.
     if x > 0. {
-        let reach = fade((x - 47.304).hypot(y - 10.496), 3.5, 6.) * fade(-x, -44.5, -43.6);
+        let reach = fade((x - FORE_RUNNER).hypot(y - 10.496), 3.5, 6.) * fade(-x, -44.5, -43.6);
         if reach <= 0. { return; }
         let (spots, doors, (drop, range, intensity)) = if walk.enclosed {
             (CABIN_SPOTS, [[45.015, 10.557], [49.507, 10.554]], LOWER_ACCENT)
@@ -201,7 +211,7 @@ fn lobby(walk: Walk, mut emit: impl FnMut([f32; 3], [u64; 3], f32, f32)) {
         };
         for [a, b] in spots {
             emit([a, b, ceiling - drop], tint, range, intensity * reach);
-            if walk.enclosed { carpet([x,y], [a,b], 12_000. * reach, &mut emit); }
+            if walk.enclosed { carpet([x,y], [FORE_RUNNER,b], CARPET_POWER * reach, &mut emit); }
         }
         for [a, b] in doors {
             emit([a, b, ceiling - 0.35], [255, 220, 178], 2.55, 38. * reach);
@@ -213,7 +223,7 @@ fn lobby(walk: Walk, mut emit: impl FnMut([f32; 3], [u64; 3], f32, f32)) {
     for [a, b] in [[-118.44, 9.34], [-119.07, 11.44]] {
         let (drop, range, intensity) = if walk.enclosed { LOWER_ACCENT } else { TRACK_ACCENT };
         emit([a, b, ceiling - drop], tint, range, intensity * reach);
-        if walk.enclosed { carpet([x,y], [a,b], 12_000. * reach, &mut emit); }
+        if walk.enclosed { carpet([x,y], [a,b], CARPET_POWER * reach, &mut emit); }
     }
     for [a, b] in [[-116.501, 10.395], [-121.006, 10.390]] {
         emit([a, b, ceiling - 0.35], [255, 220, 178], 2.55, 38. * reach);
@@ -246,7 +256,7 @@ pub(in crate::shoprooms) unsafe fn draw(
             // lamp alone cannot distinguish falloff from a missing draw.
             let point = match mode {
                 "ceiling" => [47.024, 9.439, 12.36],
-                "carpet" => [47.304, 9.45, car::HEIGHT + 0.17],
+                "carpet" => [FORE_RUNNER, 9.45, car::HEIGHT + 0.17],
                 _ => [CABIN_SPOTS[0][0], CABIN_SPOTS[0][1], 12.23 - LOWER_ACCENT.0],
             };
             match mode {
@@ -260,7 +270,7 @@ pub(in crate::shoprooms) unsafe fn draw(
                     };
                     for [a,b] in CABIN_SPOTS {
                         emit([a, b, point[2]], COOL_TRIM, LOWER_ACCENT.1, LOWER_ACCENT.2);
-                        carpet([x,y], [a,b], power, &mut emit);
+                        carpet([x,y], [FORE_RUNNER,b], power, &mut emit);
                     }
                 }
                 "ceiling" | "carpet" => emit(point, [0, 0, 255], 1.75, 18.),
@@ -387,6 +397,21 @@ mod tests {
     }
 
     #[test]
+    fn stair_light_is_visible_from_both_doorways_but_stays_out_of_the_lobby() {
+        let power = |x, y, floor| {
+            let lights = sample(passenger(x, y, floor));
+            assert!(lights.len() <= 4);
+            lights.into_iter().find(|(p, _)| p[0] == CEILING[4][0]).map_or(0., |(_, power)| power)
+        };
+        for (x, y, floor) in [(-107.12, 2.13, 6.53), (-116.21, 1.20, 9.53)] {
+            assert!((76.0..=85.).contains(&power(x, y, floor)));
+        }
+        assert_eq!(power(-112., 1.125, 7.93), 160.);
+        assert_eq!(power(-119., 9., 9.53), 0.);
+        assert_eq!(power(-104., 3.5, 6.53), 0.);
+    }
+
+    #[test]
     fn lights_stay_on_the_same_fixtures_across_the_stairs() {
         let mut walk = passenger(-112., 1.125, 7.93);
         let before = sample(walk);
@@ -412,7 +437,7 @@ mod tests {
                 let height = point[2] - (w.z + PLATE_TOP);
                 if rgb == [62, 115, 255] {
                     assert!(w.enclosed && (height - 0.92).abs() < 0.01);
-                    assert!(range < 2.2 && power > 0. && power <= 12_000.);
+                    assert!(range < 2.2 && power > 0. && power <= CARPET_POWER);
                     return;
                 }
                 assert!(height > 2.2 && power > 0.);
@@ -447,6 +472,21 @@ mod tests {
         walk.riding = false;
         walk.step = [0., -15.];
         assert!(colours(walk).is_empty());
+    }
+
+    #[test]
+    fn forward_carpet_follows_runner_without_moving_the_ceiling_spots() {
+        let mut lamps = vec![];
+        let mut floor = vec![];
+        lobby(passenger(FORE_RUNNER, 13., car::HEIGHT), |[x,y,_], rgb, _, power| {
+            if rgb == COOL_TRIM { lamps.push([x,y]); }
+            if rgb == [62, 115, 255] {
+                assert_eq!(power, CARPET_POWER);
+                floor.push([x,y]);
+            }
+        });
+        assert_eq!(lamps, CABIN_SPOTS);
+        assert_eq!(floor, CABIN_SPOTS.map(|[_,y]| [FORE_RUNNER,y]));
     }
 
     #[test]

@@ -430,6 +430,11 @@ pub(super) fn protected_by<T>(registry: &Mutex<T>, contains: impl FnOnce(&T) -> 
 /// A completed staff or crew task can supply a handle before the maker
 /// claims mission ownership. Keep those actors out of ambient cleanup.
 pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
+    super::rescue::is_medic(ped) || other_mod_actor(ped)
+}
+
+// Called by the response team while it holds its own registry lock.
+pub(super) fn other_mod_actor(ped: [u64; 2]) -> bool {
     ped == [0; 2]
         || is_staff(ped)
         || super::guards::is_mod_actor(ped)
@@ -495,7 +500,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 continue;
             }
             if let Some((_, holder, _)) = st.task.take() {
-                let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                 let mut h = holder;
                 unpin(h.as_mut_ptr());
             }
@@ -534,7 +539,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
                 let status = b.get(0x12).copied().unwrap_or(0);
                 if status == 5 || status == 6 || status == 7 || now > since + 30_000 {
                     let e = [u64_at(&b, 0x28), u64_at(&b, 0x30)];
-                    let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+                    let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
                     let mut h = holder;
                     unpin(h.as_mut_ptr());
                     st.task = None;
@@ -716,7 +721,7 @@ pub(super) unsafe fn ask(image: usize, maker: super::Maker, model: u64, at: [f32
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_PED, &cells)[0] as usize;
             if t != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), t as u64);
             }
             t
@@ -729,7 +734,7 @@ pub(super) unsafe fn ask(image: usize, maker: super::Maker, model: u64, at: [f32
         // As for bodyguards, only poll a Task<Ped> from the Native module.
         let header = super::read_u64(task).unwrap_or(0) as usize;
         if !(maker.native..maker.native.saturating_add(0x400_0000)).contains(&header) {
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             unpin(holder.as_mut_ptr());
             tracing::warn!("staff: unexpected task type for model {model:#x}");
             return None;

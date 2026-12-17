@@ -60,13 +60,19 @@ pub(super) fn reset() {
 // The model origin is the back edge. Only offer the prompt on the
 // clothes side of the wardrobe, within the current home's floor.
 fn wardrobe(home: Option<u32>, pos: [f32; 3]) -> Option<(u32, [f32; 3], [f32; 3])> {
-    let home = home.filter(|&k| crate::shopentry::is_deed(k))?;
+    // Both native and PandaMart homes can have this upgrade. The fixture
+    // lookup respects storage and relocation. The caller verifies ownership,
+    // purchase and the physical model before offering the prompt.
+    let home = home?;
     let (back, heading) = crate::shoprooms::wardrobe_at(home)?;
     let (s, c) = heading.to_radians().sin_cos();
     let front = [back[0] + 0.60 * s, back[1] - 0.60 * c, back[2]];
     let along = (pos[0] - back[0]) * s - (pos[1] - back[1]) * c;
     (along > 0.30
-        && (home != BELVILLE || pos[1] > 2988.35)
+        // The original Belville closet backs onto a kitchen partition.
+        // Its world-space cutoff only applies while it is still there.
+        && (home != BELVILLE || pos[1] > 2988.35
+            || (back[0] + 1438.02).hypot(back[1] - 2989.72) > 0.10)
         && (back[2] - 0.24..=back[2] + 2.16).contains(&pos[2])
         && (pos[0] - front[0]).hypot(pos[1] - front[1]) < 1.35)
         .then_some((home, back, front))
@@ -593,6 +599,20 @@ mod tests {
         assert!(!targeted(false, [0, 1]));
         assert!(targeted(true, [0, 1]));
         assert!(targeted(true, [1, 0]));
+    }
+
+    #[test]
+    fn native_homes_use_their_installed_wardrobe_pose() {
+        for home in [crate::shopentry::VICE_SEVEN_CONDO, 0x2bfc_1c7d] {
+            assert!(!crate::shopentry::is_deed(home));
+            let (at, heading) = crate::shoprooms::wardrobe_at(home).unwrap();
+            let (s, c) = heading.to_radians().sin_cos();
+            let front = [at[0] + s, at[1] - c, at[2] + 1.0];
+            assert_eq!(wardrobe(Some(home), front).map(|v| v.0), Some(home));
+            assert!(wardrobe(None, front).is_none());
+            assert!(wardrobe(Some(home), [at[0] - s, at[1] + c, at[2] + 1.0]).is_none());
+            assert!(wardrobe(Some(home), [front[0], front[1], front[2] + 3.0]).is_none());
+        }
     }
 
     #[test]

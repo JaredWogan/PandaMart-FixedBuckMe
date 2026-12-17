@@ -23,6 +23,10 @@ mod visephone;
 
 const OPEN_SCREEN: Addr = Addr(0x44c_cee0);
 const CLOSE_VIEW: Addr = Addr(0x44c_e460);
+/// PLAYER::VI_GET_PLAYER_CHARACTER_HASH and its answer for Lucia
+/// (shopfitness.rs).
+const PLAYER_CHARACTER: Addr = Addr(0x450_0a90);
+const LUCIA: u32 = 0xd058_819f;
 /// The phone's home screen (runs 224-225).
 pub(crate) const HOME: u32 = 0x5af9_e133;
 /// My Vehicles' screen (run 224).
@@ -33,6 +37,21 @@ static OPEN_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CLOSE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// The screens open, oldest first: (view type, screen hash).
 static STACK: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+/// The home screens open, oldest first, by their view: the title opens a new
+/// one before it closes the old one, and both have the same view type.
+static HOMES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Which of `stack` closes with `view`, of type `kind`: the newest of that
+/// type, but a home screen is found by its view (`homes`, as many as `stack`
+/// has). None: a home screen that is not in `stack` any more.
+fn closing(stack: &[(u64, u32)], homes: &[u64], kind: u64, view: u64) -> Option<usize> {
+    let newest = stack.iter().rposition(|s| s.0 == kind)?;
+    if stack[newest].1 != HOME {
+        return Some(newest);
+    }
+    let nth = homes.iter().rposition(|&h| h == view)?;
+    stack.iter().enumerate().filter(|(_, s)| s.1 == HOME).nth(nth).map(|(i, _)| i)
+}
 
 // Stock UiCallScreen, observed while Pete rings (run 224 and IslandScout).
 // Incoming calls can appear with no phone peek, so track the registration
@@ -129,6 +148,9 @@ struct Context {
     reserved: u32,
 }
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -146,13 +168,13 @@ fn word(at: u64) -> Option<u64> {
     (ok != 0 && got == 8).then_some(v)
 }
 
-extern "C" fn open_screen(context: *mut Context) {
+extern "win64" fn open_screen(context: *mut Context) {
     // SAFETY: the context a native handler is given: two cells.
     let (hash, view) = unsafe { (*(*context).args as u32, *(*context).args.add(1)) };
     opened(hash, view);
     // SAFETY: the handler as it was (the detour's trampoline).
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(OPEN_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(OPEN_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
 }
@@ -163,6 +185,9 @@ fn opened(hash: u32, view: u64) {
     if let Some(kind) = word(view) {
         let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
         stack.push((kind, hash));
+        if hash == HOME {
+            HOMES.lock().unwrap_or_else(|e| e.into_inner()).push(view);
+        }
         if TEST_DND.load(Ordering::Relaxed) {
             if hash == CALL && call_screen(hash, kind.checked_add(0x18).and_then(word)) {
                 CALL_BEGAN.store(crate::shop::now_ms().max(1), Ordering::Release);
@@ -176,13 +201,13 @@ fn opened(hash: u32, view: u64) {
     }
 }
 
-extern "C" fn close_view(context: *mut Context) {
+extern "win64" fn close_view(context: *mut Context) {
     // SAFETY: the context a native handler is given: one cell.
     let view = unsafe { *(*context).args };
     closed(view);
     // SAFETY: as above.
     unsafe {
-        let handler: extern "C" fn(*mut Context) = std::mem::transmute(CLOSE_ORIGINAL.load(Ordering::Acquire));
+        let handler: extern "win64" fn(*mut Context) = std::mem::transmute(CLOSE_ORIGINAL.load(Ordering::Acquire));
         handler(context);
     }
 }
@@ -191,13 +216,19 @@ fn closed(view: u64) {
     crate::phonegrid::closed(view);
     let kind = word(view);
     let mut stack = STACK.lock().unwrap_or_else(|e| e.into_inner());
-    let at = kind.and_then(|kind| stack.iter().rposition(|s| s.0 == kind));
+    let mut homes = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+    let at = kind.and_then(|kind| closing(&stack, &homes, kind, view));
     let now = crate::shop::now_ms();
     let peek = crate::shop::PHONE_PEEK.load(Ordering::Relaxed);
     let live = peek != 0 && now < peek + 2000;
     VEHICLE_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).observe(now, &stack, at.filter(|_| live));
     if let Some(at) = at {
         let (_, hash) = stack.remove(at);
+        if hash == HOME
+            && let Some(i) = homes.iter().rposition(|&h| h == view)
+        {
+            homes.remove(i);
+        }
         if hash == CALL { disarm_call("closed"); }
         tracing::info!("phone page: screen {hash:#010x} closed ({} open)", stack.len());
     }
@@ -213,6 +244,9 @@ pub(crate) fn share_with_vise() -> bool {
         Ok("1") => true,
         Ok("0") => false,
         _ => {
+            #[cfg(target_os = "linux")]
+            use larp_loader::win::{GetModuleHandleW};
+            #[cfg(windows)]
             unsafe extern "system" {
                 fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
             }
@@ -266,18 +300,25 @@ pub(crate) fn install_shared(image: usize) {
 /// The interpreter still invokes each original game handler exactly once,
 /// including any VISE phone registration or notification processing.
 /// Do not format strings, query the resolver or allocate on unrelated calls.
-extern "C" fn phone_event(ctx: *mut Context, handler: usize) {
+extern "win64" fn phone_event(ctx: *mut Context, handler: usize) {
     // SAFETY: this is the live script call on its original thread. Access
     // arguments only for known phone calls with enough input cells.
     unsafe {
-        let original: extern "C" fn(*mut Context) = std::mem::transmute(handler);
-        let Some(c) = SHARED.get() else { return original(ctx) };
+        let original: extern "win64" fn(*mut Context) = std::mem::transmute(handler);
+        let Some(c) = SHARED.get() else {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
+            return original(ctx);
+        };
         if handler != c.peek && handler != c.open && handler != c.close && handler != c.clear && handler != c.text {
-            original(ctx);
+            {
+                let _in_script = crate::shoprooms::enter_script_dispatch();
+                original(ctx);
+            }
             crate::shoprooms::ship_poll(handler);
             return;
         }
         if ctx.is_null() || (*ctx).args.is_null() || (*ctx).argc < 1 {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
             return original(ctx);
         }
         let (args, argc) = ((*ctx).args, (*ctx).argc);
@@ -293,7 +334,10 @@ extern "C" fn phone_event(ctx: *mut Context, handler: usize) {
             read_slot = crate::phonegrid::on_text(argc, args);
         }
         let phone = handler == c.peek && crate::shop::peek_channel(first as u32);
-        original(ctx);
+        {
+            let _in_script = crate::shoprooms::enter_script_dispatch();
+            original(ctx);
+        }
         if phone {
             crate::shop::on_phone_event((*ctx).argc, (*ctx).args, (*ctx).results);
             // Pages may change without reopening the phone.
@@ -368,8 +412,17 @@ mod tests {
     }
 
     #[test]
+    fn an_old_home_screen_closes_under_the_new_one() {
+        let open = [(1, HOME), (2, 42), (1, HOME)];
+        assert_eq!(closing(&open, &[0x10, 0x20], 1, 0x10), Some(0));
+        assert_eq!(closing(&open, &[0x10, 0x20], 1, 0x20), Some(2));
+        assert_eq!(closing(&open, &[0x10, 0x20], 2, 0x30), Some(1));
+        assert_eq!(closing(&open[1..], &[0x20], 1, 0x10), None); // forgotten while the phone was away
+    }
+
+    #[test]
     fn shared_observer_forwards_unrelated_calls_and_short_frames_once() {
-        extern "C" fn record(frame: *mut Context) {
+        extern "win64" fn record(frame: *mut Context) {
             // SAFETY: this test supplies a live frame with one writable result.
             unsafe { *(*frame).results += 1 };
         }
@@ -404,11 +457,17 @@ pub(crate) fn install(image: usize) {
     crate::phonegrid::install_focus(image);
 }
 
+/// On PengVIn's tick: what VISE takes from a mod only there.
+#[cfg(target_os = "linux")]
+pub(crate) fn host_tick() {
+    visephone::host_tick(crate::shop::now_ms());
+}
+
 /// On the shop's hook, often: the page the phone shows, given to the menu
 /// when it changes. The phone is away when its UI events have not been
 /// read for 2 s (after 5 s more every screen is taken as closed, in case
 /// a close was missed), or when its home screen is not open.
-pub(crate) fn tick() {
+pub(crate) fn tick(image: usize) {
     let now = crate::shop::now_ms();
     let peek = crate::shop::PHONE_PEEK.load(Ordering::Relaxed);
     // (2 s: a purchase's hitch held the UI events back 0.8 s once and
@@ -421,6 +480,8 @@ pub(crate) fn tick() {
         }
         if !out && peek != 0 && now > peek + 7000 && !stack.is_empty() {
             discard_stale_apps(&mut stack, test_call_age());
+            // Only a call can be left, never a home screen.
+            HOMES.lock().unwrap_or_else(|e| e.into_inner()).clear();
             if stack.is_empty() { disarm_call("registration lost"); }
         }
         match stack.iter().rposition(|s| s.1 == HOME) {
@@ -433,6 +494,12 @@ pub(crate) fn tick() {
     let (screen, launch) = visephone::tick(now, screen);
     if menu::screen() != screen {
         tracing::info!("phone page: now {screen:?}");
+        if screen == Screen::Home {
+            // SAFETY: the shop's hook runs on a script thread; it only reads.
+            let who = unsafe { crate::shop::call(image + PLAYER_CHARACTER, &[0])[0] } as u32;
+            tracing::info!("phone page: the phone of {who:#010x}");
+            menu::set_lucia(who == LUCIA);
+        }
         menu::set_screen(screen);
     }
     if let Some(id) = launch {

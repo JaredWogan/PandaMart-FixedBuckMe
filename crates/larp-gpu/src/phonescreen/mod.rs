@@ -12,8 +12,10 @@
 
 mod page;
 mod png;
+mod text;
 
-pub use page::{Page, Row, RowKind};
+pub use page::{Page, Row, RowKind, Showroom, panda_icon_png};
+static FURNITURE_PHOTOS: &[&[u8]] = &[];
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -236,41 +238,7 @@ pub fn request_dump(name: &str) {
 
 /// Writes RGBA rows (`w` x `h`) as an RGB PNG.
 fn write_png(path: &std::path::Path, w: u32, h: u32, px: &[[u8; 4]]) {
-    fn crc(bytes: &[u8]) -> u32 {
-        let mut c = !0u32;
-        for &b in bytes {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
-            }
-        }
-        !c
-    }
-    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend((data.len() as u32).to_be_bytes());
-        let start = out.len();
-        out.extend(kind);
-        out.extend(data);
-        let c = crc(&out[start..]);
-        out.extend(c.to_be_bytes());
-    }
-    let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
-    for y in 0..h as usize {
-        raw.push(0);
-        for p in &px[y * w as usize..(y + 1) * w as usize] {
-            raw.extend_from_slice(&p[..3]);
-        }
-    }
-    let mut z = vec![0u8; zlib_rs::compress_bound(raw.len())];
-    let (idat, _) = zlib_rs::compress_slice(&mut z, &raw, zlib_rs::DeflateConfig::new(6));
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut head = Vec::new();
-    head.extend(w.to_be_bytes());
-    head.extend(h.to_be_bytes());
-    head.extend([8, 2, 0, 0, 0]);
-    chunk(&mut png, b"IHDR", &head);
-    chunk(&mut png, b"IDAT", idat);
-    chunk(&mut png, b"IEND", &[]);
+    let png = png::encode(w, h, px, false);
     if let Err(e) = std::fs::write(path, png) {
         tracing::warn!("phone screen: {} not written: {e}", path.display());
     }

@@ -56,6 +56,9 @@ const THIS_THREAD: Addr = Addr(0x446_8ff0);
 const GET_ENTITY_COORDS: Addr = Addr(0x3c0_9d00);
 const NATIVES: [(Addr, u64); 10] = [CREATE_PROMPT, ADD_PROMPT_FLAG, ADD_ACTION_FLAG, PROGRESS, GET_ACTION, SET_ACTION_TEXT, REMOVE_PROMPT, SHOW_OBJECTIVE, PRINT_OBJECTIVE, CLEAR_OBJECTIVE];
 
+#[cfg(target_os = "linux")]
+use larp_loader::win::{GetCurrentProcess, ReadProcessMemory};
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn ReadProcessMemory(process: isize, at: usize, to: *mut u8, len: usize, read: *mut usize) -> i32;
@@ -108,15 +111,15 @@ struct TextObject {
     text: [u8; 512],
 }
 
-type TextFn = extern "C" fn(*const TextObject, u32) -> *const u8;
+type TextFn = extern "win64" fn(*const TextObject, u32) -> *const u8;
 
-extern "C" fn text_of(object: *const TextObject, _flag: u32) -> *const u8 {
+extern "win64" fn text_of(object: *const TextObject, _flag: u32) -> *const u8 {
     // SAFETY: only ever called on a TextObject made by `with_text`, while
     // it lives (the title copies the string inside the native call).
     unsafe { (*object).text.as_ptr() }
 }
 
-extern "C" fn no_text(_object: *const TextObject, _flag: u32) -> *const u8 {
+extern "win64" fn no_text(_object: *const TextObject, _flag: u32) -> *const u8 {
     std::ptr::null()
 }
 
@@ -574,7 +577,7 @@ unsafe fn step(h: &mut Hud) {
                     if prompt != 0 {
                         call(image + ADD_PROMPT_FLAG.0, &[u64::from(prompt), PROMPT_FLAG]);
                         let action = call(image + GET_ACTION.0, &[u64::from(prompt), ACTION])[0] as u32;
-                        with_text(&short(text), |v| call(image + SET_ACTION_TEXT.0, &[u64::from(action), v]));
+                        with_text(&larp_i18n::tr(&short(text)), |v| call(image + SET_ACTION_TEXT.0, &[u64::from(action), v]));
                         for f in ACTION_FLAGS {
                             call(image + ADD_ACTION_FLAG.0, &[u64::from(action), f]);
                         }
@@ -596,7 +599,7 @@ unsafe fn step(h: &mut Hud) {
                 if let Some(s) = h.shown.as_mut() {
                     if s.text != text {
                         if short(&s.text) != short(text) {
-                            with_text(&short(text), |v| call(image + SET_ACTION_TEXT.0, &[u64::from(s.action), v]));
+                            with_text(&larp_i18n::tr(&short(text)), |v| call(image + SET_ACTION_TEXT.0, &[u64::from(s.action), v]));
                         }
                         s.text = text.to_owned();
                     }
@@ -681,6 +684,19 @@ unsafe fn vehicle_near(h: &mut Hud, pos: [f32; 3]) -> bool {
     near
 }
 
+/// The line as the title shows it: a notice through the catalogue, a lift
+/// prompt through the same table. The English line stays the key.
+fn shown(text: &str) -> String {
+    match text.strip_prefix("Hold Y") {
+        Some(rest) => {
+            let line = format!("Hold Y   {}", rest.trim());
+            let tr = larp_i18n::tr(&line);
+            if tr == line { text.to_owned() } else { tr }
+        }
+        None => larp_i18n::tr(text),
+    }
+}
+
 /// A line that only tells goes on the title's objective line, unless the
 /// title shows an objective of its own now: then larp's panel shows it.
 ///
@@ -688,10 +704,13 @@ unsafe fn vehicle_near(h: &mut Hud, pos: [f32; 3]) -> bool {
 /// As `shop::call`.
 unsafe fn tell(h: &mut Hud, text: &str) -> bool {
     let image = h.image;
+    let actionable = text.starts_with("Hold Y");
+    let text = shown(text);
+    let text = text.as_str();
     // The objective fades after five seconds. Refresh an actionable hold
     // while the driver waits, still yielding to the game's own objective.
     if h.told.as_ref().is_some_and(|t| {
-        t.0 == text && (!text.starts_with("Hold Y") || t.1.elapsed() < Duration::from_millis(TOLD_MS - 1000))
+        t.0 == text && (!actionable || t.1.elapsed() < Duration::from_millis(TOLD_MS - 1000))
     }) {
         return true;
     }

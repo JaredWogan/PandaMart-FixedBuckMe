@@ -23,6 +23,9 @@ const ROW: f32 = 1.850586;
 const TOP: f32 = 1.03;
 const FLOAT_TOP: f32 = 0.395508;
 
+/// Seaward edge of the three spans and three pontoon rows.
+pub(crate) const PIER_END: [f32; 3] = [DOCK[0], DOCK[1] - 3.0 * STEP - 3.0 * ROW, TOP];
+
 /// Restrict owner cleanup at sea to the actual gangway and pontoon decks.
 /// NPC positions are near waist height. Swimmers and boats passing beside
 /// the pier are outside this volume.

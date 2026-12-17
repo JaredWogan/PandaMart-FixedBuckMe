@@ -438,9 +438,14 @@ unsafe fn step(image: usize, handler: usize, now: u64) {
         let spot = home.and_then(|key| {
             SPOTS
                 .iter()
-                .filter(|s| s.0 == key && (pos[2] - s.2[2]).abs() < 2.2 && (s.3.is_empty() || crate::shoprooms::has_fixture(key, s.3)))
-                // (A bed spot is in his home: sleep and save.)
-                .map(|s| (((pos[0] - s.2[0]).powi(2) + (pos[1] - s.2[1]).powi(2)).sqrt(), s.1, s.1 == Kind::Bed, s.2))
+                .filter(|s| s.0 == key && (s.3.is_empty() || crate::shoprooms::has_fixture(key, s.3)))
+                .filter_map(|s| {
+                    // A stored upgrade has no eat prompt. Leave the fixed
+                    // kitchen and ship appliances at their authored spots.
+                    let at = if s.3 == "fridge" { crate::shoprooms::fridge_at(key)? } else { s.2 };
+                    ((pos[2] - at[2]).abs() < 2.2)
+                        .then(|| ((pos[0] - at[0]).hypot(pos[1] - at[1]), s.1, s.1 == Kind::Bed, at))
+                })
                 .filter(|s| s.0 < NEAR)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         });
@@ -803,12 +808,16 @@ static BEDS: std::sync::LazyLock<(std::collections::HashSet<u64>, std::collectio
 /// The last bed scan: when the next is due, what it found.
 static SCAN: Mutex<(u64, Option<(u64, [f32; 3], bool)>)> = Mutex::new((0, None));
 
+fn bed_offer(in_home: bool, marked: bool) -> Option<bool> {
+    // A native marker stays present while its action prompt flickers.
+    (in_home || !marked).then_some(in_home)
+}
+
 /// A bed within reach of the player on foot, roughly in front of him, when
 /// he may sleep (not wanted, not in a fight, the game offering nothing of
 /// its own there): its flat distance and whether it is his (in a home he
-/// came into through its door, or marked by the game's own bed marker, the
-/// story's safehouses). One pool pass a second; four a second while a bed
-/// is near.
+/// came into through its door). The story safehouses have their own sleep
+/// prompt. One pool pass a second; four a second while a bed is near.
 ///
 /// # Safety
 /// As `call`.
@@ -826,9 +835,9 @@ unsafe fn bed_near(image: usize, me: [u64; 2], pos: [f32; 3], now: u64, in_home:
                     let d = |p: [f32; 3]| (p[0] - pos[0]).powi(2) + (p[1] - pos[1]).powi(2);
                     d(a.1).total_cmp(&d(b.1))
                 });
-                best.map(|(model, at)| {
+                best.and_then(|(model, at)| {
                     let marked = !crate::shoprooms::objects_near(image, at, 3.0, marks).is_empty();
-                    (model, at, in_home || marked)
+                    bed_offer(in_home, marked).map(|owned| (model, at, owned))
                 })
             };
             if found.is_some() != scan.1.is_some() {
@@ -1067,6 +1076,26 @@ unsafe fn act(image: usize, me: [u64; 2], kind: Kind) -> String {
 #[cfg(test)]
 mod alarm_tests {
     use super::{clock_text, minutes_to};
+
+    #[test]
+    fn a_story_bed_keeps_its_native_prompt_outside_owned_homes() {
+        assert_eq!(super::bed_offer(false, true), None);
+        assert_eq!(super::bed_offer(false, false), Some(false));
+        assert_eq!(super::bed_offer(true, true), Some(true));
+        assert_eq!(super::bed_offer(true, false), Some(true));
+    }
+
+    #[test]
+    fn every_paid_fridge_has_its_own_interaction_on_the_original_floor() {
+        let mut checked = 0;
+        for &(home, _, at, group) in super::SPOTS {
+            if group != "fridge" { continue; }
+            let actual = crate::shoprooms::fridge_at(home).expect("missing fridge fixture");
+            assert!(actual.iter().zip(at).all(|(&a, b)| (a - b).abs() < 0.002));
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+    }
 
     #[test]
     fn clock_text_is_twelve_hour() {

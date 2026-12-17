@@ -68,12 +68,7 @@ const IS_MISSION_ENTITY: Addr = Addr(0x3c0_d820);
 const SET_MISSION_ENTITY: Addr = Addr(0x3c1_2f00);
 const DELETE_VEHICLE: Addr = Addr(0x4a8_0530);
 const DELETE_PED: Addr = Addr(0x4bc_9280);
-/// PATH (vise's table): the GPS route's points (slot) and point (slot,
-/// out vector, index); the closest road node with its heading (vector, out
-/// vector, out heading, node type); a node's properties (vector, out density,
-/// out flags). For the side roads of Clear the road (part b, not built yet).
-const ROUTE_POINTS: Addr = Addr(0x3c0_c0f0);
-const ROUTE_POINT: Addr = Addr(0x3c0_c090);
+/// Closest road node with heading, and properties of that node.
 const CLOSEST_NODE_HEADING: Addr = Addr(0x445_dbe0);
 const NODE_PROPERTIES: Addr = Addr(0x445_f610);
 
@@ -143,7 +138,11 @@ const SET_REL: Addr = Addr(0x4bd_a5d0);
 const REL_PLAYER_ALLY: u32 = 0xa448_ef1c;
 /// _0xCC532654BF7AE433 (CptnTrainer's IS_PED_A_COP; ped 2) -> bool.
 const IS_PED_A_COP: Addr = Addr(0x3e8_c080);
-const MAX_BLOCKS: usize = 8;
+const IS_A_PLAYER: Addr = Addr(0x4bc_fb50);
+const DEAD_OR_DYING: Addr = Addr(0x4bd_0030);
+const CLEAR_NOW: Addr = Addr(0x44b_d5c0);
+const SET_ROTATION: Addr = Addr(0x3c1_4d00);
+const MAX_BLOCKS: usize = 20;
 /// VI_CREATE_VEHICLE_ASYNC as the cruise ship's boat is made (shopcruise.rs).
 const CREATE_VEHICLE: Addr = Addr(0x4a8_0260);
 const VEHICLE_TASK: u64 = 0xb160_382e_3f59_ff92;
@@ -159,18 +158,50 @@ const DOORS_LOCKED: Addr = Addr(0x4a9_2fe0);
 /// GET_VEHICLE_CLASS_FROM_NAME (model): logged once (18: emergency).
 const CLASS_FROM_NAME: Addr = Addr(0x4a8_6280);
 
-/// The cars across the side roads: where they go (place, heading), those
-/// made, the one being made, the next spot, and whether the road is kept.
+type Point = [f32; 3];
+type Spot = (Point, f32, [f32; 4]);
+type Handle = [u64; 2];
+// Tasks identify their actual placement. A turn can retire it before the
+// async creation finishes, or a failed spawn can leave a gap in the row.
+type Pending = (usize, [u64; 4], u64, Spot);
+
+#[derive(Clone, Copy)]
+struct Post {
+    spot: Spot,
+    secondary: bool,
+    car: Handle,
+    officer: Handle,
+    retry: u64,
+    grounded: bool,
+    missed: u8,
+    // Sampled before the planner can release or redirect either member.
+    // The assigned post is still the identity for pending spawn requests.
+    live: Option<(Point, Point)>,
+}
+
+impl Post {
+    fn complete(&self) -> bool { self.car != [0; 2] && self.officer != [0; 2] }
+
+    fn observed(&self) -> Spot {
+        let Some((car, [x, y, z])) = self.live else { return self.spot };
+        (car, self.spot.1, [x, y, z, self.spot.2[3]])
+    }
+
+    fn displaced(&self, car: Point, officer: Point) -> bool {
+        let (at, _, [x, y, z, _]) = self.spot;
+        flat(car, at) > 3. || (car[2] - at[2]).abs() > 3.
+            || flat(officer, [x, y, z]) > 4. || (officer[2] - z).abs() > 3.
+    }
+}
+
 struct Blocks {
     model: u64,
-    /// Each car's place and heading, and its officer's place and heading.
-    spots: Vec<([f32; 3], f32, [f32; 4])>,
-    cars: Vec<[u64; 2]>,
-    task: Option<(usize, [u64; 4], u64)>,
-    next: usize,
-    officers: Vec<[u64; 2]>,
-    otask: Option<(usize, [u64; 4], u64)>,
-    onext: usize,
+    posts: Vec<Post>,
+    plan: Option<Plan>,
+    view: Option<View>,
+    report: Option<(usize, usize, usize)>,
+    task: Option<Pending>,
+    otask: Option<Pending>,
     /// The game's own patrol cars near him when the road was bought, moved
     /// onto the nearest spots (their police look is real); riot vans for the
     /// rest.
@@ -178,10 +209,22 @@ struct Blocks {
     active: bool,
 }
 
-static BLOCKS: Mutex<Blocks> = Mutex::new(Blocks { model: 0, spots: Vec::new(), cars: Vec::new(), task: None, next: 0, officers: Vec::new(), otask: None, onext: 0, borrowed: Vec::new(), active: false });
+static BLOCKS: Mutex<Blocks> = Mutex::new(Blocks { model: 0, posts: Vec::new(), plan: None, view: None, report: None, task: None, otask: None, borrowed: Vec::new(), active: false });
+
+pub(super) fn patrols_drained() -> bool {
+    BLOCKS.try_lock().is_ok_and(|b| !b.active && b.posts.is_empty() && b.plan.is_none()
+        && b.borrowed.is_empty() && b.task.is_none() && b.otask.is_none())
+}
+
+impl Blocks {
+    fn counts(&self) -> (usize, usize) {
+        (self.posts.iter().filter(|p| p.car != [0; 2]).count(),
+         self.posts.iter().filter(|p| p.officer != [0; 2]).count())
+    }
+}
 
 pub(super) fn is_mod_actor(ped: [u64; 2]) -> bool {
-    super::staff::protected_by(&BLOCKS, |blocks| blocks.officers.contains(&ped))
+    ped != [0; 2] && super::staff::protected_by(&BLOCKS, |b| b.posts.iter().any(|p| p.officer == ped))
 }
 
 fn f(v: f32) -> u64 {
@@ -244,7 +287,7 @@ pub(crate) fn ship_hold(on: bool) {
 }
 /// LO_MISSION_DEFAULT_PISTOL.
 const PISTOL_LOADOUT: u32 = 0x8db3_5c42;
-const IN_ANY_VEHICLE: Addr = Addr(0x4bf_5e90);
+pub(super) const IN_ANY_VEHICLE: Addr = Addr(0x4bf_5e90);
 const VEHICLE_USING: Addr = Addr(0x4bf_5050);
 
 /// Clearing the road to a marker `metres` away: $5,000 and $10 a metre,
@@ -336,6 +379,9 @@ struct State {
     road: Option<(Instant, [f32; 3], i32)>,
     removed: u32,
     sweep_at: Instant,
+    last_sweep: Option<Point>,
+    recent_road: Vec<Point>,
+    reserve_phase: u8,
     marks: Vec<(String, u64, bool)>,
     probes: Vec<(String, u64, bool)>,
     arms: Vec<(String, u64, bool)>,
@@ -371,6 +417,9 @@ impl State {
             road: None,
             removed: 0,
             sweep_at: Instant::now(),
+            last_sweep: None,
+            recent_road: Vec::new(),
+            reserve_phase: 0,
             marks: parse("LARP_BRIBES_WAYPOINT").into_iter().map(|(a, t)| (a, t, false)).collect(),
             probes: parse("LARP_BRIBES_PROBE").into_iter().map(|(a, t)| (a, t, false)).collect(),
             arms: parse("LARP_BRIBES_ARM").into_iter().map(|(a, t)| (a, t, false)).collect(),
@@ -431,38 +480,44 @@ pub(crate) fn live() -> Vec<(u32, menu::Live)> {
         price: price.map(|p| money(i64::from(p))),
         ..Default::default()
     };
-    let stars_line = |n: i32| if n <= 0 { "Wanted level: none.".to_owned() } else { format!("Wanted level: {n} {}.", if n == 1 { "star" } else { "stars" }) };
+    let stars_line = |n: i32| {
+        if n <= 0 {
+            larp_i18n::tr("Wanted level: none.")
+        } else {
+            larp_i18n::tr_n("Wanted level: 1 star.", "Wanted level: {0} stars.", n as u64, &[])
+        }
+    };
     let clear = if s.stars <= 0 {
         off("Clear wanted level", "Not wanted", "You are not wanted.", Some(clear_price(1)))
     } else if s.objective {
         off("Clear wanted level", "Not now", "Not during a mission.", Some(clear_price(s.stars)))
     } else {
         let p = clear_price(s.stars);
-        menu::Live { button: Some(format!("Pay {}", money(i64::from(p)))), price: Some(money(i64::from(p))), lines: vec![stars_line(s.stars)], ..Default::default() }
+        menu::Live { button: Some(larp_i18n::tr_args("Pay {0}", &[&money(i64::from(p))])), price: Some(money(i64::from(p))), lines: vec![stars_line(s.stars)], ..Default::default() }
     };
     let look = match s.look {
         Some((end, _)) => {
             let left = end.saturating_duration_since(Instant::now()).as_secs();
-            menu::Live { button: Some("Police look away".into()), price: Some(money(i64::from(look_price()))), disabled: true, tag: Some("Active".into()), lines: vec![format!("Time left: {}:{:02}.", left / 60, left % 60)], ..Default::default() }
+            menu::Live { button: Some("Police look away".into()), price: Some(money(i64::from(look_price()))), disabled: true, tag: Some("Active".into()), lines: vec![larp_i18n::tr_args("Time left: {0}:{1}.", &[&(left / 60).to_string(), &format!("{:02}", left % 60)])], ..Default::default() }
         }
         None if s.stars > 0 => off("Police look away", "Wanted", "Clear your wanted level first.", Some(look_price())),
         None if s.road.is_some() => off("Police look away", "Not now", "The road is already clear: the police ignore you.", Some(look_price())),
         None if s.objective => off("Police look away", "Not now", "Not during a mission.", Some(look_price())),
-        None => menu::Live { button: Some(format!("Pay {}", money(i64::from(look_price())))), price: Some(money(i64::from(look_price()))), ..Default::default() },
+        None => menu::Live { button: Some(larp_i18n::tr_args("Pay {0}", &[&money(i64::from(look_price()))])), price: Some(money(i64::from(look_price()))), ..Default::default() },
     };
     let price = road_price(s.distance);
-    let to_marker = format!("To your marker: {}.", distance_text(s.distance));
+    let to_marker = larp_i18n::tr_args("To your marker: {0}.", &[&distance_text(s.distance)]);
     let road = match (s.road, s.waypoint) {
         (Some((end, _, _)), _) => {
             let left = end.saturating_duration_since(Instant::now()).as_secs();
-            menu::Live { button: Some("Clear the road".into()), disabled: true, tag: Some("Active".into()), lines: vec![format!("Time left: {}:{:02}.", left / 60, left % 60), to_marker], ..Default::default() }
+            menu::Live { button: Some("Clear the road".into()), disabled: true, tag: Some("Active".into()), lines: vec![larp_i18n::tr_args("Time left: {0}:{1}.", &[&(left / 60).to_string(), &format!("{:02}", left % 60)]), to_marker], ..Default::default() }
         }
         (None, None) => off("Clear the road", "No marker", "Set a waypoint on the map first.", None),
         (None, Some(_)) if s.distance < road_min() => off("Clear the road", "Too close", &too_close(), None),
         (None, Some(_)) if s.stars > 0 => off("Clear the road", "Wanted", "Clear your wanted level first.", Some(price)),
         (None, Some(_)) if s.look.is_some() => off("Clear the road", "Not now", "The police are already looking away.", Some(price)),
         (None, Some(_)) if s.objective => off("Clear the road", "Not now", "Not during a mission.", Some(price)),
-        (None, Some(_)) => menu::Live { button: Some(format!("Pay {}", money(i64::from(price)))), price: Some(money(i64::from(price))), lines: vec![to_marker], ..Default::default() },
+        (None, Some(_)) => menu::Live { button: Some(larp_i18n::tr_args("Pay {0}", &[&money(i64::from(price))])), price: Some(money(i64::from(price))), lines: vec![to_marker], ..Default::default() },
     };
     vec![(CLEAR, clear), (LOOK, look), (ROAD, road)]
 }
@@ -563,7 +618,7 @@ pub(crate) fn tick(image: usize, original: usize) {
                 }
             }
         }
-        // LARP_BRIBES_PROBE=route@w<s>: the GPS route, its side roads, the
+        // LARP_BRIBES_PROBE=route@w<s>: the marker, its side roads, the
         // vehicles near (part b's reading).
         if let Some(n) = s.probes.iter().position(|m| !m.2 && crate::shopgoto::due(m.1, now)) {
             s.probes[n].2 = true;
@@ -592,7 +647,12 @@ pub(crate) fn tick(image: usize, original: usize) {
                 }
                 if Instant::now() >= s.sweep_at {
                     s.sweep_at = Instant::now() + Duration::from_millis(500);
-                    s.removed += sweep(image, [me[0], me[1]], pos, to);
+                    let previous = s.last_sweep.replace(pos);
+                    s.reserve_phase = if previous.is_some_and(|last| flat(last, pos) < 2.) {
+                        (s.reserve_phase + 1) % 16
+                    } else { 0 };
+                    record_road(&mut s.recent_road, pos);
+                    s.removed += sweep(image, [me[0], me[1]], pos, to, previous, s.reserve_phase, &s.recent_road);
                 }
             }
         }
@@ -689,7 +749,7 @@ pub(crate) fn tick(image: usize, original: usize) {
             s.job = None;
             if !o.charged() {
                 tracing::warn!("bribes: {job:?} not paid: {o:?}");
-                menu::status(format!("Not paid: {}. Nothing was taken.", o.why()));
+                menu::status_args("Not paid: {0}. Nothing was taken.", &[&o.why()]);
                 return;
             }
             match job {
@@ -781,7 +841,7 @@ pub(crate) fn tick(image: usize, original: usize) {
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
         match crate::shopmoney::start(image, inventory, Ask::Charge(price), "a bribe") {
             Ok(ticket) => s.job = Some((ticket, job)),
-            Err(why) => menu::status(format!("Not paid. {why}")),
+            Err(why) => menu::status_args("Not paid. {0}", &[&why]),
         }
     }
 }
@@ -831,6 +891,9 @@ unsafe fn start_road(image: usize, me: [u64; 2], s: &mut State) {
         let secs = ((s.distance / cfg::get(K::ROAD_TIME_SPEED) as f32) as u64 + cfg::int(K::ROAD_TIME_SECONDS) as u64).min(cfg::int(K::ROAD_TIME_MOST) as u64 * 60);
         s.road = Some((Instant::now() + Duration::from_secs(secs), to, ceiling));
         s.removed = 0;
+        s.sweep_at = Instant::now();
+        s.last_sweep = None;
+        s.recent_road.clear();
         let pos = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
         // (LARP_BRIBES_ROAD_MODEL=lowline: a test of the lowline's presets.)
         let model = match super::switch("LARP_BRIBES_ROAD_MODEL").as_deref() {
@@ -842,151 +905,748 @@ unsafe fn start_road(image: usize, me: [u64; 2], s: &mut State) {
         if model == LOWLINE {
             learn_police_items(image, pos);
         }
-        let spots = side_roads(image, pos, to);
         let borrowed = if model == RIOT || model == 1 { patrol_cars_near(image, pos) } else { Vec::new() };
-        tracing::info!("bribes: {} side roads to close: {}", spots.len(), spots.iter().map(|(a, h, _)| format!("({:.0} {:.0} {:.0}) facing {:.0}", a[0], a[1], a[2], h)).collect::<Vec<_>>().join(", "));
         let mut b = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        b.spots = spots;
+        // Only publish a plan after the first real survey.
+        b.plan = None;
+        b.view = None;
+        b.report = None;
         b.borrowed = borrowed;
         b.model = model;
-        b.next = 0;
-        b.onext = 0;
         b.active = true;
         tracing::info!("bribes: the road to ({:.0} {:.0}) kept clear for up to {secs} s ({:.0} m); the wanted ceiling was {ceiling}", to[0], to[1], s.distance);
         s.say("The road to your marker is clear.".to_owned());
     }
 }
 
-/// The side roads along the line to the marker: the line every 30 m moved
-/// to its closest road node; at each node, 20 m to each side, the closest
-/// node: a side road when it is within 10 m of that point, 12 m or more from
-/// the route's node and square to the route within 60 degrees (run 775: the
-/// cross streets 1-5 m off, the route itself 20 m off where there is none).
-/// A car's place: 12 m into the side road, across it. The nearest 8 along
-/// the way, none within 10 m of him.
-///
-/// # Safety
-/// As `call`, on the hook's script thread.
-unsafe fn side_roads(image: usize, pos: [f32; 3], to: [f32; 3]) -> Vec<([f32; 3], f32, [f32; 4])> {
-    let closest_h = |at: [f32; 3]| -> Option<([f32; 3], f32)> {
-        let q = place(at);
-        let mut node = [0u64; 4];
-        let mut heading = [0f32; 4];
-        // SAFETY: by contract; out buffers of 32 bytes.
-        let found = unsafe { call(image + CLOSEST_NODE_HEADING, &[q[0], q[1], node.as_mut_ptr() as u64, heading.as_mut_ptr() as u64, 1])[0] & 0xff != 0 };
-        found.then(|| (unplace(&node), heading[0]))
-    };
-    let closest = |at: [f32; 3]| closest_h(at).map(|n| n.0);
-    let flat = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
-    let (dx, dy) = (to[0] - pos[0], to[1] - pos[1]);
-    let len = (dx * dx + dy * dy).sqrt();
-    // (Every 10 m: a junction is not missed between two samples.)
-    let steps = ((len / 10.0) as usize).clamp(1, 200);
-    let mut nodes: Vec<[f32; 3]> = Vec::new();
-    for k in 0..=steps {
-        let t = k as f32 / steps as f32;
-        if let Some(n) = closest([pos[0] + dx * t, pos[1] + dy * t, pos[2] + (to[2] - pos[2]) * t]) {
-            if nodes.last().is_none_or(|l| flat(*l, n) > 5.0) {
-                nodes.push(n);
-            }
-        }
-    }
-    let (ux, uy) = (dx / len.max(1.0), dy / len.max(1.0));
-    // The route's heading (0 north, 90 west).
-    let route_h = (-ux).atan2(uy).to_degrees();
-    let mut spots: Vec<([f32; 3], f32, [f32; 4], f32)> = Vec::new();
-    // Why the probes were turned down: far from the probe, near the route,
-    // not level, not square; and the headings of the square ones' neighbours.
-    let mut why = [0u32; 4];
-    for node in nodes.iter().copied() {
-        for side in [-1.0f32, 1.0] {
-            // Out from the route at 18, 26, 34 and 42 m (run 852: on the divided
-            // boulevard 25 m out was still the boulevard): the first node that
-            // runs square to the route and is level with this point is the
-            // cross street; the car stands on it, across it.
-            // (Run 853: the native's heading reads about 0 for every node, so
-            // a cross street is told by its shape: 8 m further out the
-            // closest node is another one, further out, level with this one.)
-            let out = |p: [f32; 3]| (p[0] - node[0]) * uy * side - (p[1] - node[1]) * ux * side;
-            let level = |p: [f32; 3]| ((p[0] - node[0]) * ux + (p[1] - node[1]) * uy).abs();
-            for d in [18.0f32, 26.0, 34.0, 42.0] {
-                let probe = [node[0] + uy * d * side, node[1] - ux * d * side, node[2]];
-                let Some(np) = closest(probe) else { continue };
-                if flat(np, probe) > 8.0 {
-                    why[0] += 1;
-                    continue;
-                }
-                if out(np) < 12.0 {
-                    why[1] += 1;
-                    continue;
-                }
-                if level(np) > 10.0 {
-                    why[2] += 1;
-                    continue;
-                }
-                let further = [node[0] + uy * (d + 8.0) * side, node[1] - ux * (d + 8.0) * side, node[2]];
-                let goes_on = closest(further).is_some_and(|n2| flat(n2, np) > 4.0 && out(n2) > out(np) + 5.0 && level(n2) <= 10.0);
-                if !goes_on {
-                    why[3] += 1;
-                    continue;
-                }
-                let nh = route_h + 90.0;
-                if flat(np, pos) >= 10.0 && !spots.iter().any(|(o, _, _, _)| flat(*o, np) < 20.0) {
-                    let along_route = (np[0] - pos[0]) * ux + (np[1] - pos[1]) * uy;
-                    // The officer 3 m from the car toward the route, facing out
-                    // along the side street.
-                    let (ox, oy) = ((node[0] - np[0]) / flat(np, node), (node[1] - np[1]) / flat(np, node));
-                    let officer = [np[0] + ox * 3.0, np[1] + oy * 3.0, np[2], ox.atan2(-oy).to_degrees().rem_euclid(360.0)];
-                    spots.push((np, (nh + 90.0).rem_euclid(360.0), officer, along_route));
-                }
-                break;
-            }
-        }
-    }
-    tracing::info!("bribes: side roads: {} route nodes (route heading {route_h:.0}); probes turned down: far {}, near the route {}, not level {}, not going on outward {}; found {}", nodes.len(), why[0], why[1], why[2], why[3], spots.len());
-    spots.sort_by(|a, b| a.3.total_cmp(&b.3));
-    spots.into_iter().take(MAX_BLOCKS).map(|(a, h, o, _)| (a, h, o)).collect()
+// Refresh the next few junctions on the existing 500 ms traffic sweep.
+// Keep the budget local even if the marker is on the other side of the map.
+const AHEAD: f32 = 760.;
+const LANE: f32 = 14.;
+const VAN_CLEARANCE: f32 = LANE + 2.;
+
+fn flat(a: Point, b: Point) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// The cars across the side roads, on the maker thread: made one at a time
+fn between(a: Point, b: Point, t: f32) -> Point {
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+}
+
+// Reserve probes reach 288 m behind the car. Keep the last 320 m of bends
+// at the existing sweep cadence, without aging the path while stopped.
+fn record_road(road: &mut Vec<Point>, pos: Point) {
+    if !pos.into_iter().all(f32::is_finite) {
+        road.clear();
+        return;
+    }
+    if let Some(&last) = road.last() {
+        let step = flat(last, pos);
+        if step > 80. || (step < 2. && (last[2] - pos[2]).abs() > 5.) {
+            road.clear(); // No imaginary road across a teleport or floor change.
+        } else if step < 2. {
+            return;
+        }
+    }
+    road.push(pos);
+    let mut length = 0.;
+    for i in (1..road.len()).rev() {
+        length += flat(road[i - 1], road[i]);
+        if length >= 320. {
+            road.drain(..i - 1);
+            break;
+        }
+    }
+}
+
+// The slot-point reader crashed on an active player waypoint in 221856.
+// Survey the driver's actual direction, even when a bend takes us away
+// from the marker. Use the marker only when stationary without a vehicle.
+fn drive_path(pos: Point, to: Point, previous: Option<Point>, heading: Option<f32>) -> Vec<Point> {
+    let distance = flat(pos, to);
+    let direction = if let Some(p) = previous.filter(|&p| (2.0..=80.).contains(&flat(p, pos))) {
+        (p[0] - pos[0]).atan2(pos[1] - p[1])
+    } else {
+        heading.filter(|h| h.is_finite()).unwrap_or_else(|| (pos[0] - to[0]).atan2(to[1] - pos[1]))
+    };
+    let (s, c) = direction.sin_cos();
+    let length = distance.min(AHEAD);
+    vec![pos, [pos[0] - s * length, pos[1] + c * length, pos[2]]]
+}
+
+// Gameplay camera yaw is independent of the car, especially when looking
+// sideways or back. Protect a wider arc than the camera plus a near zone
+// all around the player. Keep a margin for the half-second survey period.
+#[derive(Clone, Copy)]
+struct View {
+    eye: Point,
+    camera: Option<f32>,
+    vehicle: Option<f32>,
+    moving: bool,
+}
+
+impl View {
+    fn protected(self, at: Point) -> bool {
+        if !at.into_iter().all(f32::is_finite) || !self.eye.into_iter().all(f32::is_finite) { return true; }
+        let d = flat(self.eye, at);
+        if d < 100. { return true; }
+        if d > 375. { return false; }
+        let Some(yaw) = self.camera else { return true };
+        let (s, c) = yaw.sin_cos();
+        (at[1] - self.eye[1]) * c - (at[0] - self.eye[0]) * s >= 0.12 * d
+    }
+
+    fn in_lane(self, at: Point, margin: f32) -> bool {
+        let Some(yaw) = self.vehicle else { return false };
+        let (s, c) = yaw.sin_cos();
+        let (dx, dy) = (at[0] - self.eye[0], at[1] - self.eye[1]);
+        dy * c - dx * s > 0. && (dx * c + dy * s).abs() < margin
+    }
+
+    // A freeway can curve by several lanes before a patrol even streams
+    // into view. Allow room for merges and turns along *both* the driven
+    // path and the nose of the vehicle (which can differ during a turn).
+    fn approach(self, at: Point, yaw: f32) -> bool {
+        let (s, c) = yaw.sin_cos();
+        let (dx, dy) = (at[0] - self.eye[0], at[1] - self.eye[1]);
+        let forward = dy * c - dx * s;
+        forward > 0. && (dx * c + dy * s).abs() < 45f32.max(forward * 0.36)
+    }
+
+    fn audit(self, event: &str, spot: Spot, n: u8) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| super::switch("LARP_BRIBES_ASK").is_some()) {
+            return;
+        }
+        let ([x, y, z], _, [u, v, w, _]) = spot;
+        let [a, b, c] = self.eye;
+        let yaw = self.camera.map_or_else(|| "none".to_string(), |h| format!("{h:.5}"));
+        tracing::info!("bribes: view {event} car ({x:.2} {y:.2} {z:.2}) officer ({u:.2} {v:.2} {w:.2}) eye ({a:.2} {b:.2} {c:.2}) yaw {yaw} unseen {n}");
+    }
+
+    fn guarding(self, spot: Spot) {
+        self.audit("place", spot, 0);
+        let [x, y, z] = spot.0;
+        let [a, b, c] = self.eye;
+        tracing::info!("bribes: guarding ({x:.2} {y:.2} {z:.2}) from ({a:.2} {b:.2} {c:.2})");
+    }
+
+    // Also used for late async results and an officer who lost his car.
+    // For an orphan, repeat the one live location in both audit fields.
+    // Substituting the original post can mask a visible, displaced officer.
+    fn keep_in_sight(self, car: Option<Point>, officer: Option<Point>) -> bool {
+        let Some(at) = car.or(officer) else { return false };
+        let foot = officer.unwrap_or(at);
+        let keep = self.protected(at) || self.protected(foot);
+        let [x, y, z] = foot;
+        self.audit(if keep { "handoff" } else { "drop" }, (at, 0., [x, y, z, 0.]), 0);
+        keep
+    }
+
+    fn can_borrow(self, survey: Self, source: Point) -> bool {
+        !self.protected(source) && !survey.protected(source)
+    }
+
+    fn can_place(self, spot: Spot) -> bool {
+        let (at, _, [x, y, z, _]) = spot;
+        !self.protected(at) && !self.protected([x,y,z])
+            && self.vehicle.is_none_or(|h| !self.approach(at, h) && !self.approach([x,y,z], h))
+    }
+}
+
+#[derive(Default)]
+struct Plan {
+    view: Option<View>,
+    pending_car: Option<Spot>,
+    pending_officer: Option<Spot>,
+    reserve_phase: u8,
+    path: Vec<Point>,
+    recent_road: Vec<Point>,
+    spots: Vec<Spot>,
+    primary: usize,
+}
+
+impl Plan {
+    // Distance from the entire polyline matters. A valid cross street on
+    // the first segment can be precisely where the driver turns next.
+    fn clearance(&self, at: Point) -> (f32, f32, f32) {
+        let mut along = 0.;
+        let mut nearest = (f32::INFINITY, 0., 0.);
+        for pair in self.path.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let length = flat(a, b);
+            if length < 0.01 { continue; }
+            let dot = (at[0] - a[0]) * (b[0] - a[0]) + (at[1] - a[1]) * (b[1] - a[1]);
+            let t = (dot / (length * length)).clamp(0., 1.);
+            let on_road = between(a, b, t);
+            let d = flat(at, on_road);
+            if d < nearest.0 { nearest = (d, along + length * t, (at[2] - on_road[2]).abs()); }
+            along += length;
+        }
+        nearest
+    }
+
+    fn safe(&self, (car, _, officer): Spot, secondary: bool) -> bool {
+        let max = if secondary { 440. } else { 52. };
+        let (offset, ahead, height) = self.clearance(car);
+        // Wide reserves should not linger behind the driver or on an overpass.
+        (VAN_CLEARANCE..=max).contains(&offset) && height <= 8.
+            && (!secondary || ahead > 0. || flat(car, self.path[0]) <= 60. || self.view.is_some_and(|v| {
+                let [a,b,..] = self.path[..] else { return false; };
+                let d = flat(a,b);
+                d > 0. && (car[0]-a[0])*(b[0]-a[0]) + (car[1]-a[1])*(b[1]-a[1]) > -295.*d
+                    && flat(v.eye,car) <= max
+            }))
+            && self.clearance([officer[0], officer[1], officer[2]]).0 >= LANE
+    }
+
+    fn approaching(&self, (at, _, [x,y,z,_]): Spot) -> bool {
+        let (Some(view), [a,b,..]) = (self.view, self.path.as_slice()) else { return false; };
+        let yaw = (a[0]-b[0]).atan2(b[1]-a[1]);
+        [at, [x,y,z]].into_iter().any(|p| view.approach(p, yaw)
+            || view.vehicle.is_some_and(|h| view.approach(p, h)))
+    }
+
+    // Forward clearance ends at the driver's current position. A junction
+    // behind it may actually be the lane we just used, especially on a ramp.
+    // Check new reserves only. Staffed posts still use the visibility hold.
+    fn on_return_lane(&self, (car, _, [x, y, z, _]): Spot, secondary: bool) -> bool {
+        let [a, b, ..] = self.path[..] else { return false };
+        if !secondary || (car[0]-a[0])*(b[0]-a[0]) + (car[1]-a[1])*(b[1]-a[1]) >= 0. {
+            return false;
+        }
+        self.recent_road.windows(2).any(|pair| {
+            let (from, to) = (pair[0], pair[1]);
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let near = |at: Point, width: f32| {
+                let dot = (at[0]-from[0])*dx + (at[1]-from[1])*dy;
+                let road = between(from, to, (dot / (dx*dx + dy*dy)).clamp(0., 1.));
+                (at[2] - road[2]).abs() <= 5. && flat(at, road) < width
+            };
+            near(car, VAN_CLEARANCE) || near([x,y,z], LANE)
+        })
+    }
+
+    fn candidate(&self, spot: Spot, secondary: bool) -> bool {
+        self.safe(spot, secondary) && !self.approaching(spot) && !self.on_return_lane(spot, secondary) && self.view.is_none_or(|v| {
+            v.can_place(spot) && self.clearance(spot.0).0 >= 26.
+        })
+    }
+
+    // A side road can become the through lane while a parked unit is
+    // displaced. Use the same clearance checks as a new assignment.
+    fn return_view(&self, post: &Post) -> Option<View> {
+        let view = self.view?;
+        let (car, _, [x, y, z, _]) = post.observed();
+        (post.missed >= 3 && !view.protected(car) && !view.protected([x,y,z])
+            && self.candidate(post.spot, post.secondary)).then_some(view)
+    }
+
+    fn hazard(&self, view: View, at: Point) -> bool {
+        view.moving && view.in_lane(at, 6.) && flat(view.eye, at) < 90.
+            && (view.eye[2] - at[2]).abs() < 5. && self.clearance(at).0 < 9.
+    }
+
+    fn leaving(&self, reason: &str, post: &Post) {
+        if let Some(v) = self.view {
+            let actors = post.observed();
+            v.audit(if self.hazard(v, actors.0) { "hazard" } else { reason }, actors, post.missed);
+        }
+    }
+
+    // Keep a staffed side road as it passes the player. Once behind,
+    // off-route, or directly in a new turn, return the slot to the front.
+    fn refresh(&self, posts: &mut Vec<Post>, mut release: impl FnMut(&Post), mut move_pair: impl FnMut(&mut Post)) -> (usize, usize, usize) {
+        let old = posts.len();
+        let mut spare = Vec::new();
+        posts.retain_mut(|p| {
+            // A car can be delivered several sweeps before its officer. Don't
+            // staff a newly crossed return lane. Wait for a request already
+            // in flight and give an unseen car the same retirement delay.
+            let waiting = p.car == [0; 2]
+                || (p.officer == [0; 2] && self.pending_officer != Some(p.spot));
+            let safe = self.safe(p.spot, p.secondary) && !self.approaching(p.spot)
+                && !(waiting && self.on_return_lane(p.spot, p.secondary));
+            if let Some(view) = self.view {
+                let (car, _, [ox, oy, oz, _]) = p.observed();
+                let officer = [ox, oy, oz];
+                let hazard = self.hazard(view, car);
+                // A car may already be visible before the maker receives its
+                // handle. Keep the exact slot until that request is polled.
+                if !hazard && p.car == [0; 2] && self.pending_car == Some(p.spot) {
+                    p.missed = 0;
+                    return true;
+                }
+                // Protect a staffed corner during a camera pan, a sharp turn
+                // or a temporary loss of road data. Only a genuine obstruction
+                // in the immediate driving lane can override this hold.
+                if !hazard && p.car != [0; 2] {
+                    let [x,y,z,_] = p.spot.2;
+                    // A full fleet can also move a safe reserve for a new
+                    // junction. Give that path the same three unseen samples
+                    // for both actors. A pending officer still needs its slot.
+                    // An officer can wander into view while his original
+                    // corner is already behind the player. Protect both.
+                    if view.protected(p.spot.0) || view.protected([x,y,z])
+                        || view.protected(car) || view.protected(officer)
+                        || (safe && !p.complete()) {
+                        p.missed = 0;
+                        return true;
+                    }
+                    p.missed = p.missed.saturating_add(1);
+                    if safe || p.missed < 3 { return true; }
+                } else if !hazard && safe && view.can_place(p.spot) {
+                    p.missed = 0;
+                    return true;
+                }
+            } else if safe { return true; }
+            if p.complete() { spare.push(*p); } else { release(p); }
+            false
+        });
+        let (mut added, mut moved) = (0, 0);
+        for (i, &spot) in self.spots.iter().enumerate() {
+            let secondary = i >= self.primary;
+            if let Some(post) = posts.iter_mut().find(|p| flat(p.spot.0, spot.0) < 20.) {
+                if !secondary { post.secondary = false; }
+                continue;
+            }
+            // Avoid popping a pair onto the corner just as the driver arrives.
+            if flat(spot.0, self.path[0]) < 40. || !self.candidate(spot, secondary) { continue; }
+            if posts.len() >= MAX_BLOCKS {
+                if secondary { break; }
+                // A new junction takes priority over a distant second row.
+                // Leave nearby pairs and outstanding async requests alone.
+                let Some(j) = posts.iter().rposition(|p| p.secondary && p.complete()
+                    && flat(p.spot.0, self.path[0]) >= 60.
+                    && self.view.is_none_or(|_| p.missed >= 3)) else { continue };
+                spare.push(posts.remove(j));
+            }
+            added += 1;
+            if let Some(mut pair) = spare.pop() {
+                self.leaving("reuse", &pair);
+                let [x,y,_] = pair.spot.0;
+                tracing::info!("bribes: leaving post ({x:.2} {y:.2}) reuse");
+                pair.spot = spot;
+                pair.secondary = secondary;
+                pair.missed = 0;
+                pair.live = None;
+                move_pair(&mut pair);
+                posts.push(pair);
+                moved += 1;
+            } else {
+                posts.push(Post { spot, secondary, car: [0; 2], officer: [0; 2], retry: 0, grounded: false, missed: 0, live: None });
+            }
+        }
+        // Sparse roads need not tear down the whole fleet. Keep offscreen
+        // units available until a verified opening replaces them.
+        for mut post in spare {
+            if self.view.is_some_and(|v| !v.protected(post.spot.0) && !self.hazard(v, post.observed().0))
+                && !self.approaching(post.spot) && posts.len() < MAX_BLOCKS {
+                post.secondary = true;
+                posts.push(post);
+            } else { release(&post); }
+        }
+        (added, old + added - posts.len(), moved)
+    }
+
+    fn in_traffic(&self, p: Point) -> bool {
+        let (side, ahead, vertical) = self.clearance(p);
+        if side > LANE || ahead > 70. || vertical > 5. { return false; }
+        if ahead > 0. { return true; }
+        let (a, b) = (self.path[0], self.path[1]);
+        (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]) >= -5. * flat(a, b)
+    }
+
+    // Interchanges and bends can leave few crossings on the projected
+    // centreline. Stage reserve pairs on actual feeder streets nearby.
+    // Two distinct nodes must continue across the direction of travel.
+    // These posts always yield to primary intersections on the next sweep.
+    fn reserves(&mut self, closest: impl Fn(Point) -> Option<Point>) {
+        let [a, b] = self.path[..] else { return };
+        let length = flat(a, b);
+        if length < 40. { return; }
+        let (ux, uy) = ((b[0] - a[0]) / length, (b[1] - a[1]) / length);
+        // Fill forward openings first. If the driver can see the entire
+        // approach, stage spares on out-of-view side streets beside it.
+        // Sparse approaches can run alongside water. Exhaust off-axis
+        // feeder streets first rather than narrowing the merge buffer.
+        // The first four sweeps found 16 of 20 posts on the stopped
+        // Furia drive. Fill the 8 m gaps on subsequent stationary sweeps.
+        // Sample the same number of rows without extending the outer edge
+        // or changing the safety checks. Moving resets to the original grid.
+        let phase = self.reserve_phase;
+        let along = 16 * i32::from(phase & 1) + 8 * i32::from((phase >> 2) & 1);
+        let across = match (phase & 2 != 0, phase & 8 != 0) {
+            (false, false) => 0.,
+            (true, false) => 16.,
+            (false, true) => 8.,
+            (true, true) => -8.,
+        };
+        for distance in [36., 68., 100., 132., 164., 196., 228., 260., 292., 324., 356., 388., 420.] {
+            let distance = distance + across;
+            let forward = (45 + along..length as i32).step_by(32);
+            let beside = (along..if self.view.is_some() { 288 } else { 0 }).step_by(32).map(|n| -n);
+            for ahead in forward.chain(beside) {
+                let center = between(a, b, ahead as f32 / length);
+                for side in [-1., 1.] {
+                    if self.spots.len() >= MAX_BLOCKS { return; }
+                    let (sx, sy) = (uy * side, -ux * side);
+                    let probe = [center[0] + sx * distance, center[1] + sy * distance, center[2]];
+                    if self.view.is_some_and(|v| v.protected(probe)
+                        || v.approach(probe, (-ux).atan2(uy))) { continue; }
+                    let Some(at) = closest(probe) else { continue };
+                    if flat(at, probe) > 21. || flat(a, at) < 40. || self.clearance(at).0 < 23.
+                        || (at[2] - probe[2]).abs() > 5.
+                        || self.spots.iter().any(|s| flat(s.0, at) < 22.) { continue; }
+                    for stride in [16., -16.] {
+                        let q = [at[0] + sx * stride, at[1] + sy * stride, at[2]];
+                        let Some(next) = closest(q) else { continue };
+                        let d = flat(at, next);
+                        if !(7.0..=26.).contains(&d) || (at[2] - next[2]).abs() > 2.5 || flat(next, q) > 13. { continue; }
+                        let scale = stride.signum() / d;
+                        let (dx, dy) = ((next[0] - at[0]) * scale, (next[1] - at[1]) * scale);
+                        if dx * sx + dy * sy < 0.85 { continue; }
+                        let h = (-dx).atan2(dy).to_degrees().rem_euclid(360.);
+                        let spot = (at, (h + 90.).rem_euclid(360.), [at[0]-dx*3., at[1]-dy*3., at[2], h]);
+                        if self.candidate(spot, true) { self.spots.push(spot); }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn survey(&mut self, closest: impl Fn(Point) -> Option<Point>) {
+        let mut passed = 0.;
+        let mut sample = 25.;
+        for pair in self.path.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let length = flat(a, b);
+            if length < 0.01 { continue; }
+            let (ux, uy) = ((b[0] - a[0]) / length, (b[1] - a[1]) / length);
+            while sample <= passed + length {
+                let point = between(a, b, (sample - passed) / length);
+                sample += 10.;
+                let Some(node) = closest(point) else { continue };
+                if flat(point, node) > 10. || (point[2] - node[2]).abs() > 8. { continue; }
+                for side in [-1., 1.] {
+                    // Run 853 showed near-zero node headings even for
+                    // crossing roads. Verify an outward continuation.
+                    let probe = |d: f32| [node[0] + uy * d * side, node[1] - ux * d * side, node[2]];
+                    let out = |p: Point| (p[0] - node[0]) * uy * side - (p[1] - node[1]) * ux * side;
+                    let level = |p: Point| ((p[0] - node[0]) * ux + (p[1] - node[1]) * uy).abs() <= 10.
+                        && (p[2] - node[2]).abs() <= 3.;
+                    for d in [18., 26., 34., 42.] {
+                        let Some(p) = closest(probe(d)) else { continue };
+                        if flat(p, probe(d)) > 8. || out(p) < LANE || !level(p) { continue; }
+                        let Some(next) = closest(probe(d + 8.)) else { continue };
+                        if out(next) < out(p) + 5. || !level(next) { continue; }
+                        let length = flat(next, p);
+                        let (x, y) = ((next[0] - p[0]) / length, (next[1] - p[1]) / length);
+                        if (x * ux + y * uy).abs() > 0.5 { continue; }
+                        let h = (-x).atan2(y).to_degrees().rem_euclid(360.);
+                        let spot = (p, (h + 90.).rem_euclid(360.), [p[0] - x * 3., p[1] - y * 3., p[2], h]);
+                        if !self.candidate(spot, false) { continue; }
+                        if flat(p, self.path[0]) < 40. { break; }
+                        if !self.spots.iter().any(|s| flat(s.0, p) < 20.) {
+                            self.spots.push(spot);
+                            self.primary = self.spots.len();
+                            if self.spots.len() == MAX_BLOCKS { return; }
+                        }
+                        break;
+                    }
+                }
+            }
+            passed += length;
+        }
+        // First cover every approach. Only then move further out on the
+        // same arm, verifying a continuous road and a distinct new node.
+        for distance in [24., 48.] {
+            for i in 0..self.primary {
+                let (base, facing, [ox, oy, _, h]) = self.spots[i];
+                let (dx, dy) = ((base[0] - ox) / 3., (base[1] - oy) / 3.);
+                let node = |d: f32| {
+                    let q = [base[0] + dx * d, base[1] + dy * d, base[2]];
+                    closest(q).filter(|&n| flat(n, q) <= 6. && (n[2] - q[2]).abs() <= 3.
+                        && self.clearance(n).0 >= VAN_CLEARANCE)
+                };
+                let Some(at) = node(distance) else { continue };
+                if !(1..(distance as i32 / 12)).all(|j| node((j * 12) as f32).is_some()) { continue; }
+                let Some(out) = node(distance + 8.) else { continue };
+                if (out[0] - at[0]) * dx + (out[1] - at[1]) * dy < 5. { continue; }
+                let post = (at, facing, [at[0] - dx * 3., at[1] - dy * 3., at[2], h]);
+                if self.candidate(post, true) && self.spots.iter().all(|s| flat(s.0, at) >= 20.) {
+                    self.spots.push(post);
+                    if self.spots.len() == MAX_BLOCKS { return; }
+                }
+            }
+        }
+        self.reserves(closest);
+    }
+}
+
+// The camera can turn between road surveys and while a car is being
+// made. Read its actual yaw at the instant a placement is requested.
+unsafe fn camera_yaw(image: usize) -> Option<f32> {
+    let camera = image + Addr(0x3cd_1fc0); // GET_GAMEPLAY_CAM_ROT, same as deck::look
+    (camera != 0).then(|| unsafe { unplace(&call(camera, &[2]))[2] })
+        .filter(|v| v.is_finite()).map(|v| if v.abs() > std::f32::consts::TAU + 0.01 { v.to_radians() } else { v })
+}
+
+/// # Safety
+/// As `call`, on the hook's script thread.
+unsafe fn side_roads(image: usize, pos: Point, to: Point, previous: Option<Point>, mine: Handle, reserve_phase: u8, recent_road: &[Point]) -> Plan {
+    // SAFETY: the current vehicle and the existing road-node output buffers.
+    unsafe {
+        let heading = (mine != [0; 2]).then(|| f32::from_bits(call(image + GET_HEADING, &mine)[0] as u32));
+        let view = View { eye: pos, camera: camera_yaw(image), vehicle: heading.filter(|v| v.is_finite()),
+            moving: previous.is_some_and(|last| (2.0..=80.).contains(&flat(last, pos))) };
+        let mut plan = Plan { view: Some(view), path: drive_path(pos, to, previous, heading),
+            reserve_phase, recent_road: recent_road.to_vec(), ..Plan::default() };
+        plan.survey(|at| {
+            let q = place(at);
+            let mut node = [0u64; 4];
+            let mut heading = [0f32; 4];
+            let found = call(image + CLOSEST_NODE_HEADING, &[q[0], q[1], node.as_mut_ptr() as u64, heading.as_mut_ptr() as u64, 1])[0] & 255 != 0;
+            let p = unplace(&node);
+            (found && p.iter().all(|v| v.is_finite())).then_some(p)
+        });
+        plan
+    }
+}
+
+/// Read before touching a potential traffic or patrol car. A player or
+/// mission occupant protects the whole vehicle, even as a passenger.
+///
+/// # Safety
+/// On the game's script thread, with a live vehicle.
+unsafe fn seats(image: usize, car: Handle) -> [Handle; 4] {
+    [u32::MAX, 0, 1, 2].map(|seat| {
+        let o = unsafe { call(image + PED_IN_SEAT, &[car[0], car[1], u64::from(seat)]) };
+        [o[0], o[1]]
+    })
+}
+
+/// # Safety
+/// As `seats`, with the current occupants.
+unsafe fn protected(image: usize, occupants: &[Handle; 4]) -> bool {
+    image + IS_A_PLAYER == 0 || image + IS_MISSION_ENTITY == 0 || occupants.iter().any(|p| {
+        *p != [0; 2] && unsafe {
+            call(image + IS_A_PLAYER, p)[0] & 255 != 0 || call(image + IS_MISSION_ENTITY, p)[0] & 255 != 0
+        }
+    })
+}
+
+/// The maker maintains an officer and car across each side road
 /// while the road is kept (lights on, no siren, frozen, locked), within the
-/// script entity guard; all deleted when it ends.
+/// script entity guard. Visible pairs go back to traffic when it ends.
 ///
 /// # Safety
 /// As `call`, on the maker's script thread.
-pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
+pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64, pos: Point) {
     let Some(maker) = s.maker else { return };
     let mut b = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: by contract, throughout.
     unsafe {
-        let delete = |car: [u64; 2]| {
-            if call(image + DOES_EXIST, &[car[0], car[1]])[0] & 0xff != 0 {
+        let exists = |entity: Handle| entity != [0; 2] && call(image + DOES_EXIST, &entity)[0] & 255 != 0;
+        let occupied = |car| seats(image, car).iter().any(|o| *o != [0; 2]);
+        let let_go = |car: Handle| {
+            call(image + FREEZE, &[car[0], car[1], 0]);
+            call(image + DOORS_LOCKED, &[car[0], car[1], 1]);
+        };
+        let delete = |car: Handle| {
+            if exists(car) {
+                if occupied(car) { let_go(car); return; }
                 call(image + SET_MISSION_ENTITY, &[car[0], car[1], 1, 1]);
                 let mut v = car;
                 call(image + DELETE_VEHICLE, &[v.as_mut_ptr() as u64]);
             }
         };
+        let dismiss = |officer: Handle| {
+            if exists(officer) {
+                call(image + SET_MISSION_ENTITY, &[officer[0], officer[1], 1, 1]);
+                let mut v = officer;
+                call(image + DELETE_PED, &[v.as_mut_ptr() as u64]);
+            }
+        };
+        let ground = |[a, b]: Handle| {
+            call(image + FREEZE, &[a, b, 0]);
+            let ok = call(image + ON_GROUND, &[a, b, 0, 0, 0])[0] & 255 != 0;
+            call(image + FREEZE, &[a, b, 1]);
+            ok
+        };
+        // VISE 1.0.2.1: both headings use radians. Rotation also works
+        // for vehicles that ignore SET_ENTITY_HEADING (run 251).
+        let move_car = |[a, b]: Handle, (at, h, _): Spot| {
+            let q = place([at[0], at[1], at[2] + 0.6]);
+            let r = place([0., 0., h.to_radians()]);
+            call(image + SET_COORDS, &[a, b, q[0], q[1], 0, 0, 0, 0, 0]);
+            call(image + SET_ROTATION, &[a, b, r[0], r[1], 2, 1]);
+            ground([a, b])
+        };
+        let stand = |[a, b]: Handle, h: f32| {
+            call(image + SET_HEADING, &[a, b, f(h.to_radians())]);
+            call(image + SCENARIO_IN_PLACE, &[a, b, u64::from(OFFICER_STANCE), 0, 1, 0, f(-1.0), 0]);
+        };
+        let deploy = |post: &mut Post| {
+            post.grounded = move_car(post.car, post.spot);
+            let [a, b] = post.officer;
+            let [x, y, z, h] = post.spot.2;
+            let q = place([x, y, z + 0.3]);
+            call(image + CLEAR_NOW, &[a, b, 0, 0]);
+            call(image + SET_COORDS, &[a, b, q[0], q[1], 0, 0, 0, 0, 0]);
+            stand(post.officer, h);
+            post.retry = now + 2_000;
+        };
+        let cleanup_view = || View { eye: pos, camera: camera_yaw(image), vehicle: None, moving: false };
+        let retire = |view: View, mut car: Handle, officer: Handle| {
+            let location = |h: Handle| exists(h).then(|| unplace(&call(image + GET_COORDS, &[h[0], h[1], 1])));
+            let at = location(car);
+            let foot = location(officer);
+            if !view.keep_in_sight(at, foot) {
+                delete(car);
+                dismiss(officer);
+                return;
+            }
+            // Clear the road immediately, but let the game stream a visible
+            // pair out naturally when the marker is removed or the fare ends.
+            if at.is_some() {
+                let_go(car);
+                if !occupied(car) {
+                    call(image + SIREN, &[car[0], car[1], 0]);
+                    call(image + SPECIAL_LIGHTS, &[car[0], car[1], 0]);
+                    call(image + super::lot::VEHICLE_RELEASE, &[car.as_mut_ptr() as u64]);
+                }
+            }
+            if foot.is_some() {
+                call(image + KEEP_TASK, &[officer[0], officer[1], 0]);
+                call(image + BLOCK_EVENTS, &[officer[0], officer[1], 0]);
+                super::guards::let_go(image, officer);
+            }
+            tracing::info!("bribes: visible patrol handed back to traffic at {at:?} and {foot:?}");
+        };
+        // Only the maker retires entities. In-flight results are matched by
+        // placement below, so they cannot end up with a different partner.
+        if !b.active {
+            let (n, m) = b.counts();
+            if !b.posts.is_empty() {
+                let view = cleanup_view();
+                for post in b.posts.drain(..) {
+                    retire(view, post.car, post.officer);
+                }
+            }
+            if n + m > 0 {
+                if let Some(check) = &mut s.handoff {
+                    check.mark(super::studio::AfterRun::Road);
+                }
+                tracing::info!("bribes: the {n} police cars and {m} officers across the side roads taken away");
+            }
+            b.plan = None;
+            b.view = None;
+            b.report = None;
+            b.borrowed.clear();
+        } else if let Some(mut plan) = b.plan.take() {
+            plan.pending_car = b.task.as_ref().map(|t| t.3);
+            plan.pending_officer = b.otask.as_ref().map(|t| t.3);
+            if let Some(view) = plan.view.as_mut() {
+                view.eye = pos;
+                view.camera = camera_yaw(image);
+            }
+            b.view = plan.view;
+            let where_is = |[a, b]: Handle| unplace(&call(image + GET_COORDS, &[a, b, 1]));
+            // Only intact, empty vehicles and living officers can rotate.
+            for post in &mut b.posts {
+                if !exists(post.car) {
+                    post.car = [0; 2];
+                } else if occupied(post.car) {
+                    let_go(post.car);
+                    post.car = [0; 2];
+                }
+                if !exists(post.officer) {
+                    post.officer = [0; 2];
+                } else if post.car == [0; 2] || call(image + DEAD_OR_DYING, &[post.officer[0], post.officer[1], 1])[0] & 255 != 0 {
+                    // An occupied or streamed-out car no longer anchors the
+                    // post. Its officer may still be standing in plain view.
+                    retire(plan.view.unwrap_or_else(cleanup_view), [0; 2], post.officer);
+                    post.officer = [0; 2];
+                }
+                post.live = (post.car != [0; 2]).then(|| {
+                    let [x, y, z, _] = post.spot.2;
+                    let officer = if post.complete() { where_is(post.officer) } else { [x, y, z] };
+                    (where_is(post.car), officer)
+                });
+            }
+            let (added, retired, moved) = plan.refresh(&mut b.posts, |post| {
+                if post.car != [0;2] {
+                    plan.leaving("release", post);
+                    let [x,y,_] = post.spot.0;
+                    tracing::info!("bribes: leaving post ({x:.2} {y:.2}) release");
+                }
+                delete(post.car);
+                dismiss(post.officer);
+            }, |post| {
+                let ([x, y, _], h, _) = post.spot;
+                if super::vehicle_within(image, post.spot.0, 5.) != Some(false) {
+                    delete(post.car);
+                    dismiss(post.officer);
+                    post.car = [0; 2];
+                    post.officer = [0; 2];
+                    post.retry = now + 2_000;
+                    return;
+                }
+                deploy(post);
+                if let Some(v) = plan.view { v.guarding(post.spot); }
+                tracing::info!("bribes: moved police car and officer to ({x:.0} {y:.0}) facing {h:.0}");
+            });
+            for post in &mut b.posts {
+                if !post.complete() || now < post.retry { continue; }
+                let Some((car, officer)) = post.live else { continue };
+                if post.displaced(car, officer) {
+                    if let Some(view) = plan.return_view(post) {
+                        // If the car moved clear of its spot, check for
+                        // traffic that has since filled the opening.
+                        if flat(car, post.spot.0) > 5. && super::vehicle_within(image, post.spot.0, 5.) != Some(false) {
+                            post.retry = now + 2_000;
+                            continue;
+                        }
+                        view.audit("return", post.observed(), post.missed);
+                        deploy(post);
+                        post.missed = 0;
+                        post.live = None;
+                        view.guarding(post.spot);
+                        let [x, y, _] = post.spot.0;
+                        tracing::info!("bribes: displaced police car returned to ({x:.0} {y:.0})");
+                    }
+                } else if !post.grounded && flat(post.spot.0, plan.path[0]) < 120. {
+                    // Collision may only stream in as the driver approaches.
+                    post.grounded = ground(post.car);
+                    post.retry = now + 2_000;
+                }
+            }
+            let (cars, officers) = b.counts();
+            let posts = b.posts.len();
+            if b.report.replace((posts, cars, officers)) != Some((posts, cars, officers)) || added + retired > 0 {
+                tracing::info!("bribes: roadblocks posts {posts} cars {cars} officers {officers} added {added} retired {retired} moved {moved}");
+            }
+        }
         // A car being made is waited for even when the road has ended, and
         // then deleted (one dropped half-made would be left in the street).
-        if let Some((task, holder, since)) = b.task {
+        if let Some((task, holder, since, spot)) = b.task {
             let Some(r) = read(task, 0x40) else { return };
             let status = r.get(0x12).copied().unwrap_or(0);
             if !(status == 5 || status == 6 || status == 7 || now > since + 20_000) {
                 return;
             }
             let e = [u64_at(&r, 0x28), u64_at(&r, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
             b.task = None;
-            let spot = b.spots.get(b.next).copied();
-            b.next += 1;
+            let post = b.posts.iter().position(|p| p.spot == spot && p.car == [0; 2]);
             let made = e[0] != 0 && call(image + DOES_EXIST, &[e[0], e[1]])[0] & 0xff != 0;
             if !made {
                 tracing::warn!("bribes: a police car not made (status {status})");
-            } else if !b.active {
-                delete(e);
-            } else {
+            } else if let Some(index) = post {
                 let items = if b.model == LOWLINE { police_items(image, e) } else { 0 };
                 let law = call(image + IS_LAW_VEHICLE, &[e[0], e[1]])[0] & 0xff != 0;
                 if b.model == LOWLINE {
@@ -994,142 +1654,130 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
                     let pre = call(image + PREDEFINED_HASH, &[e[0], e[1], 0])[0] as u32;
                     tracing::info!("bribes: the lowline given {items} of the police lowline's {} mod items (it has {own}); predefined {pre:08x}; law flag {law}", POLICE_ITEMS.lock().unwrap_or_else(|e| e.into_inner()).len());
                 }
-                call(image + ON_GROUND, &[e[0], e[1], 0, 0, 0]);
-                call(image + FREEZE, &[e[0], e[1], 1]);
+                b.posts[index].grounded = ground(e);
                 call(image + ENGINE_ON, &[e[0], e[1], 1, 1, 0]);
                 call(image + SIREN_NO_DRIVER, &[e[0], e[1], 1]);
                 call(image + MUTED_SIRENS, &[e[0], e[1], 1]);
                 call(image + SIREN, &[e[0], e[1], 1]);
                 call(image + SPECIAL_LIGHTS, &[e[0], e[1], 1]);
                 // (Each car a state 1-5 in turn: which lights the bar.)
-                let state = (b.cars.len() % 5 + 1) as u64;
+                let state = (index % 5 + 1) as u64;
                 call(image + EMERGENCY_SIREN_STATE, &[e[0], e[1], state, 1, 0]);
-                tracing::info!("bribes: car {} siren state {state}; siren on {}", b.cars.len() + 1, call(image + Addr(0x4a8_a7e0), &[e[0], e[1]])[0] & 0xff);
+                tracing::info!("bribes: car {} siren state {state}; siren on {}", index + 1, call(image + Addr(0x4a8_a7e0), &[e[0], e[1]])[0] & 0xff);
                 call(image + DOORS_LOCKED, &[e[0], e[1], 2]);
-                b.cars.push(e);
-                if let Some((at, h, _)) = spot {
-                    tracing::info!("bribes: police car {} across the side road at ({:.0} {:.0}) facing {h:.0}, made in {} ms, police look {law}; script entity table {:?}", b.cars.len(), at[0], at[1], now - since, super::script_pool(image));
-                }
+                b.posts[index].car = e;
+                b.posts[index].retry = 0;
+                let (at, h, _) = spot;
+                tracing::info!("bribes: police car {} across the side road at ({:.0} {:.0}) facing {h:.0}, made in {} ms, police look {law}; script entity table {:?}", index + 1, at[0], at[1], now - since, super::script_pool(image));
+            } else {
+                retire(cleanup_view(), e, [0; 2]);
             }
             return;
         }
-        if let Some((task, holder, since)) = b.otask {
+        if let Some((task, holder, since, spot)) = b.otask {
             let Some(r) = read(task, 0x40) else { return };
             let status = r.get(0x12).copied().unwrap_or(0);
             if !(status == 5 || status == 6 || status == 7 || now > since + 20_000) {
                 return;
             }
             let e = [u64_at(&r, 0x28), u64_at(&r, 0x30)];
-            let unpin: extern "C" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
+            let unpin: extern "win64" fn(*mut u64) = std::mem::transmute(image + TASK_UNPIN);
             let mut h = holder;
             unpin(h.as_mut_ptr());
             b.otask = None;
-            let o = b.spots.get(b.onext).map(|s| s.2);
-            b.onext += 1;
+            let post = b.posts.iter().position(|p| p.spot == spot && exists(p.car) && p.officer == [0; 2]);
             let made = e[0] != 0 && call(image + DOES_EXIST, &[e[0], e[1]])[0] & 0xff != 0;
-            if made && !b.active {
-                call(image + SET_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
-                let mut v = e;
-                call(image + DELETE_PED, &[v.as_mut_ptr() as u64]);
-            } else if made {
+            if !made {
+                tracing::warn!("bribes: an officer not made (status {status})");
+            } else if let Some(index) = post {
                 call(image + BLOCK_EVENTS, &[e[0], e[1], 1]);
                 call(image + KEEP_TASK, &[e[0], e[1], 1]);
                 call(image + SET_REL, &[e[0], e[1], u64::from(REL_PLAYER_ALLY)]);
                 call(image + GIVE_LOADOUT, &[e[0], e[1], u64::from(OFFICER_LOADOUT), u64::from(LOADOUT_STAGE)]);
-                if let Some(o) = o {
-                    call(image + SET_HEADING, &[e[0], e[1], f(o[3])]);
-                }
-                call(image + SCENARIO_IN_PLACE, &[e[0], e[1], u64::from(OFFICER_STANCE), 0, 1, 0, f(-1.0), 0]);
-                b.officers.push(e);
-                tracing::info!("bribes: officer {} by his car, made in {} ms; script entity table {:?}", b.officers.len(), now - since, super::script_pool(image));
+                stand(e, spot.2[3]);
+                b.posts[index].officer = e;
+                b.posts[index].retry = 0;
+                tracing::info!("bribes: officer {} by his car, made in {} ms; script entity table {:?}", index + 1, now - since, super::script_pool(image));
             } else {
-                tracing::warn!("bribes: an officer not made (status {status})");
+                retire(cleanup_view(), [0; 2], e);
             }
             return;
         }
-        if !b.active {
-            if !b.cars.is_empty() || !b.officers.is_empty() {
-                let (n, m) = (b.cars.len(), b.officers.len());
-                for car in b.cars.drain(..) {
-                    delete(car);
-                }
-                for o in b.officers.drain(..) {
-                    if call(image + DOES_EXIST, &[o[0], o[1]])[0] & 0xff != 0 {
-                        call(image + SET_MISSION_ENTITY, &[o[0], o[1], 1, 1]);
-                        let mut v = o;
-                        call(image + DELETE_PED, &[v.as_mut_ptr() as u64]);
-                    }
-                }
-                tracing::info!("bribes: the {n} police cars and {m} officers across the side roads taken away");
-            }
-            b.spots.clear();
-            b.next = 0;
-            return;
-        }
-        if b.next >= b.spots.len() {
-            // The cars made: an officer by each, one at a time.
-            if b.onext >= b.cars.len().min(b.spots.len()) || !super::spawn_allowed(image) {
-                return;
-            }
+        // Complete the nearest pair before starting another. Back off a
+        // failed slot without starving any of the others.
+        if !b.active || !super::spawn_allowed(image) { return; }
+        let Some(survey) = b.view else { return };
+        let Some(index) = b.posts.iter().position(|p| p.officer == [0; 2] && now >= p.retry
+            && survey.can_place(p.spot) && p.missed == 0) else { return };
+        let spot = b.posts[index].spot;
+        // Check both actor positions again before starting either request.
+        // Only sample for a pending assignment, never for an idle fleet.
+        let view = View { eye: pos, camera: camera_yaw(image), ..survey };
+        if !view.can_place(spot) { return; }
+        if b.posts[index].car != [0; 2] {
             let Some(token) = token_of(maker.native, PED_TASK) else { return };
-            let o = b.spots[b.onext].2;
+            let o = spot.2;
             let q = place([o[0], o[1], o[2] + 0.3]);
             let cells = [OFFICER, q[0], q[1], f(o[3].to_radians()), 0, 1, 0, 0, 0, 1, 0, 0, u64::from(token)];
             let mut holder = [0u64; 4];
             let task = with_program(image, maker.native, || {
                 let t = call(image + CREATE_PED, &cells)[0] as usize;
                 if t != 0 {
-                    let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                    let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                     pin(holder.as_mut_ptr(), t as u64);
                 }
                 t
             })
             .unwrap_or(0);
             if task != 0 && holder[0] as u32 != 0 {
-                b.otask = Some((task, holder, now));
-            } else {
-                b.onext += 1;
+                b.otask = Some((task, holder, now, spot));
             }
+            b.posts[index].retry = now + 5_000;
+            return;
+        }
+        if super::vehicle_within(image, spot.0, 5.) != Some(false) {
+            b.posts[index].retry = now + 2_000;
+            return;
+        }
+        // Leave room for this vehicle *and* its officer.
+        if super::script_pool(image).is_some_and(|(used, cap)| cap > 0 && used + 2 > cap as i32 - super::RESERVE_FOR_GAME) {
             return;
         }
         // A borrowed patrol car first: its crew taken out, moved onto the spot.
-        if b.next < b.borrowed.len() {
-            let v = b.borrowed[b.next];
-            let (at, h, _) = b.spots[b.next];
-            b.next += 1;
-            if call(image + DOES_EXIST, &[v[0], v[1]])[0] & 0xff == 0 {
+        if !b.borrowed.is_empty() {
+            let v = b.borrowed.remove(0);
+            let (at, h, _) = spot;
+            if !exists(v) || call(image + IS_MISSION_ENTITY, &[v[0], v[1]])[0] & 255 != 0 {
                 tracing::warn!("bribes: a borrowed patrol car is gone");
                 return;
             }
+            // The assignment is out of view, but the original patrol
+            // might have driven into the picture since the first survey.
+            let source = unplace(&call(image + GET_COORDS, &[v[0], v[1], 1]));
+            if !view.can_borrow(survey, source) { return; }
+            let seats = seats(image, v);
+            if protected(image, &seats) { return; }
             call(image + SET_MISSION_ENTITY, &[v[0], v[1], 1, 1]);
-            for seat in [u32::MAX, 0, 1, 2] {
-                let o = call(image + PED_IN_SEAT, &[v[0], v[1], u64::from(seat)]);
-                let mut p = [o[0], o[1]];
+            for mut p in seats {
                 if p != [0; 2] {
                     call(image + SET_MISSION_ENTITY, &[p[0], p[1], 1, 1]);
                     call(image + DELETE_PED, &[p.as_mut_ptr() as u64]);
                 }
             }
-            let q = place([at[0], at[1], at[2] + 0.6]);
-            call(image + SET_COORDS, &[v[0], v[1], q[0], q[1], 0, 0, 0, 0, 0]);
-            call(image + SET_HEADING, &[v[0], v[1], f(h)]);
-            call(image + ON_GROUND, &[v[0], v[1], 0, 0, 0]);
-            call(image + FREEZE, &[v[0], v[1], 1]);
+            view.guarding(spot);
+            b.posts[index].grounded = move_car(v, spot);
             call(image + ENGINE_ON, &[v[0], v[1], 1, 1, 0]);
             call(image + SIREN_NO_DRIVER, &[v[0], v[1], 1]);
             call(image + MUTED_SIRENS, &[v[0], v[1], 1]);
             call(image + SIREN, &[v[0], v[1], 1]);
             call(image + SPECIAL_LIGHTS, &[v[0], v[1], 1]);
             call(image + DOORS_LOCKED, &[v[0], v[1], 2]);
-            b.cars.push(v);
-            tracing::info!("bribes: the game's patrol car {} moved across the side road at ({:.0} {:.0}) facing {h:.0}", b.cars.len(), at[0], at[1]);
-            return;
-        }
-        if !super::spawn_allowed(image) {
+            b.posts[index].car = v;
+            tracing::info!("bribes: the game's patrol car {} moved across the side road at ({:.0} {:.0}) facing {h:.0}", index + 1, at[0], at[1]);
             return;
         }
         let Some(token) = token_of(maker.native, VEHICLE_TASK) else { return };
-        let (at, h, _) = b.spots[b.next];
+        let (at, h, _) = spot;
         let q = place([at[0], at[1], at[2] + 1.0]);
         // (The lowline: a variation hash in cell 3's low half, in turn.)
         let variation = if b.model == LOWLINE {
@@ -1145,7 +1793,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
             0
         };
         if variation != 0 {
-            tracing::info!("bribes: car {} made with variation {variation:08x}", b.next + 1);
+            tracing::info!("bribes: car {} made with variation {variation:08x}", index + 1);
         }
         let model = if b.model == 1 {
             let g = LAW_MODELS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1153,7 +1801,7 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
                 RIOT
             } else {
                 let m = g[LAW_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % g.len()];
-                tracing::info!("bribes: car {} made as the law model {m:#018x}", b.next + 1);
+                tracing::info!("bribes: car {} made as the law model {m:#018x}", index + 1);
                 m
             }
         } else {
@@ -1164,17 +1812,17 @@ pub(super) unsafe fn makers(image: usize, s: &mut Rooms, now: u64) {
         let task = with_program(image, maker.native, || {
             let t = call(image + CREATE_VEHICLE, &cells)[0] as usize;
             if t != 0 {
-                let pin: extern "C" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
+                let pin: extern "win64" fn(*mut u64, u64) = std::mem::transmute(image + TASK_PIN);
                 pin(holder.as_mut_ptr(), t as u64);
             }
             t
         })
         .unwrap_or(0);
         if task != 0 && holder[0] as u32 != 0 {
-            b.task = Some((task, holder, now));
-        } else {
-            b.next += 1;
+            view.guarding(spot);
+            b.task = Some((task, holder, now, spot));
         }
+        b.posts[index].retry = now + 5_000;
     }
 }
 
@@ -1200,7 +1848,7 @@ unsafe fn patrol_cars_near(image: usize, pos: [f32; 3]) -> Vec<[u64; 2]> {
     let mut found: Vec<([u64; 2], f32)> = Vec::new();
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (model, at, entry) in vehicles_near(image, pos, 800.0) {
             let mut v = [0u64; 2];
             handle(entry, v.as_mut_ptr(), 2);
@@ -1249,7 +1897,7 @@ unsafe fn learn_police_items(image: usize, pos: [f32; 3]) {
     }
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (model, at, entry) in vehicles_near(image, pos, 400.0) {
             let mut v = [0u64; 2];
             handle(entry, v.as_mut_ptr(), 2);
@@ -1360,16 +2008,13 @@ unsafe fn police_look(image: usize, e: [u64; 2]) -> bool {
 }
 
 /// Moving traffic ahead taken away: each vehicle with a driver who is not the
-/// player, not a mission entity, within 70 m ahead along the line to the
-/// marker and 14 m of it; its driver and it deleted. Parked and empty cars
+/// player, not a mission entity, within 70 m along the route and 14 m
+/// of it; its driver and it deleted. Parked and empty cars
 /// stay. The number taken.
 ///
 /// # Safety
 /// As `call`, on the hook's script thread.
-unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 {
-    let (dx, dy) = (to[0] - pos[0], to[1] - pos[1]);
-    let len = (dx * dx + dy * dy).sqrt().max(1.0);
-    let (ux, uy) = (dx / len, dy / len);
+unsafe fn sweep(image: usize, me: [u64; 2], pos: Point, to: Point, previous: Option<Point>, reserve_phase: u8, recent_road: &[Point]) -> u32 {
     let mut n = 0;
     // SAFETY: by contract, throughout.
     unsafe {
@@ -1379,12 +2024,10 @@ unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 
         } else {
             [0; 2]
         };
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let plan = side_roads(image, pos, to, previous, mine, reserve_phase, recent_road);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         for (_, at, entry) in vehicles_near(image, pos, 90.0) {
-            let (rx, ry) = (at[0] - pos[0], at[1] - pos[1]);
-            let along = rx * ux + ry * uy;
-            let side = (rx * uy - ry * ux).abs();
-            if !(-5.0..=70.0).contains(&along) || side > 14.0 {
+            if !plan.in_traffic(at) {
                 continue;
             }
             let mut v = [0u64; 2];
@@ -1392,9 +2035,9 @@ unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 
             if v == [0; 2] || v == mine || call(image + IS_MISSION_ENTITY, &[v[0], v[1]])[0] & 0xff != 0 {
                 continue;
             }
-            let d = call(image + PED_IN_SEAT, &[v[0], v[1], u64::from(u32::MAX)]);
-            let mut driver = [d[0], d[1]];
-            if driver == [0; 2] || driver == me {
+            let crew = seats(image, v);
+            let mut driver = crew[0];
+            if driver == [0; 2] || crew.contains(&me) || protected(image, &crew) {
                 continue;
             }
             call(image + SET_MISSION_ENTITY, &[driver[0], driver[1], 1, 1]);
@@ -1403,11 +2046,12 @@ unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 
             call(image + DELETE_VEHICLE, &[v.as_mut_ptr() as u64]);
             n += 1;
         }
+        BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).plan = Some(plan);
     }
     n
 }
 
-/// Part b's reading, logged: each GPS slot's point count; slot 0's points;
+/// Log the road nodes between the driver and their marker, and
 /// at each, the node properties, and 20 m to each side the closest road node
 /// with its heading (a side road: one crossing the route's line); the
 /// vehicles within 60 m with their models.
@@ -1417,42 +2061,25 @@ unsafe fn sweep(image: usize, me: [u64; 2], pos: [f32; 3], to: [f32; 3]) -> u32 
 unsafe fn probe(image: usize, pos: [f32; 3], marker: Option<[f32; 3]>) {
     // SAFETY: by contract, throughout; out buffers of 32 bytes.
     unsafe {
-        let counts: Vec<i32> = (0..4).map(|slot| call(image + ROUTE_POINTS, &[slot])[0] as u32 as i32).collect();
-        tracing::info!("bribes probe: GPS route points by slot {counts:?}");
-        let n = counts.first().copied().unwrap_or(0).clamp(0, 200);
         let mut points = Vec::new();
-        for i in 0..n {
-            let mut out = [0u64; 4];
-            let ok = call(image + ROUTE_POINT, &[0, out.as_mut_ptr() as u64, i as u64])[0] & 0xff != 0;
-            let p = unplace(&out);
-            if ok {
-                points.push(p);
-            }
-        }
-        tracing::info!("bribes probe: slot 0 points read {} of {n}: {}", points.len(), points.iter().take(60).map(|p| format!("({:.0} {:.0} {:.0})", p[0], p[1], p[2])).collect::<Vec<_>>().join(" "));
-        // No GPS route (run 772: 0 points in every slot with a marker set by
-        // the test switch): the straight line to the marker every 40 m, each
-        // sample moved to its closest road node.
-        if points.is_empty() {
-            if let Some(m) = marker {
-                let (dx, dy) = (m[0] - pos[0], m[1] - pos[1]);
-                let len = (dx * dx + dy * dy).sqrt();
-                let steps = ((len / 40.0) as usize).clamp(1, 40);
-                for k in 0..=steps {
-                    let t = k as f32 / steps as f32;
-                    let at = [pos[0] + dx * t, pos[1] + dy * t, pos[2] + (m[2] - pos[2]) * t];
-                    let qa = place(at);
-                    let mut node = [0u64; 4];
-                    let mut heading = [0f32; 4];
-                    if call(image + CLOSEST_NODE_HEADING, &[qa[0], qa[1], node.as_mut_ptr() as u64, heading.as_mut_ptr() as u64, 1])[0] & 0xff != 0 {
-                        let np = unplace(&node);
-                        if points.last().is_none_or(|l: &[f32; 3]| (l[0] - np[0]).powi(2) + (l[1] - np[1]).powi(2) > 25.0) {
-                            points.push(np);
-                        }
+        if let Some(m) = marker {
+            let (dx, dy) = (m[0] - pos[0], m[1] - pos[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            let steps = ((len / 40.0) as usize).clamp(1, 40);
+            for k in 0..=steps {
+                let t = k as f32 / steps as f32;
+                let at = [pos[0] + dx * t, pos[1] + dy * t, pos[2] + (m[2] - pos[2]) * t];
+                let qa = place(at);
+                let mut node = [0u64; 4];
+                let mut heading = [0f32; 4];
+                if call(image + CLOSEST_NODE_HEADING, &[qa[0], qa[1], node.as_mut_ptr() as u64, heading.as_mut_ptr() as u64, 1])[0] & 0xff != 0 {
+                    let np = unplace(&node);
+                    if points.last().is_none_or(|l: &[f32; 3]| (l[0] - np[0]).powi(2) + (l[1] - np[1]).powi(2) > 25.0) {
+                        points.push(np);
                     }
                 }
-                tracing::info!("bribes probe: the line's road nodes {}: {}", points.len(), points.iter().map(|p| format!("({:.0} {:.0} {:.0})", p[0], p[1], p[2])).collect::<Vec<_>>().join(" "));
             }
+            tracing::info!("bribes probe: the line's road nodes {}: {}", points.len(), points.iter().map(|p| format!("({:.0} {:.0} {:.0})", p[0], p[1], p[2])).collect::<Vec<_>>().join(" "));
         }
         for (i, p) in points.iter().enumerate().take(40) {
             let next = points.get(i + 1).or_else(|| points.get(i.wrapping_sub(1))).copied().unwrap_or(*p);
@@ -1477,7 +2104,7 @@ unsafe fn probe(image: usize, pos: [f32; 3], marker: Option<[f32; 3]>) {
             }
             tracing::info!("bribes probe: point {i} ({:.0} {:.0}): properties {props} density {} flags {:#x}; {}", p[0], p[1], density[0], flags[0], sides.join("; "));
         }
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         let near: Vec<String> = vehicles_near(image, pos, 60.0)
             .iter()
             .map(|(m, at, entry)| {
@@ -1553,7 +2180,7 @@ fn take_grace_ceiling(s: &mut State) -> Option<i32> {
 unsafe fn to_patrol_car(image: usize, me: [u64; 2], pos: [f32; 3]) -> bool {
     // SAFETY: by contract, throughout.
     unsafe {
-        let handle: extern "C" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
+        let handle: extern "win64" fn(usize, *mut u64, i32) = std::mem::transmute(image + ENTITY_HANDLE);
         let mut best: Option<([u64; 2], [f32; 3], f32)> = None;
         for (_, at, entry) in vehicles_near(image, pos, 300.0) {
             let mut v = [0u64; 2];
@@ -1640,6 +2267,512 @@ pub(crate) fn reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn boulevard(y: f32) -> Plan {
+        surveyed(y, AHEAD, 100.)
+    }
+
+    fn surveyed(y: f32, length: f32, width: f32) -> Plan {
+        let mut p = Plan { path: vec![[0., y, 0.], [0., y + length, 0.]], ..Plan::default() };
+        // Northbound road, through junctions every 50 m on both sides.
+        p.survey(|[x, y, z]| {
+            if x.abs() > width { return None; }
+            let cross = (y / 50.).round() * 50.;
+            Some(if x.abs() < (cross - y).abs() { [0., y, z] } else { [x, cross, z] })
+        });
+        p
+    }
+
+    #[test]
+    fn second_rows_require_continuous_arms_and_yield_to_new_junctions() {
+        let short = surveyed(0., 310., 100.);
+        assert_eq!((short.primary, short.spots.len()), (12, 20));
+        let blocked = surveyed(0., 310., 27.);
+        assert_eq!((blocked.primary, blocked.spots.len()), (12, 12));
+        let mut posts = Vec::new();
+        short.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        for (i, p) in posts.iter_mut().enumerate() {
+            p.car = [1, i as u64];
+            p.officer = [2, i as u64];
+            assert!(!short.in_traffic(p.spot.0));
+        }
+        assert_eq!(short.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (0, 0, 0));
+        let more = boulevard(0.);
+        let mut reused = Vec::new();
+        let changes = more.refresh(&mut posts, |_| unreachable!(), |post| reused.push(post.car));
+        assert_eq!(changes, (8, 8, 8));
+        assert_eq!(reused.len(), 8);
+        assert_eq!(posts.len(), MAX_BLOCKS);
+        assert!(posts.iter().all(|p| p.complete() && !p.secondary && p.spot.0[0].abs() < 20.));
+        assert_eq!(more.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (0, 0, 0));
+    }
+
+    #[test]
+    fn twenty_staffed_posts_roll_forward_without_replacing_the_visible_pairs() {
+        let first = boulevard(0.);
+        assert!(first.spots.len() >= 20);
+        let mut posts = Vec::new();
+        assert_eq!(first.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (MAX_BLOCKS, 0, 0));
+        for (i, post) in posts.iter_mut().enumerate() {
+            post.car = [1, i as u64];
+            post.officer = [2, i as u64];
+            assert!(first.safe(post.spot, post.secondary));
+        }
+        assert_eq!(first.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (0, 0, 0));
+        let mut moved = Vec::new();
+        let (new, old, recycled) = boulevard(180.).refresh(&mut posts, |_| unreachable!(), |post| {
+            assert!(post.spot.0[1] > 500.);
+            moved.push(post.car);
+        });
+        assert_eq!(new, old);
+        assert!(old > 0 && old < MAX_BLOCKS);
+        assert_eq!(posts.len(), MAX_BLOCKS);
+        assert_eq!(recycled, old);
+        assert_eq!(moved.len(), recycled);
+        assert!(posts.iter().all(|p| p.car[1] == p.officer[1] && p.complete()));
+        for i in 0..MAX_BLOCKS {
+            assert_eq!(posts.iter().filter(|p| p.car == [1, i as u64]).count(), 1);
+        }
+        assert_eq!(Plan::default().refresh(&mut posts, |_| {}, |_| unreachable!()), (0, MAX_BLOCKS, 0));
+    }
+
+    #[test]
+    fn turn_retires_side_road_that_becomes_the_players_lane() {
+        let pos = [0., 0., 0.];
+        let to = [100., 50., 0.];
+        let path = vec![pos, [0., 50., 0.], to];
+        let next = Plan { path, ..Plan::default() };
+        let mut posts = Vec::new();
+        boulevard(0.).refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert!(posts.iter().any(|p| next.in_traffic(p.spot.0)));
+        let (_, retired, _) = next.refresh(&mut posts, |_| {}, |_| unreachable!());
+        assert!(retired > 0);
+        assert!(posts.iter().all(|p| next.safe(p.spot, p.secondary) && !next.in_traffic(p.spot.0)));
+        assert!(posts.iter().any(|p| p.spot.0[0] < 0. && p.spot.0[1] == 50.));
+    }
+
+    #[test]
+    fn displaced_officers_and_cars_are_distinct_from_normal_grounding() {
+        let post = Post { spot: ([30., 90., 2.], 180., [27., 90., 2., 270.]), car: [1; 2],
+            officer: [2; 2], retry: 0, grounded: true, secondary: false, missed: 0, live: None };
+        assert!(!post.displaced([30., 90., 3.], [27., 90., 3.]));
+        assert!(post.displaced([37., 90., 3.], [27., 90., 3.]));
+        assert!(post.displaced([30., 90., 3.], [27., 82., 3.]));
+        assert!(post.displaced([30., 90., -5.], [27., 90., 3.]));
+    }
+
+    #[test]
+    fn incomplete_pairs_cannot_be_recycled_or_respawn_in_front_of_driver() {
+        let mut posts = Vec::new();
+        boulevard(0.).refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        posts[0].car = [4, 5];
+        let mut retired = Vec::new();
+        let (_, old, moved) = boulevard(180.).refresh(&mut posts, |post| retired.push(post.car), |_| unreachable!());
+        assert_eq!(moved, 0);
+        assert_eq!(retired.len(), old);
+        assert!(retired.contains(&[4, 5]));
+        let mut plan = boulevard(0.);
+        plan.spots = vec![([18., 15., 0.], 180., [15., 15., 0., 90.])];
+        posts.clear();
+        assert_eq!(plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (0, 0, 0));
+        assert!(!plan.in_traffic([0., 38., 12.]));
+    }
+
+    #[test]
+    fn visible_side_street_survives_turns_and_needs_three_unseen_samples() {
+        let mut p = boulevard(0.);
+        let mut posts = Vec::new();
+        p.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        posts.truncate(1);
+        posts[0].car = [1;2];
+        posts[0].officer = [2;2];
+        let old = posts[0].spot;
+        let v = View { eye: [0.,-120.,0.], vehicle: Some(0.), camera: Some(0.), moving: true };
+        p.path = vec![v.eye, [600.,-120.,0.]];
+        p.view = Some(v);
+        p.spots = vec![([105.,-69.,0.], 0., [105.,-72.,0.,0.])];
+        p.primary = 1;
+        for _ in 0..4 {
+            p.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(posts[0].spot, old);
+        }
+        posts.truncate(1);
+        p.spots.clear();
+        p.view = Some(View { camera: Some(std::f32::consts::PI), ..v });
+        for _ in 0..2 {
+            p.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(posts[0].spot, old);
+        }
+        p.spots = vec![([105.,-69.,0.], 0., [105.,-72.,0.,0.])];
+        let changes = p.refresh(&mut posts, |_| unreachable!(), |_| {});
+        assert_eq!(changes, (1,1,1));
+        assert_eq!(posts[0].spot, p.spots[0]);
+    }
+
+    #[test]
+    fn borrowing_a_patrol_checks_its_source_before_and_after_a_pan() {
+        let survey = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: true };
+        let pan = View { eye: [0., 6., 0.], camera: Some(std::f32::consts::FRAC_PI_2), ..survey };
+        let destination = ([140., -140., 0.], 0., [140., -137., 0., 0.]);
+        assert!(survey.can_place(destination) && pan.can_place(destination));
+        assert!(!pan.can_borrow(survey, [0., 154., 0.]));
+        assert!(!pan.can_borrow(survey, [-150., 0., 0.]));
+        assert!(!pan.can_borrow(survey, [32., -11., 0.]));
+        assert!(pan.can_borrow(survey, [200., -140., 0.]));
+        assert!(!pan.can_borrow(survey, [f32::NAN; 3]));
+        assert!(!View { eye: [f32::NAN; 3], ..pan }.can_borrow(survey, destination.0));
+    }
+
+    #[test]
+    fn ending_a_fare_keeps_visible_pairs_and_late_solo_results() {
+        let view = View { eye: [0.;3], camera: Some(0.), vehicle: None, moving: false };
+        let facing = Some([0., 185., 0.]);
+        let behind = Some([0., -190., 0.]);
+        assert!(view.keep_in_sight(behind, facing));
+        assert!(view.keep_in_sight(facing, behind));
+        assert!(view.keep_in_sight(None, facing));
+        assert!(view.keep_in_sight(Some([0., -40., 0.]), None));
+        assert!(!view.keep_in_sight(behind, behind));
+        assert!(!view.keep_in_sight(None, None));
+    }
+
+    #[test]
+    fn orphan_cleanup_follows_the_live_camera_and_the_officers_position() {
+        let forward = View { eye: [0.; 3], vehicle: None, camera: Some(0.), moving: false };
+        let reversed = View { camera: Some(std::f32::consts::PI), ..forward };
+        let at = Some([2., -135., 0.]);
+        assert!(!forward.keep_in_sight(None, at));
+        assert!(reversed.keep_in_sight(None, at));
+        assert!(View { camera: None, ..forward }.keep_in_sight(None, at));
+        assert!(forward.keep_in_sight(None, Some([2., -95., 0.])));
+    }
+
+    #[test]
+    fn camera_pan_during_creation_preserves_only_the_requested_car() {
+        let view = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: true };
+        let spot = ([-150.,0.,0.], 0., [-147.,0.,0.,0.]);
+        assert!(view.can_place(spot));
+        let pan = View { camera: Some(std::f32::consts::FRAC_PI_2), ..view };
+        assert!(!pan.can_place(spot));
+        let mut plan = Plan { view: Some(pan), path: vec![view.eye, [0.,500.,0.]],
+            pending_car: Some(spot), ..Plan::default() };
+        let pending = Post { spot, secondary: false, car: [0;2], officer: [0;2],
+            retry: 5000, grounded: false, missed: 0, live: None };
+        let other = ([-195.,0.,0.], 0., [-192.,0.,0.,0.]);
+        let mut posts = vec![pending, Post { spot: other, ..pending }];
+        let mut released = Vec::new();
+        plan.refresh(&mut posts, |p| released.push(p.spot), |_| unreachable!());
+        assert_eq!(released, [other]);
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].spot, spot);
+        plan.pending_car = None;
+        posts[0].car = [1;2];
+        plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert_eq!(posts[0].missed, 0);
+        plan.view = Some(view);
+        for i in 1..=2 {
+            plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(posts[0].missed, i);
+        }
+        plan.refresh(&mut posts, |p| released.push(p.spot), |_| unreachable!());
+        assert_eq!(released, [other, spot]);
+        assert!(posts.is_empty());
+        // A turn onto the actual side road must still clear the lane.
+        let lane = ([0.,45.,0.], 0., [3.,45.,0.,0.]);
+        plan.pending_car = Some(lane);
+        posts.push(Post { spot: lane, ..pending });
+        plan.refresh(&mut posts, |p| released.push(p.spot), |_| unreachable!());
+        assert_eq!(released.last(), Some(&lane));
+        assert!(posts.is_empty());
+    }
+
+    #[test]
+    fn a_displaced_pair_cannot_disappear_while_either_actor_is_still_in_view() {
+        let view = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: true };
+        let plan = Plan { view: Some(view), path: vec![view.eye, [0.,500.,0.]], ..Plan::default() };
+        let spot = ([-150.,0.,0.], 0., [-147.,0.,0.,0.]);
+        assert!(view.can_place(spot));
+        let mut posts = vec![Post { spot, secondary: true, car: [1;2], officer: [2;2],
+            retry: 0, grounded: true, missed: 2, live: None }];
+        for live in [(spot.0, [-147.,25.,0.]), ([-90.,0.,0.], [-147.,0.,0.]), (spot.0, [f32::NAN;3])] {
+            posts[0].live = Some(live);
+            plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(posts[0].missed, 0);
+            posts[0].live = None;
+            for i in 1..=2 {
+                plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+                assert_eq!(posts[0].missed, i);
+            }
+        }
+        // A patrol knocked directly into the travel lane is the exception.
+        posts[0].live = Some(([0.,50.,0.], [-147.,0.,0.]));
+        let mut released = false;
+        plan.refresh(&mut posts, |_| released = true, |_| unreachable!());
+        assert!(released && posts.is_empty());
+    }
+
+    #[test]
+    fn displaced_post_return_requires_a_clear_approach_and_two_unseen_actors() {
+        let v = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: true };
+        let mut p = Plan { path: vec![v.eye, [0.,500.,0.]], view: Some(v), ..Plan::default() };
+        let mut post = Post { spot: ([-150.,0.,0.], 0., [-147.,0.,0.,0.]), secondary: true,
+            car: [1;2], officer: [2;2], retry: 0, grounded: true, missed: 3,
+            live: Some(([-158.,0.,0.], [-151.,0.,0.])) };
+        assert!(p.return_view(&post).is_some());
+        post.missed = 2;
+        assert!(p.return_view(&post).is_none());
+        post.missed = 3;
+        post.live = Some(([-158.,0.,0.], [-147.,30.,0.]));
+        assert!(p.return_view(&post).is_none());
+        post.live = Some(([-158.,0.,0.], [-151.,0.,0.]));
+        // The nose and camera still point north as the route turns west.
+        p.path = vec![v.eye, [-500.,0.,0.]];
+        assert!(v.can_place(post.spot));
+        assert!(p.return_view(&post).is_none());
+    }
+
+    #[test]
+    fn primary_junction_waits_for_both_members_of_a_safe_reserve_to_leave_view() {
+        let v = View { eye: [150.,120.,0.], vehicle: None, camera: Some(0.), moving: false };
+        let junction = ([35.,50.,0.], 0., [32.,50.,0.,0.]);
+        let mut plan = Plan { path: vec![[0.;3], [0.,500.,0.]], view: Some(v),
+            spots: vec![junction], primary: 1, ..Plan::default() };
+        let mut posts = vec![Post { spot: ([30.,250.,0.], 0., [27.,250.,0.,0.]),
+            car: [1;2], officer: [2;2], retry: 0, grounded: true, secondary: false, missed: 0, live: None }; MAX_BLOCKS];
+        let reserve = ([-60.,144.,0.], 0., [-60.,147.,0.,0.]);
+        posts[0].spot = reserve;
+        posts[0].secondary = true;
+        assert!(plan.safe(reserve, true) && plan.candidate(junction, false));
+        assert!(!v.protected(reserve.0) && v.protected([-60.,147.,0.]));
+        let away = View { camera: Some(-std::f32::consts::FRAC_PI_2), ..v };
+        // A quick look back at the officer must restart the count.
+        for view in [v, away, away, v, away, away] {
+            plan.view = Some(view);
+            assert_eq!(plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!()), (0,0,0));
+            assert_eq!(posts[0].spot, reserve);
+        }
+        assert_eq!(plan.refresh(&mut posts, |_| unreachable!(), |_| {}), (1,1,1));
+        assert_eq!(posts.last().unwrap().spot, junction);
+    }
+
+    #[test]
+    fn reserve_waiting_for_an_officer_rechecks_the_return_lane() {
+        let eye = [0., 0., 0.];
+        let spot = ([4., -180., 0.], 0., [7., -180., 0., 0.]);
+        let view = View { eye, camera: Some(0.), vehicle: Some(0.), moving: true };
+        let mut plan = Plan { view: Some(view), path: vec![eye, [0., 500., 0.]],
+            recent_road: vec![[0., -209., 0.], [0., -163., 0.]], ..Plan::default() };
+        assert!(view.can_place(spot) && plan.safe(spot, true) && plan.on_return_lane(spot, true));
+        let mut posts = vec![Post { spot, secondary: true, car: [1;2], officer: [0;2],
+            retry: 0, grounded: true, missed: 0, live: None }];
+        plan.pending_officer = Some(spot);
+        plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert_eq!(posts[0].missed, 0);
+        plan.pending_officer = None;
+        plan.view = Some(View { camera: Some(std::f32::consts::PI), ..view });
+        plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert_eq!(posts[0].missed, 0);
+        plan.view = Some(view);
+        for count in 1..=2 {
+            plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+            assert_eq!(posts[0].missed, count); // no new officer request
+        }
+        let mut retired = Vec::new();
+        plan.refresh(&mut posts, |p| retired.push(p.spot), |_| unreachable!());
+        assert_eq!(retired, [spot]);
+        assert!(posts.is_empty());
+    }
+
+    #[test]
+    fn reroute_keeps_the_recent_furia_lane_open_for_a_u_turn() {
+        // Run 114612-029: the player had passed this reserve only 14 s
+        // earlier. Its car was 7.2 m from the driven lane, 242 m behind.
+        let eye = [891.64, -1202.04, 7.72];
+        let view = View { eye, camera: Some(0.27856), vehicle: Some(0.27856), moving: true };
+        let spot = ([950.91, -1436.25, 3.83], 17., [948.04, -1437.12, 3.83, 0.]);
+        let mut plan = Plan { path: drive_path(eye, [653.5,-640.5,14.3], None, view.vehicle),
+            view: Some(view), spots: vec![spot], ..Plan::default() };
+        assert!(plan.candidate(spot, true));
+        for pos in [[947.01,-1449.57,4.02], [941.26,-1428.03,4.11], [926.91,-1374.21,4.40],
+                    [921.78,-1350.99,4.08], [910.63,-1304.02,3.92], [901.63,-1251.02,5.05], eye] {
+            record_road(&mut plan.recent_road, pos);
+        }
+        assert!(!plan.candidate(spot, true));
+        let empty = Post { spot, secondary: true, car: [0;2], officer: [0;2],
+            retry: 0, grounded: false, missed: 0, live: None };
+        let mut posts = vec![empty];
+        plan.refresh(&mut posts, |p| assert!(!p.complete()), |_| unreachable!());
+        assert!(posts.is_empty(), "an unstaffed slot must not be filled on the return lane");
+        plan.pending_car = Some(spot);
+        posts.push(empty);
+        plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert_eq!(posts.len(), 1);
+        plan.pending_car = None;
+        plan.view = Some(View { camera: Some(std::f32::consts::PI), ..view });
+        posts[0] = Post { car: [1;2], officer: [2;2], missed: 2, ..empty };
+        plan.refresh(&mut posts, |_| unreachable!(), |_| unreachable!());
+        assert_eq!((posts[0].spot, posts[0].missed), (spot, 0));
+    }
+
+    #[test]
+    fn rear_reserves_check_both_actors_and_interpolated_road_height() {
+        let view = View { eye: [0.;3], camera: Some(0.), vehicle: Some(0.), moving: true };
+        let mut plan = Plan { path: vec![view.eye, [0.,500.,0.]], view: Some(view),
+            recent_road: vec![[0.,-190.,2.], [0.,-130.,10.]], ..Plan::default() };
+        let spot = |x: f32, z: f32| ([x,-160.,z], 0., [x-3.,-160.,z,0.]);
+        assert!(!plan.candidate(spot(8., 6.), true)); // on the ramp
+        assert!(!plan.candidate(spot(16.5, 6.), true)); // only the officer intrudes
+        assert!(plan.candidate(spot(18., 6.), true)); // clear beside it
+        assert!(plan.candidate(spot(8., 0.), true)); // under the ramp
+        plan.recent_road = vec![[0.,-190.,0.], [0.,-130.,0.]];
+        assert!(plan.candidate(spot(8., 6.), true)); // above the road
+        let ahead = ([160.,20.,0.], 0., [157.,20.,0.,0.]);
+        plan.recent_road = vec![[160.,0.,0.], [160.,40.,0.]];
+        plan.view = Some(View { camera: Some(std::f32::consts::PI), ..view });
+        assert!(plan.candidate(ahead, true), "forward deployment must not change");
+    }
+
+    #[test]
+    fn recent_road_is_bounded_and_never_bridges_a_teleport() {
+        let mut road = Vec::new();
+        for i in 0..=200 {
+            record_road(&mut road, [0., i as f32 * 2., 3.]);
+        }
+        assert_eq!(road[0], [0.,80.,3.]);
+        for _ in 0..200 { record_road(&mut road, [0.,400.5,3.]); }
+        assert_eq!(road.len(), 161);
+        record_road(&mut road, [0.,600.,3.]);
+        assert_eq!(road, [[0.,600.,3.]]);
+        record_road(&mut road, [0.,600.,13.]);
+        assert_eq!(road, [[0.,600.,13.]]);
+    }
+
+    #[test]
+    fn merge_recorded_in_225640_stays_open_even_with_camera_turned_away() {
+        for (eye, angle, at) in [
+            ([965.,-1520.,6.], 25.8_f32, [944.,-1411.,5.]),
+            ([965.,-1520.,6.], 25.8, [929.,-1375.,5.]),
+            ([864.,-1090.,18.], 15., [684.,-662.,14.]),
+            ([878.,-1142.,13.], 14., [661.,-657.,14.]),
+            ([954.,-1466.,4.], 17., [731.,-758.,10.]),
+        ] {
+            let view = View { eye, vehicle: Some(angle.to_radians()), camera: Some(std::f32::consts::PI), moving: true };
+            let spot = (at, 0., [at[0]+3., at[1], at[2], 0.]);
+            assert!(!view.can_place(spot));
+            let plan = Plan { view: Some(view), path: drive_path(eye, [-183.,2346.,0.], None, view.vehicle), ..Plan::default() };
+            let mut posts = vec![Post { spot, secondary: true, car: [1;2], officer: [2;2], retry: 0, grounded: true, missed: 2, live: None }];
+            plan.refresh(&mut posts, |_| {}, |_| unreachable!());
+            assert!(posts.is_empty(), "an offscreen ramp obstruction was recycled in place");
+        }
+    }
+
+    #[test]
+    fn survey_excludes_camera_and_car_lane_before_filling_twenty() {
+        let v = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: true };
+        let mut p = Plan { path: drive_path(v.eye, [0.,1000.,0.], None, v.vehicle), view: Some(v), ..Plan::default() };
+        p.survey(|[x,y,z]| {
+            let cross = (y/50.).round()*50.;
+            Some(if x.abs() < (cross-y).abs() { [0.,y,z] } else { [x,cross,z] })
+        });
+        assert_eq!(p.spots.len(), MAX_BLOCKS);
+        assert!(p.spots.iter().all(|&s| v.can_place(s) && !p.in_traffic(s.0)));
+        assert!(v.protected([50.,200.,0.]));
+        assert!(v.protected([0.,-80.,0.]));
+        assert!(!v.can_place(([12.,500.,0.],0.,[9.,500.,0.,0.])));
+        let side = View { camera: Some(std::f32::consts::FRAC_PI_2), ..v };
+        assert!(side.protected([-245.,0.,0.]));
+        assert!(!side.protected([245.,0.,0.]));
+        assert!(View { camera: None, ..v }.protected([0.,-300.,0.]));
+    }
+
+    #[test]
+    fn sparse_waterfront_prefers_verified_distant_crossings_to_the_merge() {
+        let v = View { eye: [0.;3], vehicle: Some(0.), camera: Some(0.), moving: false };
+        let mut plan = Plan { view: Some(v), path: vec![[0.;3], [0.,AHEAD,0.]], ..Plan::default() };
+        plan.survey(|[x,y,z]| (x < -295.).then_some([x,(y/64.).round()*64.,z]));
+        assert_eq!(plan.spots.len(), MAX_BLOCKS);
+        assert!(plan.spots.iter().all(|&s| !plan.approaching(s) && v.can_place(s)));
+    }
+
+    #[test]
+    fn a_stationary_survey_finds_feeders_between_the_original_rows() {
+        let v = View { eye: [0.; 3], camera: Some(0.), vehicle: Some(0.), moving: false };
+        let mut plan = Plan { path: vec![v.eye, [0., AHEAD, 0.]], view: Some(v), ..Plan::default() };
+        // Behind the stopped car, midway between the 128 and 160 m rows.
+        let road = |[x,y,z]: Point| ((y + 144.).abs() < 3.).then_some([x, -144., z]);
+        plan.reserves(road);
+        assert!(plan.spots.is_empty());
+        plan.reserve_phase = 1;
+        plan.reserves(road);
+        assert!(!plan.spots.is_empty());
+        assert!(plan.spots.iter().all(|&p| plan.candidate(p, true) && !plan.in_traffic(p.0)));
+        plan.view = Some(View { camera: Some(std::f32::consts::PI), ..v });
+        assert!(!plan.candidate(plan.spots[0], true));
+    }
+
+    #[test]
+    fn quarter_step_feeders_need_no_extra_probes_or_change_to_visibility() {
+        let v = View { eye: [0.; 3], camera: Some(0.), vehicle: Some(0.), moving: false };
+        let mut plan = Plan { path: vec![v.eye, [0., AHEAD, 0.]], view: Some(v), ..Plan::default() };
+        // A narrow road between the original and half-step rows. The second
+        // node on the same cross street must still be available.
+        let feeder = |[x,y,z]: Point| ((y + 136.).abs() < 3.).then_some([x, -136., z]);
+        for phase in 0..4 {
+            plan.reserve_phase = phase;
+            plan.reserves(feeder);
+            assert!(plan.spots.is_empty());
+        }
+        plan.reserve_phase = 4;
+        plan.reserves(feeder);
+        assert!(!plan.spots.is_empty());
+        assert!(plan.spots.iter().all(|&spot| plan.candidate(spot, true) && !v.protected(spot.0)));
+        plan.spots.clear();
+        plan.view = Some(View { camera: Some(std::f32::consts::PI), ..v });
+        plan.reserves(feeder);
+        assert!(plan.spots.iter().all(|s| flat(s.0, v.eye) > 375.));
+    }
+
+    #[test]
+    fn feeder_streets_supply_reserves_without_blocking_the_drivers_road() {
+        let mut plan = Plan { path: vec![[0.; 3], [0., AHEAD, 0.]], ..Plan::default() };
+        // A gap around the main avenue means no crossing can be assumed.
+        plan.survey(|[x,y,z]| (x.abs() >= 48.).then_some([x, (y / 64.).round() * 64., z]));
+        assert_eq!(plan.primary, 0);
+        assert_eq!(plan.spots.len(), MAX_BLOCKS);
+        assert!(plan.spots.iter().all(|&p| plan.safe(p, true) && !plan.in_traffic(p.0)));
+        plan.spots.clear();
+        plan.reserves(|[_,y,z]| Some([68.,y,z]));
+        assert!(plan.spots.is_empty(), "a parallel road alone cannot serve as a crossing");
+        plan.reserves(|[x,y,z]| Some([x,y,z+18.]));
+        assert!(plan.spots.is_empty());
+    }
+
+    #[test]
+    fn active_marker_uses_vehicle_heading_at_rest_then_tracks_the_driver() {
+        // Reproduce the player's 4 km marker without accessing route slots.
+        let p = [966., -1519., 6.];
+        let end = [-183., 2346., 0.];
+        let stopped = drive_path(p, end, None, Some(0.));
+        assert_eq!(stopped[1], [966., -759., 6.]);
+        let foot = drive_path(p, end, None, None);
+        assert!(foot[1][0] < p[0] && foot[1][1] > p[1]);
+        assert!((flat(foot[1], p) - AHEAD).abs() < 0.01);
+        assert_eq!(drive_path(p, end, None, Some(f32::NAN)), foot);
+        let turned = drive_path(p, end, Some([956., -1519., 6.]), Some(0.));
+        assert!((turned[1][0] - p[0] - AHEAD).abs() < 0.01);
+    }
+
+    #[test]
+    fn survey_uses_actual_travel_and_skips_overpasses() {
+        let pos = [0.; 3];
+        let to = [0., 400., 0.];
+        let path = drive_path(pos, to, Some([-10., 0., 0.]), Some(0.));
+        let mut plan = Plan { path, ..Plan::default() };
+        assert!(plan.in_traffic([55., 0., 0.]));
+        assert!(!plan.in_traffic([0., 55., 0.]));
+        plan.survey(|[x,y,_]| Some([x, y, if y.abs() > 10. { 8. } else { 0. }]));
+        assert!(plan.spots.is_empty());
+    }
 
     #[test]
     fn prices() {

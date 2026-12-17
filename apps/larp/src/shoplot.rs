@@ -44,6 +44,7 @@
 //! and the model's items in the inventory);
 //! `LARP_LOT_FREE=1` buys without charging (as the shop's free toggle).
 
+pub(crate) use super::copy::audit_stored_build;
 use super::copy::{self, Record};
 use super::{poll, settle, start_vehicle, DELETE_VEHICLE, FREEZE, GET_COORDS, HAS_MODEL_LOADED, MISSION_ENTITY, MODEL_RELEASE, REQUEST_MODEL};
 use crate::modaddr::Addr;
@@ -105,7 +106,7 @@ const ENTER_VEHICLE: Addr = Addr(0x4bf_a020);
 /// SET_PED_INTO_VEHICLE (ped 2, vehicle 2, seat).
 const INTO_VEHICLE: Addr = Addr(0x4bf_8ea0);
 /// SET_VEHICLE_AS_NO_LONGER_NEEDED (pointer to the handle).
-const VEHICLE_RELEASE: Addr = Addr(0x3c1_3060);
+pub(in crate::shoprooms) const VEHICLE_RELEASE: Addr = Addr(0x3c1_3060);
 /// IS_THIS_MODEL_A_BOAT and its two neighbours (helicopter, plane).
 const KIND_QUESTIONS: [Addr; 3] = [Addr(0x4a8_97e0), Addr(0x4a8_98a0), Addr(0x4a8_9900)];
 const INVENTORY_OF_PED: Addr = Addr(0x3e8_a2d0);
@@ -749,14 +750,14 @@ pub(crate) fn ask(key: u32) {
     match key {
         LOT if s.bays == 0 => {
             s.asked = Some(Asked::Buy);
-            menu::status(format!("Parking lot. {}.", asking_price(false)));
+            menu::status_args("Parking lot. {0}.", &[&asking_price(false)]);
         }
-        LOT => menu::status(format!("You own the parking lot: {} of {} bays used.", s.cars.len(), s.bays)),
+        LOT => menu::status_args("You own the parking lot: {0} of {1} bays used.", &[&s.cars.len(), &s.bays]),
         MORE if s.bays == 0 => menu::status("Buy the parking lot first."),
-        MORE if s.bays >= MOST => menu::status(format!("Your parking lot has {MOST} bays, the most it can have.")),
+        MORE if s.bays >= MOST => menu::status_args("Your parking lot has {0} bays, the most it can have.", &[&MOST]),
         MORE => {
             s.asked = Some(Asked::More);
-            menu::status(format!("Adding 50 bays. {}.", asking_price(true)));
+            menu::status_args("Adding 50 bays. {0}.", &[&asking_price(true)]);
         }
         _ => {}
     }
@@ -887,7 +888,7 @@ unsafe fn money_step(image: usize, me: [u64; 2], s: &mut State) {
                 s.say(if more { format!("Added 50 bays for {}. Your parking lot has {} bays.", money(i64::from(price)), s.bays) } else { format!("The parking lot is now yours, for {}. Drive in, stop and hold Y to park.", money(i64::from(price))) });
             } else {
                 tracing::warn!("lot: not bought: {o:?}");
-                menu::status(format!("Not bought: {}. Nothing was taken.", o.why()));
+                menu::status_args("Not bought: {0}. Nothing was taken.", &[&o.why()]);
             }
             return;
         }
@@ -902,7 +903,7 @@ unsafe fn money_step(image: usize, me: [u64; 2], s: &mut State) {
         let inventory = call(image + INVENTORY_OF_PED, &[me[0], me[1]])[0] as u32;
         match crate::shopmoney::start(image, inventory, Ask::Charge(price), "the parking lot") {
             Ok(ticket) => s.job = Some((ticket, price, more)),
-            Err(why) => menu::status(format!("Not bought. {why}")),
+            Err(why) => menu::status_args("Not bought. {0}", &[&why]),
         }
     }
 }
@@ -986,6 +987,13 @@ pub(in crate::shoprooms) unsafe fn maker_tick(image: usize, native: usize, me: [
                         let h = super::super::entity_handle(image, e);
                         let (inv, g) = tie(image, h);
                         call(image + INTO_VEHICLE, &[me[0], me[1], h[0], h[1], u64::from(u32::MAX)]);
+                        // Match stretch's stock driver on the private wheel comparison.
+                        if m == "furia" && super::super::switch("LARP_FURIA_HUBS").as_deref() == Some("1")
+                            && image + super::ENGINE_ON != 0
+                        {
+                            call(image + super::ENGINE_ON, &[h[0], h[1], 1, 1, 0]);
+                            tracing::info!("lot: Furia matched engine start {:x}:{:x}", h[0], h[1]);
+                        }
                         tracing::info!("lot: enternear:{m}: he is put in the one at ({:.1} {:.1} {:.1}), {:.0} m away, tied to {inv:#x} {}", p[0], p[1], p[2], dist2(p, at), guid(g));
                     }
                     None => tracing::warn!("lot: enternear:{m}: none within 120 m"),

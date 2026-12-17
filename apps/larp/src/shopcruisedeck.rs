@@ -71,6 +71,8 @@ pub(in crate::shoprooms) unsafe fn hull_pose(image: usize, hull: [u64; 2]) -> ([
 #[derive(Default)]
 struct Pace {
     frame: Option<u32>,
+    rail: RailTurn,
+    test_turn: Option<(u64, f32)>,
     period: f32,
     last: [f32; 2],
     carry: u64,
@@ -80,11 +82,52 @@ struct Pace {
     peak_ms: u64,
     applied_ms: u64,
     peak_rise: f32,
+    travel: f32,
+}
+
+// Retain the tangent's turn limit just long enough to regain the held
+// direction after rounding a rail. The gap between the last clipped step
+// and facing the open passage was 150 ms in 123803. A fresh stick
+// direction, release, aim or loss of ground has no inherited delay.
+#[derive(Default)]
+struct RailTurn(Option<(u64, f32)>);
+
+impl RailTurn {
+    fn limit(&mut self, now: u64, yaw: Option<f32>, clipped: bool) -> f32 {
+        let Some(yaw) = yaw.filter(|v| v.is_finite()) else {
+            self.0 = None;
+            return 40.;
+        };
+        if clipped {
+            self.0 = Some((now, yaw));
+        } else {
+            self.0 = self.0.filter(|&(then, old)|
+                now.saturating_sub(then) <= 160 && (old - yaw).cos() > 12_f32.to_radians().cos());
+        }
+        if self.0.is_some() { 20. } else { 40. }
+    }
 }
 
 static BUSY_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Pace {
+    // Private helm comparison. During the first hard turn in 133530
+    // each native correction was followed by a zero step, then a lateral
+    // one. Use the same bounded stride as a moving deck just for this
+    // pivot. Keep the normal heading ramp and collision sweep.
+    fn pivot_stride(&mut self, now: u64, walking: bool, goal: Option<(f32, u64)>, heading: Option<f32>) -> bool {
+        let prior = self.test_turn.take();
+        let (true, Some((yaw, ms)), Some(read)) = (walking, goal, heading) else { return false; };
+        if ms == 0 || !yaw.is_finite() || !read.is_finite() { return false; }
+        if let Some((until, original)) = prior
+            && now < until && (yaw - original).cos() > 25_f32.to_radians().cos() {
+            self.test_turn = prior;
+        } else if (yaw - read).cos() < -0.5 {
+            self.test_turn = Some((now + 650, yaw));
+        }
+        self.test_turn.is_some()
+    }
+
     fn stop(&mut self) {
         self.last = [0.; 2];
         self.carry = 0;
@@ -237,9 +280,10 @@ impl Watch {
         let distance = flat(p, self.sample.0);
         if elapsed >= 500 {
             self.sample = (p, now);
-            // At 6 m/s an unsupported walker slips 3 m in half a second.
-            // Allow movement at walking pace and some error between frames.
-            if distance > 0.45 + 0.004 * elapsed as f32 {
+            // Running can exceed the old 4 m/s guard. Credit only travel
+            // accepted by the deck with an active control this interval.
+            let travel = std::mem::take(&mut self.pace.travel);
+            if distance > 0.45 + (0.004 * elapsed as f32).max(travel) {
                 return Some("sliding on deck");
             }
         }
@@ -298,11 +342,138 @@ fn lift_frame(
     Some(step)
 }
 
+// Follow actual engine locomotion when the ship is stopped. Reject large
+// discontinuities (teleports, respawns) instead of dragging the floor away.
+fn native_delta(player: [f32; 3], boat: [f32; 3], h: f32, from: [f32; 2]) -> [f32; 2] {
+    let [fw, rt, _] = local(player, boat, h);
+    let d = [fw - from[0], rt - from[1]];
+    if d[0].hypot(d[1]) <= 1.25 { d } else { [0.; 2] }
+}
+
+// At sea, the game sometimes keeps facing the last world target after
+// carriage. Turn through the short arc, respecting aim and weapon selection.
+pub(in crate::shoprooms) fn turn_toward(read: f32, goal: f32, dt: u64) -> Option<f32> {
+    if !read.is_finite() || !goal.is_finite() || dt == 0 { return None; }
+    let (s, c) = (goal - read).sin_cos();
+    let error = s.atan2(c);
+    let limit = dt.min(50) as f32 * 0.001 * 540_f32.to_radians();
+    (error.abs() > 0.015).then(|| read + error.clamp(-limit, limit))
+}
+
+pub(in crate::shoprooms) fn grounded(player_z: f32, plate_z: f32) -> bool {
+    (player_z - (plate_z + PLATE_TOP + 1.)).abs() < 0.15
+}
+
+// A can mean jump and L3 can mean crouch or focus. Follow the actor's
+// current task, never a guessed stick binding. Only an unavailable TASK
+// reader warrants the legacy A fallback. An idle sample is valid.
+pub(in crate::shoprooms) fn fast_stride(gait: Option<[bool; 3]>, held_a: bool) -> bool {
+    match gait {
+        Some([walk, run, sprint]) => !walk && (run || sprint),
+        None => held_a,
+    }
+}
+
+// At the parked helm keep native walking, coasting and jumping intact.
+// Pace returns zero for a released stick, dead zone or paused clock.
+fn anchored_sprint(sprint: bool, free: bool, ms: u64, player_z: f32, plate_z: f32) -> bool {
+    sprint && !free && ms > 0 && grounded(player_z, plate_z)
+}
+
+fn controlled_stride(wish: [f32; 2], h: f32, ms: u64, sprint: bool, free: bool) -> ([f32; 2], Option<(f32, u64)>) {
+    let scale = if sprint && !free { 4.4 / 1.6 } else { 1. };
+    let facing = (!free && ms > 0 && wish != [0.; 2]).then(|| (h - wish[1].atan2(wish[0]), ms));
+    (wish.map(|v| v * (ms as f32 / 100.) * scale), facing)
+}
+
+fn stride(at: [f32; 2], delta: [f32; 2], mut advance: impl FnMut([f32; 2], [f32; 2]) -> [f32; 2]) -> [f32; 2] {
+    // Narrow portals and rail corners need the same swept clearance when
+    // running or skipping a frame as when walking at 60 Hz.
+    let n = (delta[0].hypot(delta[1]) / 0.06).ceil().clamp(1., 24.) as usize;
+    let piece = delta.map(|v| v / n as f32);
+    (0..n).fold(at, |p, _| advance(p, piece))
+}
+
+// A sprint can advance almost 1.5 m during a half turn. Start with the
+// pivot, then ease into the stride as the actor actually faces the stick.
+// Only reduce this frame's translation. Keep the heading request alive
+// even with the feet planted. Aim and airborne motion have no heading here.
+fn align_stride(delta: [f32; 2], goal: Option<(f32, u64)>, heading: Option<f32>, native: bool, limit: f32)
+    -> ([f32; 2], Option<(f32, u64)>)
+{
+    let normal = if native { None } else { goal };
+    let (Some((yaw, _)), Some(read)) = (goal, heading) else { return (delta, normal); };
+    let (sin, cos) = (yaw - read).sin_cos();
+    let error = sin.atan2(cos).abs().to_degrees();
+    if !error.is_finite() || error <= 10. { return (delta, normal); }
+    let t = ((limit - error) / (limit - 10.)).clamp(0., 1.);
+    let weight = t * t * (3. - 2. * t);
+    (delta.map(|x| x * weight), goal)
+}
+
+// Resolve contact before asking the actor to turn. At a rail the floor
+// mask can remove an entire component of a diagonal stride. Facing the
+// original stick while taking the surviving step made the ped sidestep.
+fn guided_stride(
+    at: [f32; 2], delta: [f32; 2], h: f32, goal: Option<(f32, u64)>,
+    heading: Option<f32>, native: bool, sea: Option<(&mut RailTurn, u64)>,
+    mut advance: impl FnMut([f32; 2], [f32; 2], bool) -> [f32; 2],
+) -> ([f32; 2], Option<(f32, u64)>) {
+    if delta == [0.; 2] {
+        if let Some((rail, _)) = sea { rail.0 = None; }
+        return (at, align_stride(delta, goal, heading, native, 40.).1);
+    }
+    let mut travel = delta;
+    let mut correct = false;
+    if native && let (Some((yaw, ms)), Some(read)) = (goal, heading) && read.is_finite() {
+        // Native footsteps can still follow the old animation through a
+        // reversal. Keep their measured pace, but discard lateral momentum
+        // while steering. A released stick, jump or aim keeps native motion.
+        let speed = delta[0].hypot(delta[1]);
+        let (s, c) = (h - yaw).sin_cos();
+        if speed > 0.001 && c * delta[0] + s * delta[1] < 20_f32.to_radians().cos() * speed {
+            let length = speed.min(0.0016 * ms as f32);
+            travel = [c * length, s * length];
+            correct = true;
+        }
+    }
+    let end = stride(at, travel, |p, d| advance(p, d, !native));
+    let accepted = walkway::sub(end, at);
+    let mut face = goal;
+    if let (Some((_, ms)), Some(read)) = (goal, heading)
+        && read.is_finite() && (accepted[0] - travel[0]).hypot(accepted[1] - travel[1]) > 0.0001
+        && accepted[0].hypot(accepted[1]) > 0.15 * travel[0].hypot(travel[1])
+    {
+        // A complete block or tiny tangent keeps the original turn request.
+        face = Some((h - accepted[1].atan2(accepted[0]), ms));
+        correct = true;
+    }
+    // When the moving floor clips a diagonal, turn immediately but ease
+    // into and out of the surviving step within 20 degrees of its yaw.
+    let limit = sea.map_or(40., |(rail, now)| {
+        let yaw = goal.filter(|_| heading.is_some_and(f32::is_finite)).map(|(yaw, _)| yaw);
+        rail.limit(now, yaw, correct)
+    });
+    let (aligned, command) = align_stride(accepted, face, heading, native && !correct, limit);
+    let next = if aligned == accepted {
+        end
+    } else if aligned == [0.; 2] {
+        at
+    } else {
+        // The shorter path may cut a different corner. Sweep it too, without
+        // asking the automatic doorway guide for another change of course.
+        stride(at, aligned, |p, d| advance(p, d, false))
+    };
+    (next, command)
+}
+
 // For a human walker, integrate the stick once per accepted frame.
 // RIG is already held here. Never wait for WORLD or call back into the rig.
 pub(in crate::shoprooms) unsafe fn passenger_frame(
-    image: usize, boat: [u64; 2], mut step: stretch::Walk, h: f32, now: u64, stick: [f32; 2], frame: Option<u32>,
-) -> Option<stretch::Walk> {
+    image: usize, boat: [u64; 2], mut step: stretch::Walk, h: f32, now: u64, frame: Option<u32>,
+    (stick, sprint, free_aim): ([f32; 2], bool, bool), anchored: Option<([f32; 3], [f32; 3])>,
+    actor: Option<[u64; 2]>, test_turn: bool,
+) -> Option<(stretch::Walk, Option<(f32, u64)>)> {
     if step.support.is_none() { return None; }
     let Ok(mut lock) = super::WORLD.try_lock() else {
         BUSY_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -318,7 +489,7 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
     if !walkway::joined(stop) || l.support() != step.support { return None; }
     if step.riding {
         if step.car.map(|c| c.0) != l.car_handle() { return None; }
-        return lift_frame(watch, stop, step, now);
+        return lift_frame(watch, stop, step, now).map(|pose| (pose, None));
     }
     if !watch.manual() { return None; }
     let dt = now.saturating_sub(watch.input_frame);
@@ -337,11 +508,54 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
         self::step([0.; 2], stick, camera, h, 100)
     } else { [0.; 2] };
     let ms = watch.pace.elapsed(frame, dt, wish);
-    if ms > 0 {
-        let delta = wish.map(|v| v * (ms as f32 / 100.));
-        let to = walkway::manual_advance(stop, watch.at, delta, l.car_handle().is_some());
-        let actual = unsafe { l.around_seats(image, watch.at, to) };
-        watch.pace.contact(delta, walkway::sub(actual, watch.at));
+    let at = walkway::add(stop.offset(), watch.at);
+    // An anchored hull still has a moving support outside the fixed
+    // helm. Reading its displacement as a stride feeds it back next frame.
+    let native = anchored.filter(|(player, _)| stretch::flat_helm(step)
+        && !anchored_sprint(sprint, free_aim, ms, player[2], step.z));
+    let (requested, goal) = controlled_stride(wish, h, ms, sprint, free_aim);
+    let heading = actor.filter(|_| goal.is_some()).and_then(|me| {
+        // SAFETY: the rig's current passenger, before any carry or rotation.
+        let p = anchored.map(|(p, _)| p).unwrap_or_else(|| unsafe {
+            unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]))
+        });
+        grounded(p[2], step.z).then(|| unsafe {
+            f32::from_bits(call(image + super::GET_HEADING, &me)[0] as u32)
+        })
+    });
+    let pivot = watch.pace.pivot_stride(now, test_turn && native.is_some() && !sprint && !free_aim, goal, heading);
+    if pivot && watch.trace {
+        tracing::info!("cruise rail pivot: {now} walk true");
+    }
+    let native = native.filter(|_| !pivot);
+    let delta = if let Some((player, boat)) = native {
+        // Preserve the native stride and coasting at the stationary helm.
+        watch.pace.stop();
+        native_delta(player, boat, h, at)
+    } else {
+        requested
+    };
+    let door = l.car_handle().is_some();
+    let sea = if anchored.is_none() {
+        Some((&mut watch.pace.rail, now))
+    } else {
+        watch.pace.rail.0 = None;
+        None
+    };
+    let (actual, facing) = guided_stride(watch.at, delta, h, goal, heading, native.is_some(), sea, |from, d, guide| {
+        let to = if guide && !pivot {
+            walkway::manual_advance(stop, from, d, door)
+        } else {
+            walkway::advance(stop, from, d, door)
+        };
+        unsafe { l.around_seats(image, from, to) }
+    });
+    if delta != [0.; 2] {
+        let accepted = walkway::sub(actual, watch.at);
+        watch.pace.contact(delta, accepted);
+        if ms > 0 {
+            watch.pace.travel += accepted[0].hypot(accepted[1]);
+        }
         watch.at = actual;
     }
     let at = walkway::add(stop.offset(), watch.at);
@@ -354,7 +568,7 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
     step.rise = (z - step.z).clamp(-0.35, 0.35);
     if ms > 0 { watch.pace.peak_rise = watch.pace.peak_rise.max(step.rise.abs()); }
     step.z = z;
-    Some(step)
+    Some((step, facing))
 }
 
 // The ends of a landing barge stand 1.37 m above its walking
@@ -939,6 +1153,262 @@ mod tests {
         assert_eq!(step(at, [0.12, 0.0], 2.0, 0.0, 50), at);
         let left = step(at, [0.0, 1.0], std::f32::consts::FRAC_PI_2, 0.0, 50);
         assert!(left[1] < 0.0);
+    }
+
+    #[test]
+    fn parked_deck_accepts_the_native_stride_and_ignores_teleports() {
+        let boat = [1452.1, -2607.5, 34.78];
+        let h = 91.7_f32.to_radians();
+        let from = [-95.47, -7.83];
+        let player = world(boat, h, [-95.35, -7.87], 37.76);
+        let [u, v] = native_delta(player, boat, h, from);
+        assert!((u - 0.12).abs() < 0.001 && (v + 0.04).abs() < 0.001);
+        assert_eq!(native_delta([0.; 3], boat, h, from), [0.; 2]);
+    }
+
+    #[test]
+    fn deck_speed_follows_native_gait_even_when_a_is_jump() {
+        for held in [false, true] {
+            assert!(!fast_stride(Some([true, false, false]), held));
+            assert!(!fast_stride(Some([false; 3]), held));
+            assert!(!fast_stride(Some([true, true, false]), held));
+            assert!(fast_stride(Some([false, true, false]), held));
+            assert!(fast_stride(Some([false, false, true]), held));
+            assert_eq!(fast_stride(None, held), held);
+        }
+    }
+
+    #[test]
+    fn deck_gait_never_accelerates_aim_or_a_released_stick() {
+        let run = fast_stride(Some([false, true, false]), false);
+        let walk = fast_stride(Some([true, false, false]), true);
+        let stride = |active, free, ms| controlled_stride([0.16, 0.], 0., ms, active, free);
+        assert!((stride(run, false, 20).0[0] - 0.088).abs() < 1e-6);
+        assert!((stride(walk, false, 20).0[0] - 0.032).abs() < 1e-6);
+        assert_eq!(stride(run, true, 20), stride(walk, true, 20));
+        assert_eq!(stride(run, false, 0), ([0.; 2], None));
+    }
+
+    #[test]
+    fn helm_pivot_only_assists_a_short_grounded_reversal() {
+        let mut pace = Pace::default();
+        let goal = Some((std::f32::consts::PI, 17));
+        assert!(!pace.pivot_stride(0, false, goal, Some(0.)));
+        assert!(!pace.pivot_stride(0, true, goal, None));
+        assert!(!pace.pivot_stride(0, true, goal, Some(2.7)));
+        assert!(pace.pivot_stride(1, true, goal, Some(0.)));
+        assert!(pace.pivot_stride(450, true, goal, Some(3.1)));
+        assert!(!pace.pivot_stride(651, true, goal, Some(3.1)));
+        assert!(pace.pivot_stride(701, true, goal, Some(0.)));
+        assert!(!pace.pivot_stride(717, true, Some((1.5, 16)), Some(1.5)));
+        assert!(pace.pivot_stride(800, true, goal, Some(0.)));
+        assert!(!pace.pivot_stride(810, true, None, Some(0.)));
+        assert!(!pace.pivot_stride(827, true, goal, Some(3.1)));
+        let edge = [-4.738, -0.53];
+        let step = |delta| stride(edge, delta, |p, d| walkway::advance(super::super::levels::Stop::Top, p, d, false));
+        assert_eq!(step([-0.027, 0.]), edge);
+        assert!(step([0.027, 0.])[0] > edge[0]);
+        assert!(step([-0.027, -0.025])[1] < edge[1]);
+    }
+
+    #[test]
+    fn parked_sprint_preserves_free_aim_idle_airborne_and_native_walk() {
+        let plate = 34.78;
+        let player = plate + PLATE_TOP + 1.02;
+        assert!(anchored_sprint(true, false, 16, player, plate));
+        assert!(!anchored_sprint(false, false, 16, player, plate));
+        assert!(!anchored_sprint(true, true, 16, player, plate));
+        assert!(!anchored_sprint(true, false, 0, player, plate));
+        assert!(!anchored_sprint(true, false, 16, player + 0.4, plate));
+        assert!(!anchored_sprint(true, false, 16, player - 0.4, plate));
+        assert!(!anchored_sprint(true, false, 16, f32::NAN, plate));
+    }
+
+    #[test]
+    fn walking_and_running_rotate_before_moving_across_the_deck() {
+        for sprint in [false, true] {
+            for native in [false, true] {
+                for turn in [-179_f32, -90., 90., 179.] {
+                    let yaw = 6.25;
+                    let (stride, goal) = controlled_stride([0.16, 0.], yaw, 16, sprint, false);
+                    let mut facing = yaw + turn.to_radians();
+                    let mut previous = 0.;
+                    for _ in 0..32 {
+                        let error = (yaw - facing).sin().atan2((yaw - facing).cos()).abs().to_degrees();
+                        let (travel, command) = align_stride(stride, goal, Some(facing), native, 40.);
+                        if error >= 40. { assert_eq!(travel, [0.; 2]); }
+                        if error > 10. { assert_eq!(command, goal); }
+                        assert!(travel[0] >= previous && travel[0] <= stride[0]);
+                        previous = travel[0];
+                        if let Some((goal, dt)) = command {
+                            facing = turn_toward(facing, goal, dt).unwrap_or(facing);
+                        }
+                    }
+                    assert_eq!(previous, stride[0]);
+                    assert!((yaw - facing).cos() > 15_f32.to_radians().cos());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turn_along_both_surveyed_helm_edges_then_resume_the_stick_direction() {
+        use super::super::levels::Stop;
+        let h = 6.0256;
+        let angle = 72_f32.to_radians();
+        let (s, c) = angle.sin_cos();
+        for sprint in [false, true] {
+            let (delta, goal) = controlled_stride([0.16 * c, -0.16 * s], h, 16, sprint, false);
+            for (start, corner, rail) in [([-4.7987, 2.2559], -4.75, 2.25), ([-4.59, 1.756], -4.25, 1.75)] {
+                let mut at = start;
+                let mut facing = h + angle;
+                let mut resumed = false;
+                let mut turn = RailTurn::default();
+                for i in 0..120 {
+                    let (next, command) = guided_stride(at, delta, h, goal, Some(facing), false, Some((&mut turn, i * 16)),
+                        |from, d, guide| if guide {
+                            walkway::manual_advance(Stop::Top, from, d, true)
+                        } else {
+                            walkway::advance(Stop::Top, from, d, true)
+                        });
+                    let (yaw, ms) = command.unwrap();
+                    if i == 0 {
+                        assert_eq!(next, at);
+                        assert!((h - yaw).abs() < 0.001);
+                    }
+                    if at[0] < corner && next[0] < corner {
+                        assert!(next[1] >= rail);
+                    }
+                    let [df, dr] = walkway::sub(next, at);
+                    assert!(df.hypot(dr) <= delta[0].hypot(delta[1]) + 0.0001);
+                    facing = turn_toward(facing, yaw, ms).unwrap_or(facing);
+                    at = next;
+                    if at[1] < start[1] - 0.08 && (facing - h - angle).abs() < 0.02 {
+                        resumed = true;
+                        break;
+                    }
+                }
+                assert!(resumed, "stuck at {at:?} from {start:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn underway_helm_corner_turns_before_resuming_clipped_stride() {
+        // F -4.228 at w100.587 in 120956-173. The floor edge drops
+        // the forward component while the rightward path stays open.
+        let at = [-4.228, 0.771];
+        let delta = [-0.052, 0.042];
+        let goal = Some((-141_f32.to_radians(), 17));
+        let run = |degrees: f32, underway: bool, clipped| {
+            let mut turn = RailTurn::default();
+            guided_stride(at, delta, 0., goal, Some(degrees.to_radians()), false, underway.then_some((&mut turn, 17)),
+                |p, d, _| walkway::add(p, [if clipped { 0. } else { d[0] }, d[1]]))
+        };
+        for degrees in [-141., -117.5, -113.] {
+            let (next, command) = run(degrees, true, true);
+            assert_eq!(next, at);
+            let (yaw, ms) = command.unwrap();
+            assert!((yaw.to_degrees() + 90.).abs() < 0.01);
+            assert!(turn_toward(degrees.to_radians(), yaw, ms).is_some());
+        }
+        let partial = run(-105., true, true).0;
+        assert_eq!(partial[0], at[0]);
+        assert!(partial[1] > at[1] && partial[1] < at[1] + delta[1]);
+        assert!((run(-90., true, true).0[1] - at[1] - delta[1]).abs() < 0.0001);
+        // Neither the stationary helm nor a freely moving stride is delayed.
+        assert!(run(-113., false, true).0[1] > at[1]);
+        assert!(run(-113., true, false).0[0] < at[0]);
+    }
+
+    #[test]
+    fn clearing_a_rail_keeps_the_tighter_turn_only_for_the_same_held_direction() {
+        let mut turn = RailTurn::default();
+        let at = [-4.243, 1.752];
+        let delta = [0.010, -0.024];
+        let yaw = 67.4_f32.to_radians();
+        let mut run = |now, heading: f32, clipped| {
+            guided_stride(at, delta, 0., Some((yaw, 17)), Some(heading.to_radians()),
+                false, Some((&mut turn, now)), |p, d, _| walkway::add(p, [d[0], if clipped { 0. } else { d[1] }]))
+        };
+        assert!(run(0, 0., true).0[0] > at[0]);
+        for (ms, heading) in [(80, 36.), (97, 45.2)] {
+            assert_eq!(run(ms, heading, false), (at, Some((yaw, 17))));
+        }
+        assert!(run(114, 53.9, false).0[1] < at[1]);
+        assert_eq!(run(147, 67.4, false).0, walkway::add(at, delta));
+        assert_eq!(turn.limit(161, Some(yaw), false), 40.);
+        assert_eq!(turn.limit(170, Some(yaw), true), 20.);
+        assert_eq!(turn.limit(180, Some(yaw + std::f32::consts::PI), false), 40.);
+        assert_eq!(turn.limit(190, Some(yaw), true), 20.);
+        assert_eq!(turn.limit(200, None, false), 40.);
+        assert_eq!(turn.limit(211, Some(yaw), false), 40.);
+    }
+
+    #[test]
+    fn parked_side_step_preserves_native_pace_and_coasting() {
+        let goal = Some((std::f32::consts::PI, 16));
+        let drift = [0., 0.015];
+        let run = |d, target, heading| guided_stride([0.; 2], d, 0., target, heading, true, None,
+            |p, step, _| walkway::add(p, step));
+        let (next, face) = run(drift, goal, Some(std::f32::consts::PI));
+        assert!((next[0] + 0.015).abs() < 0.0001 && next[1].abs() < 0.0001);
+        assert_eq!(face, goal);
+        assert_eq!(run(drift, goal, Some(0.)), ([0.; 2], goal));
+        assert_eq!(run(drift, None, Some(0.)), (drift, None));
+        assert_eq!(run(drift, goal, None), (drift, None));
+        assert_eq!(run([-0.015, 0.], goal, Some(std::f32::consts::PI)), ([-0.015, 0.], None));
+    }
+
+    #[test]
+    fn blocked_input_keeps_its_turn_and_free_aim_never_requests_one() {
+        let goal = Some((0., 16));
+        let run = |d, target| guided_stride([0.; 2], d, 0., target, Some(0.), false, Some((&mut RailTurn::default(), 0)),
+            |_, step, _| [0., step[1]]);
+        assert_eq!(run([0.025, 0.], goal), ([0.; 2], goal));
+        assert_eq!(run([0.025, 0.0001], goal).1, goal);
+        assert_eq!(run([0.025, 0.02], None), ([0., 0.02], None));
+    }
+
+    #[test]
+    fn pivot_preserves_aim_airborne_motion_and_native_coasting() {
+        let delta = [0.03, -0.02];
+        let goal = Some((0., 17));
+        assert_eq!(align_stride(delta, None, Some(3.), false, 40.), (delta, None));
+        assert_eq!(align_stride(delta, goal, None, false, 40.), (delta, goal));
+        assert_eq!(align_stride(delta, goal, Some(f32::NAN), true, 40.), (delta, None));
+        assert_eq!(align_stride(delta, goal, Some(std::f32::consts::TAU - 0.003), true, 40.), (delta, None));
+        assert_eq!(align_stride(delta, None, Some(2.), true, 40.), (delta, None));
+    }
+
+    #[test]
+    fn running_changes_speed_and_turns_toward_camera_relative_travel_unless_aiming() {
+        let h = 2.2;
+        let wish = step([0.; 2], [1., 0.], 0., h, 100);
+        let (walk, _) = controlled_stride(wish, h, 50, false, false);
+        let (run, turn) = controlled_stride(wish, h, 50, true, false);
+        assert!((walk[0].hypot(walk[1]) - 0.08).abs() < 0.001);
+        assert!((run[0].hypot(run[1]) - 0.22).abs() < 0.001);
+        assert!((turn.unwrap().0.sin() + 1.).abs() < 0.001);
+        assert_eq!(controlled_stride(wish, h, 50, true, true), (walk, None));
+        assert_eq!(controlled_stride(wish, h, 0, true, false), ([0.; 2], None));
+        let aim = turn_toward(3.1, -3.1, 16).unwrap();
+        assert!(aim > 3.1 && aim < 3.2);
+        assert!(turn_toward(0., 3., 1000).unwrap() < 0.5);
+        assert!(turn_toward(0., f32::NAN, 16).is_none());
+        let mut w = watch();
+        w.pace.travel = 3.;
+        assert_eq!(w.check([0.; 3], PLATE, [3., 0., 0.9], 500), None);
+        assert_eq!(w.check([0.; 3], PLATE, [6., 0., 0.9], 1000), Some("sliding on deck"));
+    }
+
+    #[test]
+    fn long_strides_cannot_skip_a_thin_partition() {
+        let end = stride([0.; 2], [0.3, 0.], |at, step| {
+            let next = walkway::add(at, step);
+            if (0.10..0.17).contains(&next[0]) { at } else { next }
+        });
+        assert!(end[0] < 0.1);
     }
 
     #[test]

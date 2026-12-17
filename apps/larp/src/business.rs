@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use larp_hle::settings::shop as menu;
 
 use crate::shop::{call, children, joaat};
-use crate::shopmoney::{Ask, money};
+use crate::shopmoney::{Ask, daily, money};
 use crate::shopprompt::Source;
 
 /// The businesses' and operations' upgrades (the effective figures).
@@ -93,9 +93,9 @@ impl Business {
     }
 }
 
-/// "two days" (as the texts had it), "1 day", "14 days".
+/// Localized wait time for the home and business pages.
 pub(crate) fn wait_days_text(days: i64) -> String {
-    format!("{} {}", crate::shopconfig::word(days), if days == 1 { "day" } else { "days" })
+    larp_i18n::tr_n("1 day", "{0} days", days.max(0) as u64, &[])
 }
 
 const N: usize = 14;
@@ -148,6 +148,10 @@ pub(crate) static BUSINESSES: [Business; N] = [
 /// Where a business's takings are collected, for its texts.
 pub(crate) fn collect_where(b: &Business) -> &'static str {
     if b.partnership() { "at the sidewalk marker" } else if b.blip.is_some() { "at the bar inside" } else { "at its door" }
+}
+
+pub(crate) fn collect_where_word(b: &Business) -> String {
+    larp_i18n::tr(collect_where(b))
 }
 
 /// Takings wait at most this many in-game days (shopconfig's).
@@ -258,7 +262,7 @@ pub(crate) fn privacy_ask(key: u32) {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = guard.as_mut() else { return };
     if !s.owned[i] {
-        menu::status(format!("Buy {} first.", b.name));
+        menu::status_args("Buy {0} first.", &[&b.name]);
         return;
     }
     s.private[i] = !s.private[i];
@@ -300,6 +304,8 @@ struct State {
     /// these by winding the clock back at the current upgrade rate.
     unpaid: [u32; ACCOUNTS],
     retry_at: u64,
+    hold_until: u64,
+    daily: Option<Payday>,
     job: Option<Job>,
     /// Which business, the displayed dollars and when they were counted.
     shown: Option<(usize, u32, i64)>,
@@ -331,6 +337,15 @@ enum What {
     Buy { i: usize, price: u32 },
     Collect { i: usize, amount: u32, at: i64 },
     Give { amount: u32 },
+}
+
+const CUTSCENE: Addr = Addr(0x4bf_56c0);
+
+// The gameplay clock jumps during sleep. A mission cooldown is elapsed
+// time in this loaded world only. A cutscene alone can be ordinary sleep.
+fn hold_until(previous: u64, mission: bool, cutscene: bool, now: u64) -> u64 {
+    let delay = if mission { 300_000 } else if cutscene { 3_000 } else { return previous };
+    previous.max(now.saturating_add(delay))
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -401,18 +416,26 @@ pub(crate) fn save_lines() -> Vec<String> {
 }
 
 fn account_lines(s: &State) -> Vec<String> {
-    (0..ACCOUNTS).filter(|&i| s.owned[i]).map(|i| {
+    let mut lines: Vec<_> = (0..ACCOUNTS).filter(|&i| s.owned[i]).map(|i| {
         let (key, name) = account(i);
         let private = u8::from(i < N && s.private[i]);
         let rest = if s.unpaid[i] > 0 { format!(" {}", s.unpaid[i]) } else { String::new() };
         format!("b {key:08x} 1 {} {private}{rest} # {name}", s.last[i])
-    }).collect()
+    }).collect();
+    if let Some(p) = &s.daily {
+        lines.push(p.record());
+    } else if s.retry_at == u64::MAX {
+        // Keep the quarantine through a second save instead of silently replaying.
+        lines.push("b pending invalid".into());
+    }
+    lines
 }
 
 /// The state of the save loaded (modsave): what it owns, nothing else.
 pub(crate) fn restore(lines: &[String]) {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(s) = guard.as_mut() else { return };
+    daily::reset();
     restore_accounts(s, lines);
     let owned: Vec<&str> = (0..ACCOUNTS).filter(|&i| s.owned[i]).map(|i| account(i).1).collect();
     tracing::info!("business: state restored: owned {owned:?}");
@@ -424,6 +447,8 @@ fn restore_accounts(s: &mut State, lines: &[String]) {
     s.last = [0; ACCOUNTS];
     s.unpaid = [0; ACCOUNTS];
     s.retry_at = 0;
+    s.hold_until = 0;
+    s.daily = None;
     s.job = None;
     s.shown = None;
     s.said = None;
@@ -437,6 +462,14 @@ fn restore_accounts(s: &mut State, lines: &[String]) {
                 s.private[i] = BUSINESSES[i].privacy && w.get(3).is_some_and(|p| *p == "1");
             }
             s.unpaid[i] = w.get(4).and_then(|v| v.parse().ok()).unwrap_or(0);
+        }
+    }
+    let mut pending = crate::modsave::tagged(lines, "b").filter(|w| w.first() == Some(&"pending"));
+    if let Some(w) = pending.next() {
+        if pending.next().is_none() { s.daily = Payday::parse(s, &w); }
+        if s.daily.is_none() {
+            tracing::error!("business: invalid pending BuckMe receipt, automatic payouts paused");
+            s.retry_at = u64::MAX;
         }
     }
 }
@@ -501,6 +534,79 @@ fn settle(batch: &[Takings], mut credit: u32, last: &mut [i64], unpaid: &mut [u3
     debug_assert_eq!(credit, 0);
 }
 
+/// Keep the original rates and paid-through dates with the request. A save
+/// can commit between the native credit and the next script tick. The
+/// account row then still describes the unpaid day, with this receipt
+/// allowing either inventory snapshot to be recovered without a replay.
+struct Payday {
+    receipt: daily::Receipt,
+    at: i64,
+    batch: [Takings; ACCOUNTS],
+}
+
+impl Payday {
+    fn record(&self) -> String {
+        let mut line = format!("b pending {} {}", self.at, self.receipt.record());
+        for (i, t) in self.batch.iter().enumerate().filter(|(_, t)| t.due != 0) {
+            line.push_str(&format!(" {:08x}:{}:{}", account(i).0, t.due, t.through));
+        }
+        line
+    }
+
+    fn parse(s: &State, words: &[&str]) -> Option<Self> {
+        let at = words.get(1)?.parse::<i64>().ok()?;
+        let end = if words.get(7) == Some(&"held") { 8 } else { 7 };
+        let receipt = daily::Receipt::parse(words.get(2..end)?)?;
+        let mut batch = [Takings::default(); ACCOUNTS];
+        let mut total = 0u64;
+        for part in words.get(end..)? {
+            let mut fields = part.split(':');
+            let i = account_index(u32::from_str_radix(fields.next()?, 16).ok()?)?;
+            let due = fields.next()?.parse::<u32>().ok()?;
+            let through = fields.next()?.parse::<i64>().ok()?;
+            if fields.next().is_some() || !s.owned[i] || s.last[i] <= 0 || batch[i].due != 0
+                || due == 0 || through < s.last[i] || through > at { return None; }
+            batch[i] = Takings { waiting: due, due, through };
+            total += u64::from(due);
+        }
+        (total == u64::from(receipt.amount)).then_some(Self { receipt, at, batch })
+    }
+}
+
+fn booked(s: &mut State, batch: &[Takings], paid: u32, due: u64, clock: i64) {
+    settle(batch, paid, &mut s.last, &mut s.unpaid);
+    s.shown = None;
+    tracing::info!("business: daily deposit {paid} of {due} to BuckMe at {clock}");
+    menu::status_args("Your businesses paid {0} into BuckMe.", &[&larp_i18n::money(i64::from(paid))]);
+}
+
+fn finish_daily(s: &mut State, result: daily::Result, now: u64) {
+    let Some(p) = s.daily.as_mut() else { return };
+    match result {
+        daily::Result::Waiting => return,
+        daily::Result::Uncertain => {
+            p.receipt.held = true;
+            if s.retry_at == 0 {
+                tracing::warn!("business: BuckMe confirmation outstanding, automatic replay blocked");
+            }
+            s.retry_at = now.saturating_add(5000);
+            return;
+        }
+        daily::Result::Refused => {
+            tracing::info!("business: BuckMe credit not received, keeping the day's takings");
+            s.retry_at = now.saturating_add(60_000);
+        }
+        daily::Result::Credited(paid) => {
+            let due = p.receipt.amount;
+            if paid == 0 || paid > due { return; }
+            let (batch, at) = (p.batch, p.at);
+            booked(s, &batch, paid, u64::from(due), at);
+            s.retry_at = if paid < due { now.saturating_add(60_000) } else { 0 };
+        }
+    }
+    s.daily = None;
+}
+
 /// # Safety
 /// Called on the script thread by modsave with its save guard held and
 /// the active inventory sampled between money requests.
@@ -511,7 +617,13 @@ pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::sho
     }
     let mut guard = STATE.try_lock().ok()?;
     let s = guard.as_mut()?;
-    if s.job.is_some() || now < s.retry_at || !s.owned.contains(&true) { return None; }
+    if !s.owned.contains(&true) { return None; }
+    // Only the title's own objective extends the long hold. Observe it even
+    // before a day comes due, and clear it on every change of save.
+    if image + CUTSCENE == 0 { return None; }
+    let cutscene = unsafe { call(image + CUTSCENE, &[]) }[0] & 0xff != 0;
+    s.hold_until = hold_until(s.hold_until, crate::shophud::title_objective_shows(image), cutscene, now);
+    if s.job.is_some() || s.daily.is_some() || now < s.retry_at { return None; }
     // SAFETY: the caller is on the script thread.
     let clock = unsafe { crate::shopclock::epoch(image) };
     // Refresh the clock before testing for a pause. The first sample
@@ -520,27 +632,46 @@ pub(crate) unsafe fn deposit_due(image: usize, inventory: u32, all: &[crate::sho
     let batch: [Takings; ACCOUNTS] = std::array::from_fn(|i| balance(s, i, clock));
     let due = batch.iter().map(|t| u64::from(t.due)).sum::<u64>();
     if due == 0 { return None; }
-    // Retry later if BuckMe is missing, full or unverified. No claim
-    // against these takings has been recorded at this point.
-    s.retry_at = now + 5_000;
-    // SAFETY: same idle inventory, still in the save guard.
-    let (paid, after) = unsafe { crate::shopmoney::deposit_business(image, inventory, all, due) }?;
-    settle(&batch, paid, &mut s.last, &mut s.unpaid);
-    s.shown = None;
-    tracing::info!("business: daily deposit {paid} of {due} to BuckMe at {clock}");
-    Some(after)
+    if now < s.hold_until {
+        s.retry_at = s.hold_until.min(now.saturating_add(30_000));
+        tracing::info!("business: holding {due} for BuckMe until {} ms", s.hold_until);
+        return None;
+    }
+    // SAFETY: same idle inventory, still in the save guard. No second
+    // destination for a short, missing or refused request.
+    match unsafe { daily::begin(image, inventory, all, due, now) } {
+        Some(daily::Start::Extended(paid, after)) => {
+            booked(s, &batch, paid, due, clock);
+            s.retry_at = now.saturating_add(5000);
+            Some(after)
+        }
+        Some(daily::Start::Sent(receipt)) => {
+            tracing::info!("business: BuckMe credit {} requested at {clock}", receipt.amount);
+            s.daily = Some(Payday { receipt, batch, at: clock });
+            s.shown = None;
+            s.retry_at = 0;
+            NEXT_MS.store(0, Ordering::Relaxed);
+            None
+        }
+        None => {
+            s.retry_at = now.saturating_add(60_000);
+            None
+        }
+    }
 }
 
 fn transfer(s: &mut State, i: usize, clock: i64, paid: Option<i64>) -> String {
     s.owned[i] = true;
     s.last[i] = clock;
-    let cost = paid.map_or_else(|| "at no charge".to_owned(), |v| format!("for {}", money(v)));
+    let cost = paid.map_or_else(|| larp_i18n::tr("at no charge"),
+        |v| larp_i18n::tr_args("for {0}", &[&larp_i18n::money(v)]));
     if i == COMPANY {
         return format!("Welcome back, Chairman. PandaMart is yours {cost}.");
     }
     crate::shopmap::refresh();
     let b = &BUSINESSES[i];
-    format!("{} is now yours, {cost}. It pays {} a day into BuckMe. Hold Y {} to collect early.", b.listing(), money(i64::from(b.per_day())), collect_where(b))
+    larp_i18n::tr_args("{0} is now yours, {1}. It pays {2} a day into BuckMe. Hold Y {3} to collect early.",
+        &[&b.listing(), &cost, &larp_i18n::money(i64::from(b.per_day())), &collect_where_word(b)])
 }
 
 pub(crate) const STARTUP_FAILURE: &str =
@@ -572,7 +703,7 @@ pub(crate) unsafe fn buy(image: usize, handler: usize, key: u32) -> String {
         if i == COMPANY {
             return "Welcome back, Chairman. You already own PandaMart.".into();
         }
-        return format!("You already own {name}. Hold Y {} to collect its takings.", collect_where(&BUSINESSES[i]));
+        return larp_i18n::tr_args("You already own {0}. Hold Y {1} to collect its takings.", &[name, &collect_where_word(&BUSINESSES[i])]);
     }
     if i == COMPANY && matches!(&s.job, Some(Job { what: What::Buy { i: COMPANY, .. }, .. })) {
         return "PandaMart payment is already processing. Please wait.".into();
@@ -626,7 +757,10 @@ unsafe fn spot_line(image: usize, s: &mut State, me: [u64; 2], pos: [f32; 3], pr
             return Some((d, line.clone()));
         }
     }
-    if s.job.is_some() {
+    if s.daily.as_ref().is_some_and(|p| p.receipt.held) || s.retry_at == u64::MAX {
+        return Some((d, "Collection paused until BuckMe confirms the last deposit.".into()));
+    }
+    if s.job.is_some() || s.daily.is_some() {
         return Some((d, format!("Collecting from {}.", b.name)));
     }
     // SAFETY: by contract.
@@ -708,7 +842,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
     // is checked before anything else is done.
     unsafe { step(image, handler, s, now) };
     // While a request is out, its end is looked for often.
-    if s.job.is_some() {
+    if s.job.is_some() || daily::busy() {
         NEXT_MS.store(now + 5, Ordering::Relaxed);
     }
 }
@@ -736,6 +870,11 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
         }
         let inventory = call(image + INVENTORY_ID_FROM_PED, &[me[0], me[1]])[0] as u32;
         let clock = crate::shopclock::epoch(image);
+        let sample_ms = crate::shop::now_ms();
+        if let Some(p) = &s.daily && sample_ms >= s.retry_at {
+            let observed = p.receipt.poll(image, inventory, sample_ms);
+            finish_daily(s, observed, sample_ms);
+        }
         // Initialise missing dates only. Turning back the game clock
         // must not make an already paid day eligible again.
         for i in 0..ACCOUNTS {
@@ -915,7 +1054,7 @@ fn finish_purchase(s: &mut State, i: usize, price: u32, o: &crate::shopmoney::Ou
         return transfer(s, i, clock, Some(-o.delta()));
     }
     tracing::warn!("business: {name} not bought: request state {:?} code {:#x}, cash {before} -> {after}", o.state, o.code);
-    format!("{name} not bought: {}. Nothing was taken.", o.why())
+    larp_i18n::tr_args("{0} not bought: {1}. Nothing was taken.", &[name, &o.why()])
 }
 
 /// A job's money request has ended: its outcome applied.
@@ -1074,6 +1213,59 @@ pub(crate) fn company_live(status: Option<(bool, u32)>) -> menu::Live {
 #[cfg(test)]
 mod daily_tests {
     use super::*;
+
+    #[test]
+    fn only_title_objectives_extend_the_long_hold_and_a_load_resets_it() {
+        assert_eq!(hold_until(0, false, true, 100), 3100);
+        let mission = hold_until(0, true, false, 100);
+        assert_eq!(mission, 300_100);
+        assert_eq!(hold_until(mission, false, true, 500), mission);
+        assert_eq!(hold_until(mission, false, false, 400_000), mission);
+        let mut s = State { hold_until: mission, ..State::default() };
+        restore_accounts(&mut s, &[]);
+        assert_eq!(s.hold_until, 0);
+    }
+
+    #[test]
+    fn fresh_partial_credit_settles_only_once_and_held_receipts_survive_reload() {
+        let mut s = State::default();
+        let receipt = daily::Receipt::parse(&["80000000000000000000000000000001",
+            "80000000000000000000000000000002", "1", "1000", "500"]).unwrap();
+        let mut batch = [Takings::default(); ACCOUNTS];
+        for (i, due) in [200, 300].into_iter().enumerate() {
+            s.owned[i] = true;
+            s.last[i] = DAY;
+            batch[i] = Takings { waiting: due, due, through: DAY * 2 };
+        }
+        s.daily = Some(Payday { receipt, batch, at: DAY * 2 + 3600 });
+        let lines = account_lines(&s);
+        restore_accounts(&mut s, &lines);
+        assert!(s.daily.is_some());
+        finish_daily(&mut s, daily::Result::Uncertain, 100);
+        let outstanding = account_lines(&s);
+        restore_accounts(&mut s, &outstanding);
+        assert!(s.daily.as_ref().unwrap().receipt.held);
+        assert_eq!(account_lines(&s), outstanding);
+        restore_accounts(&mut s, &lines);
+        assert!(!s.daily.as_ref().unwrap().receipt.held);
+        finish_daily(&mut s, daily::Result::Credited(350), 5200);
+        assert!(s.daily.is_none());
+        assert_eq!(s.last[..2], [DAY * 2; 2]);
+        assert_eq!(s.unpaid[..2], [0, 150]);
+        let settled = account_lines(&s);
+        finish_daily(&mut s, daily::Result::Credited(500), 5300);
+        assert_eq!(account_lines(&s), settled);
+        restore_accounts(&mut s, &lines);
+        finish_daily(&mut s, daily::Result::Refused, 100);
+        assert_eq!(s.last[..2], [DAY; 2]);
+        assert!(s.daily.is_none() && s.retry_at == 60_100);
+        let mut duplicate = lines.clone();
+        duplicate.push(lines.last().unwrap().clone());
+        restore_accounts(&mut s, &duplicate);
+        let held = account_lines(&s);
+        restore_accounts(&mut s, &held);
+        assert!(s.daily.is_none() && s.retry_at == u64::MAX);
+    }
 
     #[test]
     fn purchase_message_distinguishes_startup_failure_from_loading() {
