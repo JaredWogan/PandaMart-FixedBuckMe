@@ -14,6 +14,8 @@ const GET_ITEM: Addr = Addr(0x3e8_a4b0);
 const ITEM_INFO: Addr = Addr(0x3e8_cf10);
 const EQUIP: Addr = Addr(0x3e8_9dc0);
 const WEARABLE: u32 = 0xc228_6f01; // named clothing in item survey 180
+const DEFAULT_SLOT: Addr = Addr(0x3e8_d4c0);
+const CLOSET: u32 = 0x350b_cc77;
 const JASON_BODY: u32 = 0x28b9_713f;
 const LUCIA_BODY: u32 = 0xf318_83a7;
 
@@ -113,6 +115,49 @@ fn clothing_kind(body: u32, id: u32) -> Option<&'static str> {
         .map(|(_, kind, _)| *kind)
 }
 
+/// Verify delivery in the buyer's closet, including items stored but not worn.
+/// # Safety
+/// The inventory and character must come from this script tick.
+pub(crate) unsafe fn dealer_owned(image: usize, inv: u32, character: u32, id: u32) -> Option<bool> {
+    let body = body_for(character)?;
+    clothing_kind(body, id)?;
+    let (closet, items) = unsafe { clothes(image, inv, body) }?;
+    Some(items.iter().any(|item| item.id == id && item.parent == closet && item.count > 0))
+}
+
+// Ask for the item's own slot inside the correct character's closet.
+// Different garments in the same menu category can have different slots.
+fn usable_slot(slot: u32) -> bool {
+    !matches!(slot, 0 | u32::MAX | 0xa121_2100)
+}
+
+/// # Safety
+/// Same live inventory and maker script requirements as dealer_owned.
+pub(crate) unsafe fn dealer_add(image: usize, inv: u32, character: u32, id: u32) -> Option<*const u64> {
+    let body = body_for(character)?;
+    clothing_kind(body, id)?;
+    let (closet, items) = unsafe { clothes(image, inv, body) }?;
+    if items.iter().any(|i| i.parent == closet && i.id == id && i.count > 0) {
+        return None;
+    }
+    let income = crate::shopmoney::INCOME_KEY;
+    if image + DEFAULT_SLOT != 0 {
+        let slot_for = |item: u32| unsafe {
+            call(image + DEFAULT_SLOT, &[item.into(), CLOSET.into(), 0])[0] as u32
+        };
+        let slot = slot_for(id);
+        let known = items.iter().find(|i| i.parent == closet && i.count > 0 &&
+            usable_slot(i.slot) && clothing_kind(body, i.id).is_some());
+        if usable_slot(slot) && known.is_some_and(|i| slot_for(i.id) == i.slot) {
+            tracing::info!("dealer: placing {id:08x} in closet slot {slot:08x}");
+            return Some(crate::shop::add_struct_paid(id, 1, closet, slot, income, &[]));
+        }
+    }
+    // Only submit once. Use normal game placement when the slot query
+    // is unsupported, then verify actual ownership in this closet.
+    Some(crate::shop::add_struct_default(id, 1, income))
+}
+
 /// # Safety
 /// On the shop script tick with the live player inventory. Both characters
 /// can be present, so refuse ambiguous or absent body markers.
@@ -127,7 +172,7 @@ unsafe fn clothes(image: usize, inv: u32, body: u32) -> Option<(Guid, Vec<Item>)
         {
             for closet in children(image, inv, actor.guid)
                 .into_iter()
-                .filter(|i| i.id == 0x350b_cc77 && i.parent == actor.guid)
+                .filter(|i| i.id == CLOSET && i.parent == actor.guid)
             {
                 let items = children(image, inv, closet.guid);
                 tracing::info!(

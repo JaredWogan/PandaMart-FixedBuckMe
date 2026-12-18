@@ -55,6 +55,36 @@ static CAR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REQUESTED: Mutex<Option<(u32, u64, bool)>> = Mutex::new(None);
 static TRIP: Mutex<Option<Trip>> = Mutex::new(None);
 
+// The map thread reads a copy. It never needs a vehicle lock or a game call.
+#[derive(Clone, Copy)]
+pub(super) struct Pickup {
+    pub(super) generation: u64,
+    pub(super) pos: Pos,
+    pub(super) rescue: bool,
+    pub(super) landing: Option<Pos>,
+}
+impl Pickup {
+    fn current(self, generation: u64) -> bool {
+        self.generation == generation && valid(self.pos)
+    }
+    pub(super) fn snapshot(source: &Mutex<Option<Self>>) -> Option<Self> {
+        if !crate::modsave::ready() { return None; }
+        let pin = *source.lock().unwrap_or_else(|e| e.into_inner());
+        pin.filter(|p| p.current(crate::modsave::generation()))
+    }
+}
+static ROAD_PIN: Mutex<Option<Pickup>> = Mutex::new(None);
+
+pub(crate) fn pickup_marker() -> Option<(Pos, bool)> {
+    Pickup::snapshot(&ROAD_PIN).map(|p| (p.pos, p.rescue))
+}
+pub(crate) fn air_pickup_marker() -> Option<(Pos, bool)> {
+    air::pickup_marker()
+}
+pub(crate) fn landing_marker() -> Option<Pos> {
+    air::landing_marker()
+}
+
 pub(super) fn is_mod_actor(ped: Entity) -> bool {
     super::staff::protected_by(&TRIP, |trip| trip.as_ref().is_some_and(|t| t.driver == ped))
 }
@@ -228,11 +258,13 @@ struct Trip {
     since: u64,
     last: u64,
     pickup: Pos,
+    location: Option<Pos>,
     goal: Pos,
     home_door: Option<Pos>,
     road_goal: bool,
     rescue: bool,
     spawn_curb: Option<Pos>,
+    missed_lane: Option<Pos>,
     offset_pickup: Option<Pos>,
     site_since: Option<u64>,
     check_access_at: u64,
@@ -242,7 +274,123 @@ struct Trip {
     last_move: u64,
     progress: Pos,
     retries: u8,
+    approach: ApproachWatch,
+    recovery: Recovery,
 }
+
+#[path = "shopconvoy.rs"]
+mod convoy;
+
+// A blocked medical ride stays in Driving. Never replace the booked
+// curb with a temporary route, or let a diversion trigger passenger exit.
+#[derive(Default)]
+struct Recovery {
+    momentum: convoy::Momentum,
+    road: convoy::RoadWatch,
+    via: Option<(Pos, u64)>,
+    attempt: usize,
+    failed: Option<Pos>,
+    // Local origin, best distance to the active leg, last real progress.
+    progress: Option<(Pos, f32, u64)>,
+    missing_seat: Option<u64>,
+}
+
+impl Recovery {
+    fn target(&self, home: Pos) -> Pos {
+        self.via.map_or(home, |(via, _)| via)
+    }
+
+    // A shove and reverse can cross the ordinary 3 m movement threshold
+    // repeatedly without escaping a box. Track best progress inside it.
+    // A truck that leaves the box can legitimately be driving away from
+    // home to reach the next street, especially on a divided highway.
+    fn stalled(&mut self, pos: Pos, home: Pos, now: u64, still: u64) -> u64 {
+        let left = dist(pos, self.target(home));
+        let (origin, best, since) = self.progress.get_or_insert((pos, left, now));
+        // Backing up to 11 m to escape a wall must not wipe out the
+        // detour history or restart the timer every time we rock back.
+        if self.momentum.pin.is_some_and(|p| dist(p, pos) > 17.) {
+            self.momentum.pin = None;
+        }
+        if self.momentum.pin.is_none() && dist(*origin, pos) >= 8. {
+            *origin = pos;
+            *best = left;
+            *since = now;
+            self.failed = None;
+            if self.via.is_none() { self.attempt = 0; }
+        } else if left <= *best - 3. {
+            *best = left;
+            *since = now;
+        }
+        still.max(now.saturating_sub(*since))
+    }
+
+    // Only for a previously confirmed medical ride. While the seat reads
+    // empty, suspend assistance and recheck. Never put a player back in.
+    fn wait_for_seat(&mut self, now: u64, missing: bool) -> bool {
+        if !missing {
+            self.missing_seat = None;
+            return false;
+        }
+        now.saturating_sub(*self.missing_seat.get_or_insert(now)) < 400
+    }
+
+    fn pause(&mut self, delta: u64) {
+        if let Some((_, at)) = &mut self.via { *at += delta; }
+        if let Some((_, _, at)) = &mut self.progress { *at += delta; }
+        if let Some(at) = &mut self.missing_seat { *at += delta; }
+        self.road.pause(delta);
+    }
+
+    fn redirect(&mut self, pos: Pos, goal: Pos, now: u64, still: u64,
+        heading: impl FnOnce() -> f32, mut road: impl FnMut(Pos) -> Option<Pos>) -> Option<Pos>
+    {
+        if let Some((via, start)) = self.via {
+            let reached = dist(pos, via) <= 8.;
+            if reached || now.saturating_sub(start) >= 9_000 {
+                self.failed = (!reached).then_some(via);
+                self.via = None;
+                self.progress = None;
+                return Some(goal);
+            }
+        }
+        // After a physical reverse the driver already tried the direct
+        // line. Give it a different street before it repeats that turn.
+        let backed = self.momentum.pin.is_some();
+        if still < (if backed { 2_400 } else { 4_000 }) { return None; }
+        let attempt = if backed { self.attempt.max(1) } else { self.attempt };
+        self.attempt = (attempt + 1) % 4;
+        self.progress = None;
+        if let Some((via, _)) = self.via.take() { self.failed = Some(via); }
+        if attempt == 0 { return Some(goal); }
+        let (sin, cos) = heading().sin_cos();
+        if !sin.is_finite() || !cos.is_finite() { return Some(goal); }
+        let offsets = [(22., -8.), (-22., -8.), (0., -27.)];
+        // All three directions can snap to the same failed curb.
+        // Try the other side of the junction only after a failed diversion.
+        let extra: &[(f32, f32)] = if self.failed.is_some() {
+            &[(26., 16.), (-26., 16.), (0., 34.)]
+        } else { &[] };
+        let normal = (0..offsets.len()).map(|i| offsets[(attempt - 1 + i) % offsets.len()]);
+        for (side, ahead) in normal.chain(extra.iter().copied()) {
+            let q = [pos[0] + side * cos - ahead * sin, pos[1] + side * sin + ahead * cos, pos[2]];
+            let Some(p) = road(q) else { continue };
+            if valid(p) && (p[2] - pos[2]).abs() < 3.0
+                && (14.0..=42.0).contains(&dist(pos, p)) && dist(q, p) < 14.
+                && self.failed.is_none_or(|last| dist(last, p) > 8.)
+            {
+                self.via = Some((p, now));
+                return Some(p);
+            }
+        }
+        Some(goal)
+    }
+}
+
+fn at_recovery_address(pos: Pos, door: Option<Pos>) -> bool {
+    door.is_some_and(|p| valid(p) && valid(pos) && dist(pos, p) <= 62. && (pos[2] - p[2]).abs() < 4.)
+}
+
 impl Trip {
     fn models(&self) -> [&'static str; 2] {
         if self.rescue { [ARMORED, SECURITY] } else { [MODEL, DRIVER] }
@@ -250,10 +398,25 @@ impl Trip {
 
     fn change(&mut self, phase: Phase, now: u64) {
         self.phase = phase;
+        if phase == Phase::Approach {
+            self.approach = ApproachWatch::default();
+            self.recovery = Recovery::default();
+        } else if phase == Phase::Boarding {
+            if self.rescue { super::rescue::seating(now); }
+            self.recovery = Recovery::default();
+        }
         self.since = now;
         self.last_move = now;
         self.retries = 0;
         tracing::info!("chauffeur: {phase:?}");
+    }
+
+    fn marker(&self) -> Option<Pickup> {
+        (!self.cancelled && matches!(self.phase, Phase::Loading | Phase::Vehicle | Phase::Driver
+            | Phase::Seating | Phase::Approach | Phase::Waiting)).then_some(Pickup {
+                generation: self.generation, pos: self.location.unwrap_or(self.pickup),
+                rescue: self.rescue, landing: None,
+            })
     }
 }
 
@@ -288,10 +451,12 @@ unsafe fn finish(image: usize, t: &mut Trip) {
         release_models(image, t);
         let [model, driver] = t.models();
         if belongs(image, t.driver, driver) {
+            if t.rescue { convoy::protect_driver(image, t.driver, false); }
             call(image + BLOCK, &[t.driver[0], t.driver[1], 0]);
             call(image + RELEASE_PED, &[t.driver.as_mut_ptr() as u64]);
         }
         if belongs(image, t.car, model) {
+            if t.rescue { convoy::reinforce(image, t.car, false); }
             call(image + RELEASE_CAR, &[t.car.as_mut_ptr() as u64]);
         }
     }
@@ -299,9 +464,9 @@ unsafe fn finish(image: usize, t: &mut Trip) {
 
 fn driving_style(rescue: bool, retry: bool) -> u64 {
     let style = if retry { 0x0010_4083 } else { 786603 };
-    // An emergency unit can cross a clear red. Keep the vehicle and
-    // pedestrian checks, including on a lane-change retry.
-    if rescue { style & !0x80 } else { style }
+    // The ambulance can cross a red and push through a vehicle blockade.
+    // Keep pedestrian stops and navigation, including on a lane-change retry.
+    if rescue { style & !(0x80 | 0x01 | 0x04 | 0x08) } else { style }
 }
 
 unsafe fn drive(image: usize, t: &Trip, target: Pos, speed: f32) {
@@ -316,8 +481,9 @@ unsafe fn drive(image: usize, t: &Trip, target: Pos, speed: f32) {
         call(image + HANDBRAKE, &[v, w, 0]);
         call(image + ENGINE, &[v, w, 1, 1, 0]);
         // When the current lane stays blocked, retry with the game's
-        // lane-changing style while keeping traffic lights and pedestrian stops.
-        let style = driving_style(t.rescue, t.phase == Phase::Driving);
+        // lane-changing style. Only the rescue has emergency priority.
+        let style = driving_style(t.rescue, t.phase == Phase::Driving
+            || (t.rescue && t.phase == Phase::Approach && t.approach.retried));
         call(image + DRIVE, &[d, e, v, w, q[0], q[1], f(speed), 0, mm3(t.models()[0]), style, f(4.0), f(3.0)]);
     }
 }
@@ -353,6 +519,31 @@ fn rescue_curb(from: Pos, nearest: Option<Pos>, mut find: impl FnMut(Pos) -> Opt
         if best.is_some_and(|p| dist(p, from) <= radius) { break; }
     }
     best
+}
+
+// The closest road can be behind the apartments. Prefer an actual opening
+// to the courtyard. If none can be verified, keep the ordinary meeting point
+// so the player can still walk out. Boarding always checks the stopped truck.
+fn patient_curb(from: Pos, nearest: Option<Pos>, avoid: Option<Pos>,
+                mut find: impl FnMut(Pos) -> Option<Pos>, mut clear: impl FnMut(Pos, Pos) -> bool) -> Option<Pos> {
+    let mut checked = Vec::new();
+    let mut reachable = |p: Pos| {
+        if !valid(p) || dist(p, from) > 48. || (p[2] - from[2]).abs() >= 3.
+            || avoid.is_some_and(|last| dist(last, p) < 12.) {
+            return false;
+        }
+        if dist(p, from) <= 12. { return true; }
+        if let Some((_, ok)) = checked.iter().find(|(q, _)| dist(*q, p) < 0.5) {
+            return *ok;
+        }
+        let ok = open_access(from, p, &mut clear);
+        checked.push((p, ok));
+        ok
+    };
+    let fallback = if avoid.is_none() { rescue_curb(from, nearest, &mut find) } else { None };
+    if let Some(point) = fallback && reachable(point) { return fallback; }
+    let direct = nearest.filter(|p| reachable(*p));
+    rescue_curb(from, direct, |q| find(q).filter(|p| reachable(*p))).or(fallback)
 }
 
 /// A stretcher may need to go around a post, dumpster or the end of a
@@ -398,7 +589,7 @@ fn home_handoff(player: Pos, car: Pos, speed: f32, door: Pos, booked: Pos) -> bo
 unsafe fn finish_rescue(image: usize, t: &Trip, player: Pos, car: Pos, speed: f32) {
     let Some(booked) = t.home_door else { return };
     if t.cancelled || !t.rescue { return; }
-    let Some((_, _, door @ [x, y, z, heading])) = crate::shop::med::destination() else { return };
+    let Some((key, _, door @ [x, y, z, heading])) = crate::shop::med::destination() else { return };
     if !heading.is_finite() || !home_handoff(player, car, speed, [x, y, z], booked) {
         return;
     }
@@ -406,7 +597,7 @@ unsafe fn finish_rescue(image: usize, t: &Trip, player: Pos, car: Pos, speed: f3
     // an unverified road node, an interior coordinate or a different floor.
     unsafe {
         if !air::handoff_clear(image, [x, y, z], t.client)
-            || !crate::shopentry::return_patient(image, t.client, door) {
+            || !crate::shopentry::return_patient(image, t.client, key, door) {
             tracing::info!("PandaMed: keeping curb exit, door not clear");
             return;
         }
@@ -500,18 +691,99 @@ fn can_evac(site_since: Option<u64>, now: u64, player: Pos, car: Pos, speed: f32
         && (player[2] - car[2]).abs() < 3.0 && (0.0..1.0).contains(&speed)
 }
 
+// Count real progress toward the curb, not distance travelled back and
+// forth in traffic. Keep the chauffeur's normal movement timeout separate.
+#[derive(Default)]
+struct ApproachWatch {
+    closest: Option<(f32, u64)>,
+    retry_at: u64,
+    retried: bool,
+    redirected: bool,
+    seat: usize,
+}
+impl ApproachWatch {
+    fn stalled(&mut self, now: u64, left: f32) -> u64 {
+        let (best, at) = self.closest.get_or_insert((left, now));
+        if left + 1.0 <= *best {
+            *best = left;
+            *at = now;
+        }
+        now.saturating_sub(*at)
+    }
+
+    fn retry(&mut self, now: u64, stalled: u64) -> bool {
+        if stalled < 4000 || now < self.retry_at { return false; }
+        self.retry_at = now + 4000;
+        self.retried = true;
+        true
+    }
+
+    fn pause(&mut self, delta: u64) {
+        if let Some((_, at)) = &mut self.closest { *at += delta; }
+        if self.retry_at != 0 { self.retry_at += delta; }
+    }
+
+    fn passenger_seat(&mut self, mut free: impl FnMut(u64) -> bool) -> Option<u64> {
+        // A nominally free rear seat can still refuse a particular passenger.
+        // Try the other seats on the next confirmed failed boarding attempt.
+        let seats = [1, 2, 0];
+        for _ in seats {
+            let seat = seats[self.seat];
+            self.seat = (self.seat + 1) % seats.len();
+            if free(seat) { return Some(seat); }
+        }
+        None
+    }
+}
+
+// A truck can stop behind traffic short of the original 15 m arrival
+// circle. Find an actual nearby lane between it and the booked curb.
+// The existing stop_access checks apply now, after braking and at pickup.
+fn stalled_curb(patient: Pos, truck: Pos, booked: Pos, speed: f32,
+                mut road: impl FnMut(Pos) -> Option<Pos>, mut accessible: impl FnMut(Pos) -> bool) -> Option<Pos> {
+    let left = dist(truck, booked);
+    if !valid(patient) || !valid(truck) || !valid(booked) || !(0.0..=3.0).contains(&speed)
+        || !(7.0..=30.0).contains(&left) || dist(patient, truck) > 50.
+        || (patient[2] - truck[2]).abs() >= 3. || (booked[2] - truck[2]).abs() >= 3. {
+        return None;
+    }
+    // A clear courtyard carry to the booked lane has the same 50 m
+    // limit as offset braking. A different lane still needs a short walk.
+    if left <= 15. && accessible(booked) { return Some(booked); }
+    if dist(patient, truck) > 25. || dist(patient, booked) > 15. { return None; }
+    for step in [4., 8., 0.] {
+        let q = [truck[0] + (booked[0] - truck[0]) * step / left,
+                 truck[1] + (booked[1] - truck[1]) * step / left, truck[2]];
+        if let Some(p) = road(q)
+            && valid(p) && dist(p, truck) <= 10. && accessible(p)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+// A medical handoff can occur seconds after the initial injury. The
+// patient may have climbed into a vehicle while the aircraft was overhead.
+// Keep the rescue unit en route. Only board after they are on foot.
+fn dispatch_here(rescue: bool, inside: bool, in_vehicle: bool) -> bool {
+    rescue || !(inside || in_vehicle)
+}
+
 unsafe fn begin(image: usize, me: Entity, now: u64, to: Pos, rescue: bool) -> Result<Trip, &'static str> {
     unsafe {
         if !crate::modsave::ready() || !super::spawn_allowed(image) || image + DRIVE == 0 || image + super::TASK_PIN == 0 || image + super::TASK_UNPIN == 0 {
             return Err("No driver is available.");
         }
-        if (!rescue && call(image + GET_INTERIOR_FROM_ENTITY, &me)[0] as u32 != 0) || call(image + IN_ANY, &[me[0], me[1], 0, 0, 0])[0] & 255 != 0 {
+        if !dispatch_here(rescue, call(image + GET_INTERIOR_FROM_ENTITY, &me)[0] as u32 != 0,
+            call(image + IN_ANY, &[me[0], me[1], 0, 0, 0])[0] & 255 != 0) {
             return Err("Go outside on foot to call a driver.");
         }
         let from = unplace(&call(image + GET_ENTITY_COORDS, &[me[0], me[1], 1]));
         let nearest = node(image, from).map(|(p, _)| p);
         let pickup = if rescue {
-            let curb = rescue_curb(from, nearest, |q| node(image, q).map(|(p, _)| p));
+            let curb = patient_curb(from, nearest, None, |q| node(image, q).map(|(p, _)| p),
+                |a, b| air::access_clear(image, a, b, me));
             tracing::info!("PandaMed: patient {from:.2?}, nearest {nearest:.2?}, curb {curb:.2?}");
             curb
         } else {
@@ -536,11 +808,13 @@ unsafe fn begin(image: usize, me: Entity, now: u64, to: Pos, rescue: bool) -> Re
             since: now,
             last: now,
             pickup,
+            location: None,
             goal: to,
             home_door: rescue.then_some(to),
             road_goal: false,
             rescue,
             spawn_curb: None,
+            missed_lane: None,
             offset_pickup: None,
             site_since: None,
             check_access_at: 0,
@@ -550,6 +824,8 @@ unsafe fn begin(image: usize, me: Entity, now: u64, to: Pos, rescue: bool) -> Re
             last_move: now,
             progress: pickup,
             retries: 0,
+            approach: ApproachWatch::default(),
+            recovery: Recovery::default(),
         };
         for m in t.models() {
             call(image + REQUEST, &[mm3(m)]);
@@ -558,25 +834,79 @@ unsafe fn begin(image: usize, me: Entity, now: u64, to: Pos, rescue: bool) -> Re
     }
 }
 
+// Prefer a clear road node on the patient's side of a divided street.
+// A short approach is still outside the normal seven metre arrival circle.
+fn lane_cost(patient: Pos, pickup: Pos, lane: Pos, missed: Option<Pos>) -> Option<f32> {
+    let walk = dist(patient, lane);
+    let drive = dist(lane, pickup);
+    if !valid(patient) || !valid(lane) || !valid(pickup)
+        || walk < 10. || !(8.0..55.0).contains(&drive)
+        || missed.is_some_and(|old| dist(old, lane) < 8.) {
+        return None;
+    }
+    // Keep an approach for outlying courtyards where no spawn is
+    // close enough for an immediate carry. Boarding rechecks actual access.
+    let penalty = if (patient[2] - lane[2]).abs() >= 3. { 50. } else { 0. };
+    Some(walk + drive * 0.4 + penalty)
+}
+
+fn missed_pickup(watch: &ApproachWatch, left: f32, stalled: u64, elapsed: u64) -> bool {
+    // A truck well past the scene on a one-way street may take minutes
+    // to come back. Send one replacement within the original deadline.
+    stalled >= 4000 && elapsed < 28_000 && left > 55.
+        && (leaving_scene(watch, left) || (watch.redirected && left > 80.))
+}
+
+// A driver leaving a one-way street can cross the retry threshold
+// before crossing the replacement threshold. Do not reset the measured
+// closest approach just because this street no longer has a sightline.
+fn leaving_scene(watch: &ApproachWatch, left: f32) -> bool {
+    watch.closest.is_some_and(|(d, _)| d < 30. && left > d + 20.)
+}
+
+fn relief_site(patient: Pos, pickup: Pos, missed: Pos, node: (Pos, f32)) -> Option<[f32; 4]> {
+    let (p, heading) = node;
+    (valid(p) && valid(patient) && heading.is_finite()
+        && dist(p, pickup) <= 3. && (p[2] - pickup[2]).abs() < 2.
+        && (12.0..=48.0).contains(&dist(p, patient)) && (p[2] - patient[2]).abs() < 3.
+        && dist(p, missed) >= 8.).then_some([p[0], p[1], p[2], heading])
+}
+
 /// A clear lane on the same street. A missing vehicle census rejects a spawn.
-unsafe fn approach(image: usize, pickup: Pos, patient: Option<Pos>) -> Option<[f32; 4]> {
+unsafe fn approach(image: usize, pickup: Pos, patient: Option<Pos>, missed: Option<Pos>) -> Option<[f32; 4]> {
+    // A relief unit can already be at the curb. Only use a verified road
+    // node with space for the truck, never the patient or the failed lane.
+    if let (Some(person), Some(old)) = (patient, missed)
+        && let Some(road) = (unsafe { node(image, pickup) })
+        && let Some(at) = relief_site(person, pickup, old, road)
+        && super::vehicle_within(image, road.0, 6.0) == Some(false) {
+        return Some(at);
+    }
+    let mut best = None;
+    let mut cost = f32::INFINITY;
     // Some streets return a zero heading. Use the road positions themselves.
     for radius in [16.0, 28.0, 42.0] {
         for i in 0..8 {
             let a = i as f32 * std::f32::consts::FRAC_PI_4;
             let q = [pickup[0] + radius * a.cos(), pickup[1] + radius * a.sin(), pickup[2]];
             let Some((p, _)) = (unsafe { node(image, q) }) else { continue };
-            if patient.is_some_and(|at| !valid(at) || dist(at, p) < 10.0) {
-                continue;
-            }
-            if !(12.0..55.0).contains(&dist(p, pickup)) || (p[2] - pickup[2]).abs() > 5.0 || super::vehicle_within(image, p, 5.0) != Some(false) {
-                continue;
-            }
+            if (p[2] - pickup[2]).abs() > 5.0 { continue; }
             let h = (p[0] - pickup[0]).atan2(pickup[1] - p[1]).to_degrees();
-            return Some([p[0], p[1], p[2], h]);
+            let at = [p[0], p[1], p[2], h];
+            if let Some(person) = patient {
+                let Some(score) = lane_cost(person, pickup, p, missed) else { continue };
+                if score < cost && super::vehicle_within(image, p, 5.0) == Some(false) {
+                    cost = score;
+                    best = Some(at);
+                }
+            } else if (12.0..55.0).contains(&dist(p, pickup))
+                && super::vehicle_within(image, p, 5.0) == Some(false) {
+                return Some(at);
+            }
         }
+        if best.is_some() { break; }
     }
-    None
+    best
 }
 
 unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'static str> {
@@ -606,8 +936,10 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                     return Some("The requested car is unavailable.");
                 }
                 call(image + SET_ENTITY_AS_MISSION_ENTITY, &[e[0], e[1], 1, 1]);
+                if t.rescue { convoy::reinforce(image, e, true); }
                 call(image + GROUND, &[e[0], e[1], 0, 0, 0]);
                 let pos = unplace(&call(image + GET_ENTITY_COORDS, &[e[0], e[1], 1]));
+                t.location = valid(pos).then_some(pos);
                 t.task = air::start_driver(image, native, mm3(driver_model), pos, 0.0);
                 if t.task.is_none() {
                     return Some("No driver is available.");
@@ -619,7 +951,10 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                 if !belongs(image, e, driver_model) || !belongs(image, t.car, model) || call(image + FREE, &[v, w, FRONT])[0] & 255 == 0 {
                     return Some("The car is unavailable.");
                 }
-                if t.rescue { super::guards::make_ally(image, e); }
+                if t.rescue {
+                    super::guards::make_ally(image, e);
+                    convoy::protect_driver(image, e, true);
+                }
                 call(image + BLOCK, &[e[0], e[1], 1]);
                 call(image + SEAT, &[e[0], e[1], v, w, FRONT]);
                 call(image + ENGINE, &[v, w, 1, 1, 0]);
@@ -638,7 +973,7 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                 return None;
             }
             let patient = t.rescue.then(|| unplace(&call(image + GET_ENTITY_COORDS, &[m, n, 1])));
-            let Some(at) = approach(image, t.pickup, patient) else {
+            let Some(at) = approach(image, t.pickup, patient, t.missed_lane) else {
                 return Some("No clear lane. Try another street.");
             };
             if t.rescue {
@@ -658,14 +993,23 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
         }
         let [v, w] = t.car;
         let driver = call(image + OCCUPANT, &[v, w, FRONT]);
-        if [driver[0], driver[1]] != t.driver {
+        let at_wheel = [driver[0], driver[1]];
+        let seated = call(image + IN_CAR, &[m, n, v, w, 0, 0, 0])[0] & 255 != 0;
+        let transporting = t.rescue && !t.cancelled && matches!(t.phase, Phase::Driving | Phase::Stopping);
+        if transporting && (at_wheel == t.driver || at_wheel == NONE)
+            && t.recovery.wait_for_seat(now, !seated || at_wheel == NONE) {
+            return None;
+        }
+        if at_wheel != t.driver {
             return if t.phase == Phase::Seating && elapsed < 3000 {
                 None
             } else {
                 Some("The driver left the car.")
             };
         }
-        let seated = call(image + IN_CAR, &[m, n, v, w, 0, 0, 0])[0] & 255 != 0;
+        if transporting && seated {
+            super::rescue::transit_aid(image, t.client);
+        }
         if t.cancelled && !matches!(t.phase, Phase::Stopping | Phase::Exit) {
             stop(image, t);
             if !seated {
@@ -675,12 +1019,16 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
             return None;
         }
         let pos = unplace(&call(image + GET_ENTITY_COORDS, &[v, w, 1]));
+        t.location = valid(pos).then_some(pos);
         let player = unplace(&call(image + GET_ENTITY_COORDS, &[m, n, 1]));
         let speed = f32::from_bits(call(image + SPEED, &[v, w])[0] as u32);
         let line = |s: String| shopprompt::offer(Source::Chauffeur, Some((0.0, s)));
         let (booked, client) = (t.pickup, t.client);
         let accessible = |curb| stop_access(player, pos, booked, curb,
             |q| node(image, q).map(|(p, _)| p), |a, b| air::access_clear(image, a, b, client));
+        if t.rescue && seated && matches!(t.phase, Phase::Approach | Phase::Waiting) {
+            t.change(Phase::Boarding, now);
+        }
         // Stage the team off the two flanks of the stopped truck. A
         // world-axis offset puts them in the cab on east-west streets.
         if t.rescue && t.site_since.is_none() && t.phase == Phase::Waiting && (0.0..1.0).contains(&speed) {
@@ -705,6 +1053,13 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
         }
         match t.phase {
             Phase::Seating => {
+                if t.rescue && t.missed_lane.is_some() && dist(pos, t.pickup) <= 4.
+                    && to_site(pos, t.pickup) && speed < 1. {
+                    tracing::info!("PandaMed: relief unit at pickup curb {pos:.2?}");
+                    stop(image, t);
+                    t.change(Phase::Waiting, now);
+                    return None;
+                }
                 drive(image, t, t.pickup, if t.rescue { 11.0 } else { 8.0 });
                 t.progress = pos;
                 t.change(Phase::Approach, now);
@@ -717,6 +1072,15 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                     }
                     stop(image, t);
                     return Some("You left the car.");
+                }
+                if driving && t.rescue && !t.cancelled
+                    && !at_recovery_address(pos, t.home_door)
+                    && t.recovery.road.recover(image, t.car, pos, speed, now) {
+                    t.recovery = Recovery::default();
+                    t.progress = unplace(&call(image + GET_ENTITY_COORDS, &[v, w, 1]));
+                    t.last_move = now;
+                    drive(image, t, t.goal, 12.0);
+                    return None;
                 }
                 if driving && !t.road_goal && dist(pos, t.goal) < 180.0 && (!t.rescue || now >= t.check_access_at) {
                     let direct = node(image, t.goal).map(|(p, _)| p);
@@ -737,9 +1101,14 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         t.goal = end;
                         t.road_goal = true;
                         if reroute {
+                            if t.rescue {
+                                t.recovery = Recovery::default();
+                                t.progress = pos;
+                                t.last_move = now;
+                            }
                             drive(image, t, end, 12.0);
                         }
-                    } else if t.rescue && dist(pos, t.goal) < 20.0 {
+                    } else if t.rescue && dist(pos, t.goal) < 20.0 && at_recovery_address(pos, t.home_door) {
                         // Stay on the street if the last leg to the door has no road.
                         stop(image, t);
                         t.change(Phase::Stopping, now);
@@ -748,7 +1117,8 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                 }
                 let goal = if driving { t.goal } else { t.pickup };
                 let left = dist(pos, goal);
-                let reached = left < (if driving { 12.0 } else { 7.0 }) && (pos[2] - goal[2]).abs() < 5.0;
+                let reached = left < (if driving { 12.0 } else { 7.0 }) && (pos[2] - goal[2]).abs() < 5.0
+                    && (!driving || !t.rescue || at_recovery_address(pos, t.home_door));
                 if t.rescue && !driving && !reached && left <= 15. && now >= t.check_access_at {
                     let yaw = super::guards::heading_rad(image, t.car);
                     let aligned = offset_brake(pos, goal, yaw);
@@ -765,6 +1135,7 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         tracing::info!("PandaMed: rejected offset stop ({why}) at {pos:.2?}, previous {:.2?}, yaw {yaw:.2}, speed {speed:.1}, curb {left:.1} m, patient {player:.2?}", t.progress);
                     }
                 } else if t.rescue && !driving && now >= t.check_access_at
+                    && !t.approach.redirected
                     && let Some(curb) = t.spawn_curb
                     && leaving_curb(t.progress, pos, goal, curb, elapsed, speed) {
                     t.check_access_at = now + 120;
@@ -773,6 +1144,58 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         tracing::info!("PandaMed: braking at approach curb {curb:.2?} from {pos:.2?}, booked curb {left:.1} m away");
                     } else if std::env::var_os("LARP_SHOP_WHERE").is_some() {
                         tracing::info!("PandaMed: rejected retreat stop at {curb:.2?} from {pos:.2?}, patient {player:.2?}");
+                    }
+                }
+                if t.rescue && !driving && !reached && t.offset_pickup.is_none() {
+                    let stalled = t.approach.stalled(now, left);
+                    if stalled >= 2000 && now >= t.check_access_at && left <= 30. && speed <= 3.0 {
+                        t.check_access_at = now + 350;
+                        t.offset_pickup = stalled_curb(player, pos, goal, speed,
+                            |q| node(image, q).map(|(p, _)| p), accessible);
+                        if let Some(curb) = t.offset_pickup {
+                            tracing::info!("PandaMed: verified relief curb {curb:.2?} near {pos:.2?}, booked curb {left:.1} m away, stalled {stalled} ms");
+                        }
+                    }
+                    if t.offset_pickup.is_none() && t.missed_lane.is_none() && t.site_since.is_none()
+                        && missed_pickup(&t.approach, left, stalled, elapsed)
+                        && let Some(old) = t.spawn_curb
+                        && dist(pos, player) > 50.
+                        && approach(image, goal, Some(player), Some(old)).is_some()
+                        && let Ok(mut replacement) = begin(image, t.client, now, t.goal, true)
+                    {
+                        // No passenger or outstanding task in Approach. Release
+                        // the old unit intact, leaving the same rescue active.
+                        tracing::info!("PandaMed: missed pickup by {left:.1} m, sending alternate unit");
+                        replacement.missed_lane = Some(old);
+                        finish(image, t);
+                        *t = replacement;
+                        return None;
+                    }
+                    if t.offset_pickup.is_none() && t.approach.retry(now, stalled) {
+                        // If the patient was pushed into a courtyard, drive the
+                        // same truck around to a verified opening. Do this once.
+                        if !t.approach.redirected && !leaving_scene(&t.approach, left)
+                            && dist(player, pos) > 12.
+                            && !open_access(player, pos, |a, b| air::access_clear(image, a, b, client))
+                        {
+                            t.approach.redirected = true;
+                            if let Some(better) = patient_curb(player, None, Some(goal),
+                                |q| node(image, q).map(|(p, _)| p),
+                                |a, b| air::access_clear(image, a, b, client)) {
+                                tracing::info!("PandaMed: blocked pickup at {goal:.2?}, driving around to {better:.2?}");
+                                t.pickup = better;
+                                // Keep the failed lane for an alternate dispatch.
+                                // The original approach curb is no longer a stop.
+                                t.approach.closest = None;
+                                t.last_move = now;
+                                t.progress = pos;
+                                drive(image, t, better, 10.);
+                                return None;
+                            }
+                        }
+                        tracing::info!("PandaMed: retrying blocked approach at {pos:.2?}, curb {left:.1} m away, stalled {stalled} ms");
+                        drive(image, t, goal, 7.0);
+                        t.last_move = now;
                     }
                 }
                 if reached || (!driving && t.offset_pickup.is_some()) {
@@ -793,6 +1216,31 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         t.retries = 0;
                     }
                     let still = now.saturating_sub(t.last_move);
+                    if driving && t.rescue {
+                        // The ordinary chauffeur cancels after two retries.
+                        // A seated patient must never be put out in traffic.
+                        let still = t.recovery.stalled(pos, goal, now, still);
+                        let car = t.car;
+                        if let Some(target) = t.recovery.redirect(pos, goal, now, still,
+                            || super::guards::heading_rad(image, car),
+                            |q| node(image, q).map(|(p, _)| p))
+                        {
+                            let diverting = t.recovery.via.is_some();
+                            tracing::info!("PandaMed: armored reroute from {pos:.2?} to {target:.2?}, detour {diverting}, home {left:.0} m away");
+                            drive(image, t, target, if diverting { 8.0 } else { 18.0 });
+                            t.progress = pos;
+                            t.last_move = now;
+                        }
+                        // Steer toward the active street, brake for the actual home.
+                        let target = t.recovery.target(goal);
+                        t.recovery.momentum.step(image, car, pos, speed, left, true, target, now, still);
+                        return None;
+                    }
+                    if t.rescue && !t.cancelled && dist(player, pos) > 12. {
+                        let clearance = left.min(dist(player, pos));
+                        let stalled = t.approach.stalled(now, left);
+                        t.recovery.momentum.step(image, t.car, pos, speed, clearance, false, goal, now, stalled);
+                    }
                     if still > 12_000 && (still > 40_000 || call(image + AT_LIGHTS, &[v, w])[0] & 255 == 0) {
                         if t.retries >= 2 {
                             stop(image, t);
@@ -820,7 +1268,10 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                 } else if elapsed > 100_000 || d > 100.0 {
                     return Some("Pickup expired.");
                 } else {
-                    let board = if t.rescue {
+                    let board = if t.rescue && call(image + IN_ANY, &[m, n, 0, 0, 0])[0] & 255 != 0 {
+                        line(format!("PandaMed   Exit your vehicle to board.   {d:.0} m"));
+                        false
+                    } else if t.rescue {
                         let outside = call(image + GET_INTERIOR_FROM_ENTITY, &t.client)[0] as u32 == 0;
                         let mut near = outside && can_evac(t.site_since, now, player, pos, speed);
                         if near && let Some(curb) = t.offset_pickup {
@@ -845,7 +1296,7 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         } else {
                             line(format!("PandaMed   Meet the armored truck outside.   {d:.0} m"));
                         }
-                        near
+                        near && !t.site_since.is_some_and(|at| super::rescue::staging_road_team(at, now))
                     } else if d <= 10.0 && (player[2] - pos[2]).abs() < 3.0 && speed < 1.0 {
                         line("Hold Y   Ride to your waypoint".into());
                         shopprompt::pressed(Source::Chauffeur)
@@ -856,7 +1307,10 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                     if board && call(image + IN_ANY, &[m, n, 0, 0, 0])[0] & 255 == 0 {
                         // Use the protected rear compartment when available.
                         // The front passenger seat is a last resort, as for a chauffeur.
-                        let Some(seat) = [1, 2, 0].into_iter().find(|&s| call(image + FREE, &[v, w, s])[0] & 255 != 0) else {
+                        let free = |s| call(image + FREE, &[v, w, s])[0] & 255 != 0;
+                        let seat = if t.rescue { t.approach.passenger_seat(free) }
+                            else { [1, 2, 0].into_iter().find(|&s| free(s)) };
+                        let Some(seat) = seat else {
                             return Some("No passenger seat is free.");
                         };
                         if t.rescue { tracing::info!("PandaMed: boarding {model} seat {seat} at {pos:.2?}"); }
@@ -880,7 +1334,7 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                         t.goal = end;
                         t.road_goal = true;
                     }
-                    if t.rescue && dist(pos, t.goal) < 12.0 && (pos[2] - t.goal[2]).abs() < 5.0 {
+                    if t.rescue && dist(pos, t.goal) < 12.0 && at_recovery_address(pos, t.home_door) {
                         stop(image, t);
                         t.change(Phase::Stopping, now);
                         return None;
@@ -895,6 +1349,17 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
             Phase::Stopping => {
                 if !seated {
                     return Some("Ride ended.");
+                }
+                // A collision can push a braking truck off the curb.
+                // Only an explicit cancellation may end far from home.
+                if t.rescue && !t.cancelled && (!at_recovery_address(pos, t.home_door)
+                    || dist(pos, t.goal) > 24. || (elapsed > 10_000 && speed >= 0.8))
+                {
+                    t.recovery = Recovery::default();
+                    t.progress = pos;
+                    t.change(Phase::Driving, now);
+                    drive(image, t, t.goal, 12.);
+                    return None;
                 }
                 if speed < 0.8 {
                     call(image + LEAVE, &[m, n, 0, 0]);
@@ -914,6 +1379,7 @@ unsafe fn step(image: usize, native: usize, t: &mut Trip, now: u64) -> Option<&'
                     }
                     if now < t.check_access_at { return None; }
                     finish_rescue(image, t, player, pos, speed);
+                    super::rescue::handoff_health(image, t.client);
                 }
                 if !seated || elapsed > 6000 {
                     return Some(if t.cancelled { "Ride ended." } else { "You have arrived." });
@@ -929,6 +1395,7 @@ unsafe fn road_tick(image: usize, native: usize, me: Entity, now: u64, command: 
     let mut trip = TRIP.lock().unwrap_or_else(|e| e.into_inner());
     if trip.as_ref().is_some_and(|t| t.generation != crate::modsave::generation()) {
         *trip = None;
+        *ROAD_PIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         CAR_ACTIVE.store(false, Ordering::Release);
         shopprompt::offer(Source::Chauffeur, None);
     }
@@ -953,11 +1420,21 @@ unsafe fn road_tick(image: usize, native: usize, me: Entity, now: u64, command: 
         let delta = now.saturating_sub(t.last);
         t.last = now;
         if matches!(command, Some(Command::Cancel)) {
+            if t.rescue {
+                tracing::info!("PandaMed: player cancelled armored ride");
+                super::rescue::cancel();
+            }
+            *ROAD_PIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             t.cancelled = true;
         }
         if !crate::modsave::ready() || crate::shopclock::standing() || (t.rescue && super::rescue::interrupts(image)) {
             t.since += delta;
             t.last_move += delta;
+            if t.rescue {
+                t.approach.pause(delta);
+                t.recovery.pause(delta);
+                if let Some(at) = &mut t.site_since { *at += delta; }
+            }
             return;
         }
         let left = t.client != me || call(image + DEAD, &[me[0], me[1], 1])[0] & 255 != 0;
@@ -980,12 +1457,180 @@ unsafe fn road_tick(image: usize, native: usize, me: Entity, now: u64, command: 
             shopprompt::offer(Source::Chauffeur, None);
             menu::status(reason);
         }
+        *ROAD_PIN.lock().unwrap_or_else(|e| e.into_inner()) = trip.as_ref().and_then(Trip::marker);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn little_cuba_runaway_keeps_the_alternate_unit_available() {
+        let mut watch = ApproachWatch::default();
+        watch.stalled(0, 13.7);
+        assert!(leaving_scene(&watch, 40.));
+        assert!(!missed_pickup(&watch, 40., 4000, 4000));
+        assert!(missed_pickup(&watch, 71., 8100, 8100));
+        watch.redirected = true;
+        watch.closest = Some((70., 4000));
+        assert!(missed_pickup(&watch, 106.7, 4067, 8067));
+        assert!(!missed_pickup(&watch, 106.7, 100, 4100));
+        assert!(!missed_pickup(&watch, 106.7, 29000, 33000));
+    }
+
+    #[test]
+    fn relief_requires_a_local_road_clear_of_patient_and_failed_lane() {
+        let patient = [-1132., 209.40, 3.01];
+        let curb = [-1104.97, 217.56, 2.01];
+        let failed = [-1109.58, 230.47, 1.98];
+        assert!(relief_site(patient, curb, failed, (curb, 0.)).is_some());
+        assert!(relief_site(patient, curb, failed, (curb, f32::NAN)).is_none());
+        for p in [patient, failed, [curb[0], curb[1], 10.], [0., 5., 2.]] {
+            assert!(relief_site(patient, curb, failed, (p, 90.)).is_none());
+        }
+        assert!(relief_site(patient, patient, failed, (patient, 90.)).is_none());
+        assert!(relief_site(patient, failed, failed, (failed, 90.)).is_none());
+    }
+
+    #[test]
+    fn divided_road_prefers_the_patient_side_and_retries_only_a_real_miss() {
+        // Observed in the Vice Seven drill, 195551-828.
+        let patient = [-1068.10, -1015.60, 2.89];
+        let curb = [-1080.03, -1015.24, 1.72];
+        let far = [-1084., -996.25, 1.82];
+        let near = [-1074.65, -1029., 1.85];
+        let cost = |p| lane_cost(patient, curb, p, None).unwrap();
+        assert!(cost(near) < cost(far));
+        assert_eq!(lane_cost(patient, curb, far, Some(far)), None);
+        assert!(cost([-1074., -1029., 7.]) > cost(far));
+        assert_eq!(lane_cost(patient, curb, patient, None), None);
+        let mut watch = ApproachWatch::default();
+        watch.stalled(0, 19.4);
+        watch.stalled(5000, 9.6);
+        assert!(!missed_pickup(&watch, 44.4, 4677, 9677));
+        assert!(missed_pickup(&watch, 57.9, 9062, 14062));
+        assert!(!missed_pickup(&watch, 57.9, 900, 5900));
+        assert!(!missed_pickup(&watch, 57.9, 30_000, 35_000));
+    }
+
+    #[test]
+    fn rocking_in_traffic_cannot_keep_resetting_the_armored_stall_timer() {
+        let home = [100., 0., 2.];
+        let mut route = Recovery::default();
+        // Every sample moves far enough to reset the chauffeur's timer.
+        for (i, x) in [0., 4., 0., 4., 0., 4.].into_iter().enumerate() {
+            let now = i as u64 * 1000;
+            let stalled = route.stalled([x, 0., 2.], home, now, 0);
+            assert_eq!(stalled, now.saturating_sub(1000));
+        }
+        // Driving away to reach another street must still count as progress.
+        assert_eq!(route.stalled([-9., 0., 2.], home, 6000, 0), 0);
+        assert_eq!(route.stalled([-18., 0., 2.], home, 7000, 0), 0);
+        let mut turn = Recovery { via: Some(([-24., 0., 2.], 0)), ..Recovery::default() };
+        assert_eq!(turn.stalled([0., 0., 2.], home, 0, 0), 0);
+        assert_eq!(turn.stalled([-4., 0., 2.], home, 3500, 0), 0);
+    }
+
+    #[test]
+    fn first_physical_reverse_calls_for_a_side_street_before_the_next_impact() {
+        let pin = [-1155.22, -255.68, 12.82];
+        let home = [-1050.49, -1049.05, 2.06];
+        let mut route = Recovery::default();
+        route.momentum.pin = Some(pin);
+        assert_eq!(route.redirect(pin, home, 2399, 2399, || panic!(), |_| panic!()), None);
+        let side = route.redirect(pin, home, 2400, 2400, || 0., Some).unwrap();
+        assert_ne!(side, home);
+        assert_eq!(route.target(home), side);
+        assert_eq!(route.redirect(side, home, 4300, 0, || panic!(), |_| panic!()), Some(home));
+    }
+
+    #[test]
+    fn full_reverse_cycles_keep_the_failed_lane_until_clear() {
+        let home = [0., 100., 2.];
+        let pin = [0., 0., 2.];
+        let mut route = Recovery { attempt: 1, ..Recovery::default() };
+        route.momentum.pin = Some(pin);
+        for (i, y) in [0., -11., 0., -11., 0.].into_iter().enumerate() {
+            let now = i as u64 * 1000;
+            assert_eq!(route.stalled([0., y, 2.], home, now, 0), now);
+        }
+        assert_eq!(route.redirect(pin, home, 4000, 4000, || 0., Some), Some([22., -8., 2.]));
+        assert_eq!(route.stalled([20., -8., 2.], home, 6800, 0), 0);
+        assert_eq!(route.momentum.pin, None);
+    }
+
+    #[test]
+    fn armored_diversion_skips_the_same_failed_road_and_resumes_after_a_pause() {
+        let van = [0., 0., 2.];
+        let home = [0., 100., 2.];
+        let mut route = Recovery { attempt: 1, ..Recovery::default() };
+        let failed = route.redirect(van, home, 4000, 4000, || 0., Some).unwrap();
+        assert_eq!(route.target(home), failed);
+        let next = route.redirect(van, home, 8000, 4000, || 0., |q| {
+            if q[1] < 0. { Some([failed[0] + 0.2, failed[1], failed[2]]) } else { Some(q) }
+        });
+        assert_eq!(next, Some([26., 16., 2.]));
+        assert_eq!(Some(route.target(home)), next);
+        route.stalled(van, home, 8100, 0);
+        route.pause(10_000);
+        assert_eq!(route.stalled(van, home, 18_200, 0), 100);
+        assert_eq!(route.redirect(van, home, 26_999, 0, || panic!(), |_| panic!()), None);
+        assert_eq!(route.redirect(van, home, 27_000, 0, || panic!(), |_| panic!()), Some(home));
+        assert_eq!(route.target(home), home);
+    }
+
+    #[test]
+    fn brief_seat_reading_gaps_are_tolerated_but_a_real_exit_ends_the_wait() {
+        let mut route = Recovery::default();
+        assert!(route.wait_for_seat(100, true));
+        assert!(route.wait_for_seat(499, true));
+        assert!(!route.wait_for_seat(500, false));
+        assert!(route.wait_for_seat(900, true));
+        route.pause(1000);
+        assert!(route.wait_for_seat(2299, true));
+        assert!(!route.wait_for_seat(2300, true));
+    }
+
+    #[test]
+    fn pinned_armored_trip_alternates_routes_and_keeps_the_home_destination() {
+        let van = [10., 12., 3.];
+        let home = [-466.60, 1231.90, 4.30];
+        let mut route = Recovery::default();
+        assert_eq!(route.redirect(van, home, 3999, 3999, || panic!(), |_| panic!()), None);
+        for i in 1..=16 {
+            let target = route.redirect(van, home, i * 4000, 4000, || 0., Some).unwrap();
+            assert_eq!(target, match i % 4 {
+                1 => home,
+                2 => [32., 4., 3.],
+                3 => [-12., 4., 3.],
+                _ => [10., -15., 3.],
+            });
+            assert!(!at_recovery_address(van, Some(home)));
+        }
+        // Reaching the diversion resumes the ride, never a home exit.
+        assert_eq!(route.redirect([10., -13., 3.], home, 66_000, 0, || panic!(), |_| panic!()), Some(home));
+        assert!(route.via.is_none());
+    }
+
+    #[test]
+    fn rescue_rejects_wrong_levels_and_expires_detours_even_when_moving() {
+        let van = [10., 12., 3.];
+        let home = [500., 800., 4.];
+        let mut route = Recovery { attempt: 1, ..Recovery::default() };
+        let mut probes = 0;
+        let target = route.redirect(van, home, 4000, 4000, || 0., |q| {
+            probes += 1;
+            Some([q[0], q[1], q[2] + 7.])
+        });
+        assert_eq!((probes, target), (3, Some(home)));
+        assert!(route.via.is_none());
+        assert_ne!(route.redirect(van, home, 8000, 4000, || 0., Some), Some(home));
+        assert_eq!(route.redirect(van, home, 17_000, 0, || panic!(), |_| panic!()), Some(home));
+        assert!(at_recovery_address([548., 800., 3.], Some(home)));
+        assert!(!at_recovery_address([500., 800., 12.], Some(home)));
+        assert!(!at_recovery_address([500., 800., 3.], None));
+    }
+
     #[test]
     fn medical_handoff_requires_an_actual_stop_beside_the_booked_home() {
         let player = [-1074.98, -1074.47, 2.89];
@@ -1000,6 +1645,14 @@ mod tests {
         }
     }
     #[test]
+    fn fallback_survives_patient_taking_cover_in_a_vehicle() {
+        assert!(dispatch_here(true, false, true));
+        assert!(dispatch_here(true, true, false));
+        assert!(!dispatch_here(false, false, true));
+        assert!(!dispatch_here(false, true, false));
+        assert!(dispatch_here(false, false, false));
+    }
+    #[test]
     fn pickup_excludes_overpasses_and_bad_positions() {
         assert!(pickup_ok([0., 0., 0.], [10., 2., 2.]));
         assert!(!pickup_ok([0., 0., 0.], [0., 0., 20.]));
@@ -1007,12 +1660,12 @@ mod tests {
         assert!(!pickup_ok([0., 0., 0.], [50., 0., 0.]));
     }
     #[test]
-    fn medical_priority_preserves_obstacle_stops_and_ordinary_ride_style() {
+    fn medical_priority_pushes_traffic_only_and_preserves_ordinary_ride_style() {
         assert_eq!(driving_style(false, false), 786603);
         assert_eq!(driving_style(false, true), 0x0010_4083);
         for retry in [true, false] {
-            assert_eq!(driving_style(true, retry) & 3, 3);
-            assert_eq!(driving_style(true, retry) ^ driving_style(false, retry), 0x80);
+            assert_eq!(driving_style(true, retry) & 0x8f, 2);
+            assert_eq!(driving_style(true, retry), driving_style(false, retry) & !0x8d);
         }
     }
     #[test]
@@ -1024,6 +1677,22 @@ mod tests {
         assert_eq!(rescue_curb(from, Some(road), |_| Some([7., 0., 2.])), Some([7., 0., 2.]));
         assert_eq!(rescue_curb(from, Some(overpass), |_| Some([55., 0., 2.])), None);
         assert!(!pickup_ok(from, road));
+    }
+
+    #[test]
+    fn courtyard_pickup_prefers_an_open_road_to_a_nearer_wall() {
+        let player = [-1132.64, 209.08, 2.91];
+        let wall = [-1133.72, 180.53, 1.82];
+        let road = [-1109.58, 230.47, 1.98];
+        let query = |q: Pos| Some(if q[1] > 220. { road } else { wall });
+        let clear = |_: Pos, b: Pos| b[1] > 200.;
+        assert_eq!(patient_curb(player, None, None, query, clear), Some(road));
+        assert_eq!(patient_curb(player, Some(wall), None, query, |_, _| false), Some(wall));
+        assert_eq!(patient_curb(player, None, Some(wall), query, clear), Some(road));
+        assert_eq!(patient_curb(player, None, Some(wall), query, |_, _| false), None);
+        let truck = [-1105.78, 236.74, 2.62];
+        assert_eq!(stalled_curb(player, truck, road, 0., |_| None, |p| p == road), Some(road));
+        assert_eq!(stalled_curb(player, truck, road, 0., |_| None, |_| false), None);
     }
 
     #[test]
@@ -1148,6 +1817,67 @@ mod tests {
         assert!(!can_evac(Some(2000), 3500, [1., 5., 8.], site, 0.0));
         assert!(!can_evac(Some(2000), 3500, [14., 5., 2.], site, 0.0));
     }
+    #[test]
+    fn a_stalled_approach_is_measured_against_the_best_curb_distance() {
+        // ShipFree 183606-153, 23:46:28–52 UTC. The approach oscillated
+        // outside the 15 m stop until the old response timer expired.
+        let mut watch = ApproachWatch::default();
+        for (ms, left) in [(0, 28.), (3200, 22.), (5566, 20.), (7318, 19.)] {
+            assert_eq!(watch.stalled(ms, left), 0);
+        }
+        assert_eq!(watch.stalled(11_028, 20.), 3710);
+        assert!(!watch.retry(11_028, 3710));
+        assert_eq!(watch.stalled(11_710, 21.), 4392);
+        assert!(watch.retry(11_710, 4392));
+        assert!(!watch.retry(12_000, 4682));
+        watch.pause(10_000);
+        assert_eq!(watch.stalled(22_000, 19.5), 4682);
+        assert!(!watch.retry(22_000, 4682));
+        assert_eq!(watch.stalled(23_000, 17.8), 0);
+        assert!(!watch.retry(23_000, 0));
+    }
+
+    #[test]
+    fn a_blocked_unit_can_stop_at_a_rechecked_local_road_only() {
+        // Use the actual patient and curb. The lane is a reconstruction
+        // at the measured 19 m, not a captured vehicle position.
+        let patient = [-194.42, 1859.04, 2.78];
+        let booked = [-191.16, 1856.62, 1.80];
+        let truck = [-172.16, 1856.62, 2.43];
+        let lane = [-176.16, 1856.62, 1.80];
+        let can = |p| stop_access(patient, truck, booked, p, Some, |_, _| true);
+        assert!(!to_site(truck, booked));
+        assert_eq!(stalled_curb(patient, truck, booked, 0.7, |_| Some(lane), can), Some(lane));
+        assert_eq!(stalled_curb(patient, truck, booked, 6., |_| panic!(), can), None);
+        assert_eq!(stalled_curb(patient, truck, booked, 0., |_| None, can), None);
+        assert_eq!(stalled_curb(patient, truck, booked, 0., |_| Some(lane), |_| false), None);
+        let bridge = [lane[0], lane[1], 9.];
+        assert_eq!(stalled_curb(patient, truck, booked, 0., |_| Some(bridge), can), None);
+        assert_eq!(stalled_curb(patient, bridge, booked, 0., |_| panic!(), can), None);
+        assert!(!stop_access(patient, truck, booked, lane, |_| Some(bridge), |_, _| true));
+        assert!(!stop_access(patient, truck, booked, lane, Some, |_, b| b[0] < truck[0]));
+        assert!(!stop_access(patient, [-166., 1856., 2.], booked, lane, Some, |_, _| true));
+    }
+
+    #[test]
+    fn a_refused_medical_seat_retries_other_passenger_seats_only() {
+        let mut watch = ApproachWatch::default();
+        for expected in [1, 2, 0, 1] {
+            assert_eq!(watch.passenger_seat(|_| true), Some(expected));
+        }
+        assert_eq!(watch.passenger_seat(|s| s == 1), Some(1));
+        assert_eq!(watch.passenger_seat(|s| s == FRONT), None);
+    }
+
+    #[test]
+    fn a_pickup_pin_is_specific_to_the_current_save_and_position() {
+        let mut pin = Pickup { generation: 10, pos: [1., 5., 2.], rescue: true, landing: None };
+        assert!(pin.current(10));
+        assert!(!pin.current(11));
+        pin.pos[1] = f32::NAN;
+        assert!(!pin.current(10));
+    }
+
     #[test]
     fn transport_rows_match_services() {
         for entry in rows() {

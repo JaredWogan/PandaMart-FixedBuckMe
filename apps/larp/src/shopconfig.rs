@@ -1115,6 +1115,7 @@ pub(crate) fn defaults() -> Vec<f64> {
 pub(crate) struct Read {
     pub(crate) values: Vec<f64>,
     vehicle_prices: BTreeMap<u32, u32>,
+    dealer_prices: BTreeMap<u32, u32>,
     pub(crate) faults: Vec<String>,
     /// How many keys the file set (each key once).
     pub(crate) set: usize,
@@ -1152,6 +1153,10 @@ fn models() -> &'static BTreeMap<&'static str, u32> {
     }).collect())
 }
 
+pub(crate) fn dealer_price(key: u32, default: u32) -> u32 {
+    VALUES.get_or_init(load).dealer_prices.get(&key).copied().unwrap_or(default)
+}
+
 pub(crate) fn vehicle_price(key: u32) -> Option<u32> {
     VALUES.get_or_init(load).vehicle_prices.get(&key).copied()
 }
@@ -1162,6 +1167,8 @@ pub(crate) fn parse(text: &str) -> Read {
     let mut values = defaults();
     let mut vehicle_prices = BTreeMap::new();
     let mut vehicle_lines = BTreeMap::new();
+    let mut dealer_prices = BTreeMap::new();
+    let mut dealer_lines = BTreeMap::new();
     let mut faults = Vec::new();
     let mut seen: Vec<Option<usize>> = vec![None; TABLE.len()];
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -1183,21 +1190,29 @@ pub(crate) fn parse(text: &str) -> Read {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
-        if let Some(&spec) = models().get(key.as_str()) {
+        let dealer = key.strip_prefix("dealer_").filter(|s| s.len() == 8)
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .filter(|id| crate::shoprooms::dealer::catalog().any(|item| item.id == *id));
+        if let Some(spec) = dealer.or_else(|| models().get(key.as_str()).copied()) {
+            let (prices, lines) = if dealer.is_some() {
+                (&mut dealer_prices, &mut dealer_lines)
+            } else {
+                (&mut vehicle_prices, &mut vehicle_lines)
+            };
             let raw = value.trim();
             if raw.eq_ignore_ascii_case("default") {
-                vehicle_prices.remove(&spec);
+                prices.remove(&spec);
             } else if let Some(amount) = number(raw).filter(|n| n.fract() == 0.0) {
                 let price = amount.clamp(0.0, MONEY as f64) as u32;
                 if amount != f64::from(price) {
                     faults.push(format!("line {n}: '{key}' outside the price range, using {price}"));
                 }
-                vehicle_prices.insert(spec, price);
+                prices.insert(spec, price);
             } else {
                 faults.push(format!("line {n}: expected whole dollars or default for '{key}', skipped"));
                 continue;
             }
-            if let Some(m) = vehicle_lines.insert(spec, n) {
+            if let Some(m) = lines.insert(spec, n) {
                 faults.push(format!("line {n}: '{key}' was set on line {m} too, using line {n}"));
             }
             continue;
@@ -1232,7 +1247,7 @@ pub(crate) fn parse(text: &str) -> Read {
         values[i] = v;
     }
     let set: usize = seen.iter().filter(|s| s.is_some()).count();
-    Read { values, faults, set: set + vehicle_lines.len(), vehicle_prices }
+    Read { values, faults, set: set + vehicle_lines.len() + dealer_lines.len(), vehicle_prices, dealer_prices }
 }
 
 /// The default file: every number with its text, unit, default and range,
@@ -1262,6 +1277,11 @@ pub(crate) fn default_file() -> String {
                 s.push_str(&format!("{model} = default\n"));
             }
         }
+    }
+    s.push_str("\n\n[dealer]\n# Each line sets the total price for one order. Use 0 for free or default to reset.\n");
+    for p in crate::shoprooms::dealer::catalog() {
+        s.push_str(&format!("dealer_{:08x} = default  # {} | {} | {} x {} | ${}\n",
+            p.id, p.customer(), p.category, p.count, p.name, p.price));
     }
     s
 }
@@ -1307,6 +1327,9 @@ fn load() -> Read {
         tracing::warn!("config: {} more lines with faults not logged", read.faults.len() - FAULTS_LOGGED);
     }
     let mut changed: Vec<String> = TABLE.iter().zip(&read.values).filter(|(t, v)| **v != t.default).map(|(t, v)| format!("{} = {} (built in {})", t.key, shown(t, *v), shown(t, t.default))).collect();
+    for (&id, &price) in &read.dealer_prices {
+        changed.push(format!("dealer_{id:08x} = {price}"));
+    }
     for (model, spec) in models() {
         if let Some(price) = read.vehicle_prices.get(spec) {
             changed.push(format!("{model} = {price}"));
@@ -1410,7 +1433,8 @@ mod tests {
         let text = default_file();
         let r = parse(&text);
         assert!(r.faults.is_empty(), "{:?}", r.faults);
-        assert_eq!(r.set, TABLE.len() + models().len());
+        assert_eq!(r.set, TABLE.len() + models().len() + crate::shoprooms::dealer::catalog().count());
+        assert!(r.dealer_prices.is_empty());
         assert!(r.vehicle_prices.is_empty());
         assert_eq!(r.values, defaults());
         // CRLF, a BOM, and LF without a last newline read the same.
@@ -1421,6 +1445,15 @@ mod tests {
         let r = parse(text.trim_end());
         assert!(r.faults.is_empty());
         assert_eq!(r.values, defaults());
+    }
+
+    #[test]
+    fn dealer_prices_are_distinct_and_overridable() {
+        let r = parse("[dealer]\ndealer_63701876 = 0\ndealer_9519b992 = 1500\ndealer_743d4f54 = 99\n");
+        assert!(r.faults.is_empty());
+        assert_eq!(r.dealer_prices, BTreeMap::from([(0x63701876,0), (0x9519b992,1500), (0x743d4f54,99)]));
+        assert!(r.vehicle_prices.is_empty());
+        assert_eq!(parse("dealer_00000000 = 9").faults.len(), 1);
     }
 
     #[test]

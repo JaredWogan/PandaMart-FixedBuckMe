@@ -36,6 +36,17 @@ const fn look(name: &'static str, legacy: u32) -> Entry {
 }
 
 pub static ENTRIES: &[Entry] = &[
+    native("SET_VEHICLE_STRONG", 0x4a949c0, "rescue", 0x36077fc254ceaaea),
+    native("SET_VEHICLE_TYRES_CAN_BURST", 0x4a94d40, "rescue", 0xcaef901a142f5b16),
+    // Optional. An unresolved shop operation disables checkout for that product.
+    native("VI_GIVE_ITEM_TO_PED_ASYNC", 0x4a87f20, "dealer", 0xf6b90b9a3b4f8493),
+    native("GET_MAX_AMMO", 0x4a842e0, "dealer", 0x85df36cc23e9edd3),
+    native("GET_PED_AMMO_BY_TYPE", 0x4a84f50, "dealer", 0xaa86b93ec62ddfce),
+    native("GET_PED_AMMO_TYPE_FROM_WEAPON", 0x4a84fb0, "dealer", 0xcd94608b80152c74),
+    native("HAS_PED_GOT_WEAPON", 0x4a881d0, "dealer", 0x770bd74372134fd0),
+    native("IS_PED_CARRYING_WEAPON", 0x4a892b0, "dealer", 0x2bd74aad0d65e791),
+    native("IS_WEAPON_VALID", 0x4a8ba90, "dealer", 0xa30ccb4c6c838ee9),
+    native("SET_PED_AMMO_BY_TYPE", 0x4a90910, "dealer", 0xee189281a02e1e0f),
     look("PED_RESOLVE", 0x526e340),
     look("LOOK_NEW_INV", 0x1ad8d40),
     Entry { name: "LOOK_COLLECTIONS", legacy: 0x78a34d0, group: "wardrobe_visual", kind: Kind::Global, how: How::GameBuild(1_794_606_036) },
@@ -205,6 +216,7 @@ pub static ENTRIES: &[Entry] = &[
     native("SET_CAM_COORD", 0x3cd6540, "photos", 0x611b6219061182be),
     native("SET_CAM_FOV", 0x3cd6640, "photos", 0x77262bd6d89991a6),
     native("SET_CLOCK_TIME", 0x3cd69a0, "photos", 0x04d21127c5ad3a60),
+    native("_SET_PED_ACCURACY_PROFILE", 0x3cd78c0, "pandamed", 0x9b68cbaf97fbc591),
     native("SET_PED_COMBAT_ABILITY", 0x3cd79c0, "guards", 0xc94d0257389dd3f2),
     native("SET_PED_COMBAT_ATTRIBUTES", 0x3cd7a40, "guards", 0xf86a1fe660886b8c),
     native("ACTIVATE_INTERIOR_ENTITY_SET", 0x3e82440, "rooms", 0xee3128c6e8b2f554),
@@ -248,6 +260,7 @@ pub static ENTRIES: &[Entry] = &[
     native("_ITEMDATABASE_LOCALIZATION_GET_VALUE", 0x3e8e220, "names", 0x23129158651a9ef0),
     native("PIN_INTERIOR_IN_MEMORY", 0x3e8e980, "entry", 0x4097fe9742c2cc15),
     native("_QUEUE_SAVEGAME_OPERATION", 0x3e8eb30, "rooms", 0x25b9a814d864f969),
+    native("_SET_CAN_LAW_ARREST_PED", 0x3e901c0, "rescue", 0x3f4d07d3293f5738),
     native("_SET_ITEM_FOR_ENTITY", 0x3e90980, "lot", 0x9b10d2f10dc7c11e),
     native("SET_MAX_WANTED_LEVEL", 0x3e90b70, "photos", 0x11dc91e6d75b42d3),
     native("VI_RAISE_PLAYER_WANTED_LEVEL", 0x3e91db0, "empire", 0x88c97e5e37d82c5f),
@@ -310,6 +323,7 @@ pub static ENTRIES: &[Entry] = &[
     native("_LOAD_PED_ITEM_INTERACTION", 0x44c10f0, "probe", 0x5d521227fb0fd2b6),
     native("MAKE_OBJECT_NOT_CARRIABLE", 0x44c11c0, "rooms", 0xd6f67cb29840312d),
     native("REMOVE_BLIP", 0x44c2080, "map", 0xb8555ab50d3c3625),
+    native("SET_BLIP_COORDS", 0x44c28c0, "map_pickup", 0x1dc2b631b0098b0a),
     native("SET_BLIP_SPRITE", 0x44c29c0, "map", 0xf812ada38b08b2cd),
     native("_START_ITEM_INTERACTION", 0x44c40d0, "probe", 0xaba16e88ddc31078),
     native("TASK_COMBAT_PED", 0x44c4990, "guards", 0xf8453b7b0e991b7b),
@@ -329,6 +343,7 @@ pub static ENTRIES: &[Entry] = &[
     native("UNLOCK_IS_UNLOCKED", 0x44cb870, "shop", 0x49fbf18a3b499f38),
     native("_0xA690DB2A8556E584", 0x44cb8d0, "shop", 0xa690db2a8556e584),
     native("UNLOCK_IS_VISIBLE", 0x44cb930, "shop", 0x8a50f6947a775eb4),
+    native("GET_BLIP_FROM_ENTITY", 0x44cc350, "map_pickup", 0x4292902f92d3be57),
     native("GRID_CLEARED", 0x44cc860, "phone", 0xe8f92156d811aa3f), // _0xE8F92156D811AA3F
     native("EVENTS_UI_PEEK_MESSAGE", 0x44ccba0, "shop", 0x0d8086c86fdc8efc),
     native("_UILOG_PRINT_CACHED_OBJECTIVE", 0x44ccca0, "hud", 0x2138e9ff1666faad),

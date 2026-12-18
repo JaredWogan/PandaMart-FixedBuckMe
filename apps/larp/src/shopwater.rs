@@ -248,6 +248,9 @@ impl Watch {
             if decision == Decision::Leave {
                 // The title already delivered it in water. Associate the
                 // verified yacht for crew/decor without changing its physics.
+                if wet && empty && !eligible && let Some(model) = crate::shopvalet::vehicle_model(key) {
+                    crate::shopvalet::collect(generation, crate::shopmap::Collection::Boat, h, model);
+                }
                 if let Some(y) = yacht.filter(|_| wet && !eligible) {
                     world.his = Some((h, y));
                 }
@@ -283,6 +286,9 @@ impl Watch {
             tracing::info!("boat delivery: spec {key:08x} from {pos:.1?} to {at:.1?}, read back {actual:.1?}");
             if !actual.iter().all(|n| n.is_finite()) || super::super::dist(actual, at) > 2. {
                 return;
+            }
+            if let Some(model) = crate::shopvalet::vehicle_model(key) {
+                crate::shopvalet::collect(generation, crate::shopmap::Collection::Boat, h, model);
             }
             if let Some(y) = yacht {
                 world.his = Some((h, y));
@@ -396,6 +402,7 @@ pub(crate) unsafe fn recall(image: usize, generation: u64, me: Handle, inv: u32,
         let actual = move_hull(image, h, at, yaw);
         tracing::info!("boat recall: spec {key:08x} at {pos:.1?} to Panda Key {at:.1?}, read back {actual:.1?}");
         let message = if actual.iter().all(|v| v.is_finite()) && shoprooms::dist(actual, at) <= 2. {
+            crate::shopvalet::collect(generation, crate::shopmap::Collection::Boat, h, model);
             if let Some(y) = yacht {
                 world.his = Some((h, y));
                 world.settle = Some((h, y, crate::shop::now_ms(), 0, false));

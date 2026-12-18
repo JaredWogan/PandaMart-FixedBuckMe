@@ -1,6 +1,7 @@
 //! PandaMart's native map markers. Properties stay on the map through a
 //! purchase. Their names change in place. Buyers follow the carried load
-//! and a marked parking bay follows the player's selection.
+//! and a marked parking bay follows the player's selection. Temporary
+//! pickup objectives track the booked vehicle without changing GPS.
 //!
 //! Natives [D, Ghidra pm88-pm90, offsets from the image start]:
 //! BLIP_ADD_FOR_COORDS 0x44bbfe0 (cell 0 the u32 style hash, cells 1-2
@@ -35,6 +36,10 @@ const BLIP_ADD_FOR_COORDS: Addr = Addr(0x44b_bfe0);
 const ADD_MODIFIER: Addr = Addr(0x44b_c2f0);
 const REMOVE_MODIFIER: Addr = Addr(0x44b_c550);
 const SET_BLIP_SPRITE: Addr = Addr(0x44c_29c0);
+// VISE/shvi SET_BLIP_COORDS, verified on moving coordinate blips. Only
+// the owning script updates a handle after checking its slot generation.
+const SET_BLIP_COORDS: Addr = Addr(0x44c_28c0);
+const GET_BLIP_FROM_ENTITY: Addr = Addr(0x44c_c350);
 const SET_BLIP_LABEL: Addr = Addr(0x44b_c690);
 /// The blip pool [D: FUN_140c1c150; shopgoto.rs]: +0 base, +8 stride,
 /// +0xc capacity, +0x28 flags (u32 a slot), +0x30 mask.
@@ -68,8 +73,72 @@ const OBJECTIVE_STYLE: u32 = crate::shop::joaat(b"blip_style_objective");
 const RESERVE: usize = 32;
 // All homes, partnerships, operations, buyers, the airfield and a marked
 // bay can be present together. Keep the title's own reserve unchanged.
-fn limit() -> usize { 44 + shopisland::listed() as usize }
+fn limit() -> usize { 44 + shopisland::listed() as usize + 3 }
 const BATCH: usize = 6;
+
+// One incoming service, one separate landing spot, one vehicle awaiting
+// collection. A new request replaces the previous icon in its category.
+const SERVICE: u32 = 0x504b_0001;
+const LANDING: u32 = 0x504b_0002;
+const COLLECTION: u32 = 0x504b_0003;
+
+fn pickup(key: u32) -> bool {
+    matches!(key, SERVICE | LANDING | COLLECTION)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Collection { Car, Boat, Aircraft }
+
+type Pos = [f32; 3];
+
+fn pickup_markers(
+    road: Option<(Pos, bool)>, air: Option<(Pos, bool)>, landing: Option<Pos>,
+    dealer: Option<Pos>, ready: Option<(Pos, Collection)>,
+) -> Vec<Marker> {
+    // Use stock sprite names. Suppress overlapping pickup icons by flat
+    // distance, including an aircraft hovering directly above its pad.
+    let mut pins: Vec<Marker> = Vec::new();
+    let mut add = |key, at: Pos, sprite: &[u8], name| {
+        if !at.iter().all(|v| v.is_finite() && v.abs() < 100_000.) || at[2] <= -1000.
+            || pins.iter().any(|p| (p.pin.at[0] - at[0]).hypot(p.pin.at[1] - at[1]) < 18.) {
+            return;
+        }
+        let pin = Want { key, at, sprite: crate::shop::joaat(sprite), label: 0 };
+        pins.push(Marker::new(pin, name, Status::Destination));
+    };
+    // An emergency can replace the normal booking between snapshot reads.
+    if let Some((at, true)) = road {
+        add(SERVICE, at, b"blip_emoji_heart_plus", "PandaMed armored pickup");
+    } else if let Some((at, rescue)) = air {
+        if rescue {
+            add(SERVICE, at, b"blip_emoji_heart_plus", "PandaMed helicopter");
+        } else {
+            add(SERVICE, at, b"blip_plane", "Helicopter pickup");
+        }
+        if let Some(at) = landing {
+            add(LANDING, at, b"blip_objective", "Helicopter landing point");
+        }
+    } else if let Some((at, _)) = road {
+        add(SERVICE, at, b"blip_taxi_premium", "Chauffeur");
+    } else if let Some(at) = dealer {
+        add(SERVICE, at, b"blip_ambient_store_gun", "Dealer truck");
+    }
+    match ready {
+        Some((at, Collection::Car)) => add(COLLECTION, at, b"blip_car", "Valet pickup"),
+        Some((at, Collection::Boat)) => add(COLLECTION, at, b"blip_boat", "Boat pickup"),
+        Some((at, Collection::Aircraft)) => add(COLLECTION, at, b"blip_plane", "Hangar pickup"),
+        None => {}
+    }
+    pins
+}
+
+fn same_pickup(a: &Marker, b: &Marker) -> bool {
+    pickup(a.pin.key) && a.pin.key == b.pin.key && a.pin.sprite == b.pin.sprite && a.name == b.name
+}
+
+fn moved(a: Pos, b: Pos) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) >= 0.5 || (a[2] - b[2]).abs() >= 1.
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Status {
@@ -105,7 +174,7 @@ impl Marker {
     fn style(&self) -> u32 {
         // The marked bay is a single explicit selection. The six possible
         // buyers shown while carrying a load are alternatives, not six goals.
-        if self.status == Status::Destination && self.pin.key == crate::shoprooms::lot::LOT {
+        if self.status == Status::Destination && (self.pin.key == crate::shoprooms::lot::LOT || pickup(self.pin.key)) {
             OBJECTIVE_STYLE
         } else {
             PROPERTY_STYLE
@@ -115,7 +184,7 @@ impl Marker {
     fn visibility(&self) -> Option<u32> {
         match self.status {
             Status::Locked | Status::ForSale => Some(crate::shop::joaat(b"blip_modifier_pause_map_only")),
-            Status::Destination if self.pin.key == crate::shoprooms::lot::LOT => None,
+            Status::Destination if self.style() == OBJECTIVE_STYLE => None,
             Status::Owned | Status::Destination => Some(crate::shop::joaat(b"blip_modifier_short_range")),
         }
     }
@@ -198,10 +267,27 @@ fn catalog(mut all: Vec<Marker>) -> Vec<Marker> {
     unique
 }
 
+fn update_pickups(s: &mut State, mut pins: Vec<Marker>) {
+    // Compare with the position actually applied, so small changes accumulate
+    // until worth drawing. Never evict a deed as a vehicle drives past it.
+    for pin in &mut pins {
+        if let Some(old) = s.have.iter().find(|l| same_pickup(&l.marker, pin)) {
+            if !moved(old.marker.pin.at, pin.pin.at) {
+                pin.pin.at = old.marker.pin.at;
+            }
+        }
+    }
+    s.wanted.retain(|m| !pickup(m.pin.key));
+    if !pins.is_empty() {
+        s.wanted.splice(..0, pins);
+    }
+}
+
 struct Live {
     marker: Marker,
     handle: u32,
     thread: u32,
+    moved_at: u64,
 }
 
 /// A script thread seen calling the hook: id, script name hash, first and
@@ -230,6 +316,7 @@ struct State {
     bad_generation: u64,
     checked: u64,
     wanted_at: u64,
+    pickup_at: u64,
     wanted: Vec<Marker>,
 }
 
@@ -245,6 +332,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     bad_generation: 0,
     checked: 0,
     wanted_at: 0,
+    pickup_at: 0,
     wanted: Vec::new(),
 });
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -320,6 +408,17 @@ fn in_pool(image: usize, h: u32) -> Option<bool> {
     Some(u32_at(&read(base + slot * stride + 0x140, 4)?, 0) == h)
 }
 
+/// A personal vehicle can already have a stock icon. Leave that blip
+/// entirely to its original script. We only own our own coordinate pins.
+/// # Safety
+/// The caller just verified the vehicle on the maker script thread.
+pub(crate) unsafe fn already_marked(image: usize, [a, b]: [u64; 2]) -> bool {
+    let get = image + GET_BLIP_FROM_ENTITY;
+    if get == 0 { return false; }
+    let h = unsafe { call(get, &[a, b, 0])[0] as u32 };
+    h != 0 && h != u32::MAX && in_pool(image, h) == Some(true)
+}
+
 fn pool_usage(image: usize) -> Option<(usize, usize)> {
     let pool = u64_at(&read(image + BLIP_POOL, 8)?, 0) as usize;
     let head = read(pool, 0x38)?;
@@ -378,6 +477,7 @@ fn new_world(s: &mut State, generation: u64) {
     s.failed_batches = 0;
     s.pool_warning_at = 0;
     s.wanted_at = 0;
+    s.pickup_at = 0;
     s.checked = 0;
 }
 
@@ -462,6 +562,7 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
         if !crate::modsave::ready() {
             s.wanted.clear();
             s.wanted_at = 0;
+            s.pickup_at = 0;
         } else if now >= s.wanted_at {
             s.wanted_at = now + 2000;
             let mut wanted = Vec::new();
@@ -478,6 +579,16 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
                 }
             }
             s.wanted = catalog(wanted);
+            s.pickup_at = 0;
+        }
+        if now >= s.pickup_at && crate::modsave::ready() {
+            use crate::shoprooms::{dealer_truck, rides};
+            s.pickup_at = now + 300;
+            let pins = pickup_markers(
+                rides::pickup_marker(), rides::air_pickup_marker(), rides::landing_marker(),
+                dealer_truck::pickup_marker(), crate::shopvalet::pickup_marker(),
+            );
+            update_pickups(s, pins);
         }
         if now >= s.checked && !s.have.is_empty() {
             s.checked = now + 5000;
@@ -517,6 +628,18 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
                 Some(true) => {}
             }
             let key = live.marker.pin.key;
+            if let Some(next) = s.wanted.iter().find(|m| same_pickup(m, &live.marker)) {
+                let set = image + SET_BLIP_COORDS;
+                let [xy, z] = place(next.pin.at);
+                if set != 0 && call(set, &[u64::from(h), xy, z])[0] & 255 != 0 {
+                    live.marker.pin.at = next.pin.at;
+                    live.moved_at = now;
+                    continue;
+                }
+                // Some builds cannot resolve the optional move native. Let
+                // the normal host replace this blip at most once a second.
+                if now.saturating_sub(live.moved_at) < 1000 { continue; }
+            }
             if let Some(next) = s.wanted.iter().find(|m| m.same_pin(&live.marker)) {
                 visibility(image, h, live.marker.visibility(), next.visibility());
                 crate::shophud::name_blip(image, h, &next.name);
@@ -534,6 +657,12 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
         let missing = |m: &&Marker| !s.have.iter().any(|live| live.marker.pin.key == m.pin.key);
         let mut pending = s.wanted.iter().filter(missing).take(BATCH).peekable();
         if pending.peek().is_none() {
+            // A moving or cancelled service may have the same key and no
+            // pending creation. Give its live host a chance on the next hook.
+            if s.have.iter().any(|l| pickup(l.marker.pin.key) && Some(l.thread) == s.host
+                && l.thread != thread && !s.wanted.contains(&l.marker)) {
+                return 0;
+            }
             return 100;
         }
         if s.host != Some(thread) {
@@ -567,7 +696,7 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
             }
             crate::shophud::name_blip(image, h, &marker.name);
             tracing::info!("shop map: blip {h:#x} made for {:08x} at ({:.2} {:.2} {:.2}), sprite {:08x} label {:08x}; pool before batch {pool:?}, style {:08x}", w.key, w.at[0], w.at[1], w.at[2], w.sprite, w.label, args[0]);
-            s.have.push(Live { marker, handle: h, thread });
+            s.have.push(Live { marker, handle: h, thread, moved_at: now });
         }
         s.checked = now + 1000;
         100
@@ -577,6 +706,73 @@ unsafe fn step(image: usize, s: &mut State, now: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_services_are_single_named_radar_objectives() {
+        let at = [20., 40., 3.];
+        for (road, air, dealer, expected) in [
+            (Some((at, false)), None, None, "Chauffeur"),
+            (None, Some((at, false)), None, "Helicopter pickup"),
+            (Some((at, true)), None, Some(at), "PandaMed armored pickup"),
+            (Some((at, false)), Some((at, true)), None, "PandaMed helicopter"),
+            (None, None, Some(at), "Dealer truck"),
+        ] {
+            let pins = pickup_markers(road, air, None, dealer, None);
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].name, expected);
+            assert_eq!(pins[0].pin.at, at);
+            assert_ne!(pins[0].pin.sprite, 0);
+            assert_eq!(pins[0].visibility(), None);
+            assert_eq!(pins[0].style(), OBJECTIVE_STYLE);
+        }
+    }
+
+    #[test]
+    fn separate_pad_drops_out_under_the_aircraft_and_never_outlives_it() {
+        let pad = [110., 40., 4.];
+        let inbound = Some(([0., 40., 90.], false));
+        let above = Some(([105., 40., 90.], false));
+        let arriving = pickup_markers(None, inbound, Some(pad), None, None);
+        assert_eq!(arriving.len(), 2);
+        assert_eq!(arriving[1].pin.key, LANDING);
+        assert_eq!(arriving[1].pin.at, pad);
+        assert_eq!(pickup_markers(None, above, Some(pad), None, None).len(), 1);
+        assert!(pickup_markers(None, None, Some(pad), None, None).is_empty());
+    }
+
+    #[test]
+    fn collections_reject_stale_poses_and_yield_to_nearby_rides() {
+        let at = [11., 20., 1.];
+        for kind in [Collection::Car, Collection::Boat, Collection::Aircraft] {
+            let ready = Some((at, kind));
+            assert!(pickup_markers(None, None, None, None, Some(([f32::NAN; 3], kind))).is_empty());
+            let pins = pickup_markers(None, None, None, None, ready);
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].pin.key, COLLECTION);
+            assert_eq!(pins[0].style(), OBJECTIVE_STYLE);
+            let nearby = pickup_markers(Some((at, false)), None, None, None, ready);
+            assert_eq!(nearby.len(), 1);
+            assert_eq!(nearby[0].pin.key, SERVICE);
+        }
+    }
+
+    #[test]
+    fn pickup_movement_accumulates_against_applied_pose_and_clears_on_cancel() {
+        let at = [11., 20., 1.];
+        let pins = |x| pickup_markers(Some(([x, at[1], at[2]], false)), None, None, None, None);
+        let mut s = State::default();
+        let deed = airfield_marker(true);
+        s.wanted.push(deed.clone());
+        s.have.push(Live { marker: pins(at[0]).remove(0), handle: 3, thread: 7, moved_at: 10 });
+        update_pickups(&mut s, pins(11.4));
+        assert_eq!(s.wanted[0], s.have[0].marker);
+        update_pickups(&mut s, pins(11.6));
+        assert_eq!(s.wanted.len(), 2);
+        assert!(same_pickup(&s.wanted[0], &s.have[0].marker));
+        assert_ne!(s.wanted[0].pin.at, s.have[0].marker.pin.at);
+        update_pickups(&mut s, Vec::new());
+        assert_eq!(s.wanted, vec![deed]);
+    }
 
     #[test]
     fn airfield_changes_ownership_without_moving_or_duplicating_its_pin() {
@@ -704,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_marked_parking_bay_is_a_long_range_objective() {
+    fn buyers_stay_nearby_even_with_a_long_range_marked_bay() {
         let alternatives = crate::shopempire::empire_markers(true, true, |_| true);
         assert!(alternatives.iter().all(|m| m.coordinate_args()[0] == 0xfa79_d23f));
         let bay = Want { key: crate::shoprooms::lot::LOT, at: [1., 2., 3.], sprite: 0x79b2_3f08, label: 0 };

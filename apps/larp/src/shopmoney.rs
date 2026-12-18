@@ -107,6 +107,11 @@ const TIMEOUT_S: u64 = 30;
 /// CHARGE record's amount (written before each charge).
 static CASH_READY: AtomicBool = AtomicBool::new(false);
 static PARACHUTE_READY: AtomicBool = AtomicBool::new(false);
+static GARMENT_COSTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+pub(crate) unsafe fn garment_ready(image: usize, item: u32) -> bool {
+    (unsafe { lent(image) }) && GARMENT_COSTS.lock().unwrap_or_else(|e| e.into_inner()).contains(&item)
+}
 static CHARGE_AMOUNT_AT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(target_os = "linux")]
@@ -160,6 +165,12 @@ pub(crate) fn money(v: i64) -> String {
 /// # Safety
 /// `car` is a row of the title's cost table (its pointer is read).
 pub(crate) unsafe fn lend_cash(all: &mut Vec<[u8; 0x28]>, car: [u8; 0x28]) {
+    let garments = crate::shoprooms::dealer::garment_ids();
+    // Reserve enough room even when every optional row is new.
+    if all.len() + BAG_ITEMS.len() + 2 + garments.len() > usize::from(u16::MAX) {
+        tracing::warn!("money: insufficient space in the cost table");
+        return;
+    }
     let key_of = |e: &[u8; 0x28]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let records_at = u64_at(&car, 0x18) as usize;
     let count = usize::from(u16_at(&car, 0x20));
@@ -222,7 +233,10 @@ pub(crate) unsafe fn lend_cash(all: &mut Vec<[u8; 0x28]>, car: [u8; 0x28]) {
     // Private flights include one parachute even with the empire bag disabled.
     // Preserve the regular shop price and keep the flight item out of BAG_ITEMS.
     let bags = std::env::var("LARP_EMPIRE_BAG").as_deref() != Ok("0");
-    for item in BAG_ITEMS.into_iter().filter(|_| bags).chain([PARACHUTE]) {
+    // Clothing is paid for separately. Add a private delivery cost without
+    // replacing normal store prices or charging the buyer a second time.
+    let mut registered = Vec::with_capacity(garments.len());
+    for item in BAG_ITEMS.into_iter().filter(|_| bags).chain([PARACHUTE]).chain(garments) {
         let existing = all.iter().position(|e| key_of(e) == item);
         if item == PARACHUTE && existing.is_none() {
             tracing::warn!("air: parachute missing from the cost table");
@@ -232,6 +246,9 @@ pub(crate) unsafe fn lend_cash(all: &mut Vec<[u8; 0x28]>, car: [u8; 0x28]) {
         if let Some(i) = existing {
             let at = u64_at(&all[i], 0x18) as usize;
             let n = usize::from(u16_at(&all[i], 0x20));
+            if n == usize::from(u16::MAX) {
+                continue;
+            }
             if n != 0 {
                 let Some(own) = read(at, n * 0x30) else {
                     tracing::warn!("money: keeping unreadable cost list for {item:08x} unchanged");
@@ -253,9 +270,14 @@ pub(crate) unsafe fn lend_cash(all: &mut Vec<[u8; 0x28]>, car: [u8; 0x28]) {
         }
         if item == PARACHUTE {
             PARACHUTE_READY.store(true, Ordering::Release);
+        } else if !BAG_ITEMS.contains(&item) {
+            registered.push(item);
+            continue;
         }
         tracing::info!("money: {item:08x} has {n} costs now (our free record {INCOME_KEY:#x} added; it had a row: {})", existing.is_some());
     }
+    tracing::info!("money: {} dealer garment costs ready", registered.len());
+    *GARMENT_COSTS.lock().unwrap_or_else(|e| e.into_inner()) = registered;
     CHARGE_AMOUNT_AT.store(entry.as_ptr() as usize + 4, Ordering::Relaxed);
     CASH_READY.store(true, Ordering::Release);
     tracing::info!("money: currency_cash has {n} costs now ({} of the title's): income {INCOME_KEY:#x}, charge {CHARGE_KEY:#x}", n - 2);
@@ -393,6 +415,27 @@ impl Purse {
 
     fn crowded(&self, c: &Item) -> bool {
         self.crowded.contains(&(c.parent, c.slot))
+    }
+
+    // Multiple cash GUIDs can occupy one bank slot. Only the one the
+    // game resolves at this place can pay a native request. Its position
+    // in the inventory may change after a load or respawn.
+    fn slot_payer(&self, frozen: &[[u32; 4]], skip: &[[u32; 4]],
+        mut occupant: impl FnMut(Place) -> Option<[u32; 4]>) -> Option<Item> {
+        if !self.confirmed { return None; }
+        self.crowded.iter().filter_map(|&place| {
+            if !self.ids.iter().any(|&(parent, id)| parent == place.0 && id != 0 && id != WALLET) {
+                return None;
+            }
+            let guid = occupant(place)?;
+            if Some(guid) == self.wallet || frozen.contains(&guid) || skip.contains(&guid) {
+                return None;
+            }
+            let mut matching = self.mine.iter().filter(|c| c.guid == guid);
+            let c = *matching.next()?;
+            (matching.next().is_none() && c.id == CASH && (c.parent, c.slot) == place && c.count >= 3)
+                .then_some(c)
+        }).max_by_key(|c| c.count)
     }
 
     // Fallback totals can contain both characters. The only safe source
@@ -1011,10 +1054,35 @@ impl PrimaryChange {
 
 static PRIMARY_RECEIPT: Mutex<Option<PrimaryChange>> = Mutex::new(None);
 
+// The parked dealer has one outstanding order. Keep its edited-account
+// receipts separate while the player can leave and use the regular shop.
+pub(crate) const DEALER_PURCHASE: &str = "a dealer purchase";
+pub(crate) const DEALER_REFUND: &str = "a dealer refund";
+static DEALER_PRIMARY: Mutex<Option<PrimaryChange>> = Mutex::new(None);
+static DEALER_WALLET: Mutex<Option<WalletChange>> = Mutex::new(None);
+fn receipts(who: &str) -> (&str, &'static Mutex<Option<PrimaryChange>>, &'static Mutex<Option<WalletChange>>) {
+    match who {
+        DEALER_PURCHASE => ("a shop purchase", &DEALER_PRIMARY, &DEALER_WALLET),
+        DEALER_REFUND => ("a refund", &DEALER_PRIMARY, &DEALER_WALLET),
+        _ => (who, &PRIMARY_RECEIPT, &REFUND),
+    }
+}
+
+#[test]
+fn counter_return_does_not_consume_a_phone_receipt() {
+    let (charge, primary, wallet) = receipts(DEALER_PURCHASE);
+    let (refund, undo, reverse) = receipts(DEALER_REFUND);
+    assert_eq!((charge, refund), ("a shop purchase", "a refund"));
+    assert!(std::ptr::eq(primary, undo) && std::ptr::eq(wallet, reverse));
+    assert!(!std::ptr::eq(primary, receipts(charge).1));
+    assert!(!std::ptr::eq(wallet, receipts(refund).2));
+}
+
 /// # Safety
 /// As start. JOB is held and the wallet route has already declined.
 unsafe fn primary_payment(image: usize, inventory: u32, p: &Purse, all: &[Item], ask: Ask, who: &str) -> Result<Option<i64>, String> {
-    let mut receipt = PRIMARY_RECEIPT.lock().unwrap_or_else(|e| e.into_inner());
+    let (who, primary, _) = receipts(who);
+    let mut receipt = primary.lock().unwrap_or_else(|e| e.into_inner());
     let save = crate::modsave::generation();
     // SAFETY: start supplied the current inventory and its full cash snapshot.
     unsafe {
@@ -1099,7 +1167,8 @@ unsafe fn wallet_payment(image: usize, inventory: u32, p: &Purse, all: &[Item], 
     if *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) {
         return Err(CHECK_CASH.into());
     }
-    let mut receipt = REFUND.lock().unwrap_or_else(|e| e.into_inner());
+    let (who, _, wallet) = receipts(who);
+    let mut receipt = wallet.lock().unwrap_or_else(|e| e.into_inner());
     let change = if who == "a refund" {
         let Some(previous) = receipt.take() else { return Ok(None) };
         previous.reverse(ask, save, inventory).ok_or(AMBIGUOUS)?
@@ -1513,6 +1582,18 @@ struct Job {
     work: Work,
 }
 
+impl Job {
+    // The inventory sample precedes any in-memory returns on this tick.
+    // Report only the net debit so a buyer cannot refund it a second time.
+    fn outcome(&self, state: Option<i32>, code: u32, sampled: i64, returned: i64) -> Outcome {
+        let (ask, state, code) = match &self.work {
+            Work::Income { fail: Some(failure), .. } => *failure,
+            _ => (self.ask, state, code),
+        };
+        Outcome { ask, state, code, before: self.before, after: sampled + returned }
+    }
+}
+
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static DONE: Mutex<Vec<(u64, Outcome, Instant)>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -1608,8 +1689,17 @@ unsafe fn next_part(image: usize, inventory: u32, remaining: i64, tries: &mut u3
             let r = charge_request(image, inventory, amount as u32, Some(into), c.guid)?;
             Ok((r, c, amount, place))
         };
-        // 1. The one edited stack the title takes (which one differs from
-        //    session to session: runs 114-117), tried a few times a session.
+        // 1. Ask the inventory which stack owns a shared slot before
+        // guessing from enumeration order. A remembered payer may since
+        // have been spent down to its reserve. No extra retries or writes.
+        if *tries > 0 && !p.mine.iter().any(|c| c.count >= 3 && takes.contains(&c.guid)
+            && !frozen.contains(&c.guid) && !skip.contains(&c.guid))
+            && let Some(c) = p.slot_payer(&frozen, skip, |(parent, slot)| find(image, inventory, parent, CASH, slot)) {
+            tracing::info!("money: resolved shared cash slot to {:08x}:{:08x}", c.guid[2], c.guid[3]);
+            return send(c, tries);
+        }
+        // Retain the bounded native probes for older inventories that
+        // cannot resolve a slot, never a guessed direct balance change.
         if !p.mine.iter().any(|c| takes.contains(&c.guid)) && *tries > 0 {
             if let Some(c) = untried {
                 return send(c, tries);
@@ -1675,8 +1765,9 @@ pub(crate) unsafe fn start(image: usize, inventory: u32, ask: Ask, who: &'static
     if daily::busy() || job.is_some() {
         return Err("Another payment is in progress. Try again in a moment.".into());
     }
-    if who == "a shop purchase" {
-        *PRIMARY_RECEIPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let (purpose, primary, _) = receipts(who);
+    if purpose == "a shop purchase" {
+        *primary.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     // SAFETY: by contract, throughout.
     unsafe {
@@ -1800,7 +1891,7 @@ enum Next {
 ///
 /// # Safety
 /// As `call`.
-unsafe fn charge_next(image: usize, job: &mut Job, this: i64, state: Option<i32>, code: u32) -> Next {
+unsafe fn charge_next(image: usize, job: &mut Job, this: i64, state: Option<i32>, code: u32, returned: &mut i64) -> Next {
     let (id, inventory) = (job.id, job.inventory);
     let Work::Charge(plan) = &mut job.work else { return Next::Over(state, code) };
     let (payer, amount, place) = plan.part.take().expect("a part is out");
@@ -1894,13 +1985,13 @@ unsafe fn charge_next(image: usize, job: &mut Job, this: i64, state: Option<i32>
         // SAFETY: by contract.
         rest -= unsafe { put_back(image, inventory, rest, id) };
     }
-    tracing::info!("money: #{id}: {} of the {} taken put back in memory", money(paid - rest), money(paid));
+    *returned = paid - rest;
+    tracing::info!("money: #{id}: {} of the {} taken put back in memory", money(*returned), money(paid));
     if rest <= 0 {
         return Next::Over(Some(6), code);
     }
     job.work = Work::Income { next: p.into.iter().skip(1).copied().collect(), fail: Some((job.ask, Some(6), code)) };
     job.ask = Ask::Income(rest as u32);
-    job.before = job.before - rest;
     // SAFETY: by contract.
     match unsafe { cash_request(image, inventory, rest as u32, INCOME_KEY, p.into.first().copied(), &[]) } {
         Ok(r) => {
@@ -1934,20 +2025,24 @@ pub(crate) unsafe fn tick(image: usize) {
     // SAFETY: by contract.
     let after = total(&unsafe { stacks(image, job.inventory) });
     let this = after - job.before_this;
+    let mut returned = 0;
     let charging = matches!(job.work, Work::Charge(_));
     let next = match &mut job.work {
         // SAFETY: by contract.
-        _ if charging => unsafe { charge_next(image, job, this, state, code) },
+        _ if charging => unsafe { charge_next(image, job, this, state, code, &mut returned) },
         Work::Income { next, fail } => {
             let fail = *fail;
             let Ask::Income(amount) = job.ask else { return };
-            let rest = i64::from(amount) - (after - job.before).clamp(0, i64::from(amount));
+            // An automatic reversal starts below the original balance.
+            // Keep that original balance on the ticket for the buyer.
+            let before = if fail.is_some() { job.before - i64::from(amount) } else { job.before };
+            let rest = i64::from(amount) - (after - before).clamp(0, i64::from(amount));
             if rest > 0 && !next.is_empty() {
                 tracing::info!(
                     "money: #{} came in short (state {state:?} code {code:#x}: this account took {}, {} of {} so far); the rest {} goes on into the next account",
                     job.id,
                     money(this),
-                    money(after - job.before),
+                    money(after - before),
                     money(i64::from(amount)),
                     money(rest)
                 );
@@ -1963,15 +2058,9 @@ pub(crate) unsafe fn tick(image: usize) {
             } else {
                 if rest > 0 && (job.who.contains("refund") || fail.is_some()) {
                     // SAFETY: by contract.
-                    unsafe { put_back(image, job.inventory, rest, job.id) };
+                    returned = unsafe { put_back(image, job.inventory, rest, job.id) };
                 }
-                match fail {
-                    Some((ask, st, c)) => {
-                        job.ask = ask;
-                        Next::Over(st, c)
-                    }
-                    None => Next::Over(state, code),
-                }
+                Next::Over(state, code)
             }
         }
         Work::Refund { state, code } => {
@@ -1980,7 +2069,7 @@ pub(crate) unsafe fn tick(image: usize) {
             let rest = job.before - after;
             if rest > 0 {
                 // SAFETY: by contract.
-                unsafe { put_back(image, job.inventory, rest, job.id) };
+                returned = unsafe { put_back(image, job.inventory, rest, job.id) };
             }
             Next::Over(*state, *code)
         }
@@ -1989,7 +2078,7 @@ pub(crate) unsafe fn tick(image: usize) {
     let (state, code, after) = match next {
         Next::Sent(r) => {
             job.request = r;
-            job.before_this = after;
+            job.before_this = after + returned;
             job.since = Instant::now();
             return;
         }
@@ -1998,12 +2087,14 @@ pub(crate) unsafe fn tick(image: usize) {
     };
     let job = guard.take().expect("a job is out");
     drop(guard);
-    let o = Outcome { ask: job.ask, state, code, before: job.before, after };
+    let o = job.outcome(state, code, after, returned);
     tracing::info!(
-        "money: #{} for {} ended: {:?}, state {state:?} code {code:#x}{}, cash {} -> {} ({})",
+        "money: #{} for {} ended: {:?}, state {:?} code {:#x}{}, cash {} -> {} ({})",
         job.id,
         job.who,
-        job.ask,
+        o.ask,
+        o.state,
+        o.code,
         if timed_out { " (timed out)" } else { "" },
         money(o.before),
         money(o.after),
@@ -2036,7 +2127,9 @@ pub(crate) unsafe fn phone_money(image: usize, inventory: u32) -> (i64, i64) {
     // Normally show the same bank figure as the game (run 117).
     // Purse::display also handles verified over-limit cash.
     let shown = if purse.confirmed { None } else { unsafe { shown_bank(image) } };
-    (purse.display(shown), total(&good(&purse.mine)))
+    let display = purse.display(shown);
+    buckme::log_balances(&purse, display);
+    (display, total(&good(&purse.mine)))
 }
 
 #[cfg(test)]
@@ -2052,6 +2145,43 @@ mod payment_tests {
             confirmed: true, mine, wallet: None, pocket: 0, ids: vec![],
             crowded: vec![], into: vec![],
         }
+    }
+
+    #[test]
+    fn failed_dealer_charge_reports_only_the_unreturned_debit() {
+        let mut job = Job {
+            id: 1, who: DEALER_PURCHASE, ask: Ask::Charge(1_850), inventory: 1,
+            request: 1, before: 10_000, before_this: 9_000, since: Instant::now(),
+            work: Work::Refund { state: Some(6), code: NO_PAYER },
+        };
+        // The first part succeeded and the second was refused. The same
+        // tick returned the whole first part to its original stack.
+        let paid_back = job.outcome(Some(6), NO_PAYER, 9_000, 1_000);
+        assert_eq!(paid_back.delta(), 0);
+        assert!(!paid_back.charged() && !paid_back.charged_some());
+
+        // $400 went back directly. The remaining $600 goes through an
+        // income request. Only its current tick's returns are added.
+        job.work = Work::Income { next: vec![], fail: Some((job.ask, Some(6), NO_PAYER)) };
+        job.ask = Ask::Income(600);
+        let partial = job.outcome(Some(5), 0, 9_700, 100);
+        assert_eq!((partial.ask, partial.state, partial.code), (Ask::Charge(1_850), Some(6), NO_PAYER));
+        assert!(partial.charged_some());
+        assert_eq!(partial.delta(), -200);
+        let complete = job.outcome(Some(5), 0, 10_000, 0);
+        assert_eq!(complete.delta(), 0);
+        assert!(!complete.charged_some());
+    }
+
+    #[test]
+    fn dealer_refund_counts_both_native_and_in_memory_credits_once() {
+        let job = Job {
+            id: 2, who: DEALER_REFUND, ask: Ask::Income(1_850), inventory: 1,
+            request: 2, before: 8_150, before_this: 8_150, since: Instant::now(),
+            work: Work::Income { next: vec![], fail: None },
+        };
+        assert_eq!(job.outcome(Some(5), 0, 8_500, 0).paid_in(), 350);
+        assert_eq!(job.outcome(Some(6), SLOT_FULL, 8_500, 1_500).paid_in(), 1_850);
     }
 
     // 110519: one oversized primary, a normal BuckMe account, another
@@ -2170,6 +2300,54 @@ mod payment_tests {
         };
         assert_eq!(outcome.why(), "the game cannot charge this balance");
         assert!(!outcome.charged());
+    }
+
+    #[test]
+    fn shared_bank_uses_resolved_occupant_after_the_other_accounts_disappear() {
+        // 181720: $2 change account, 667 shared stacks, no wallet.
+        let place = ([42; 4], 9);
+        let mut mine: Vec<_> = (0..667).map(|i| {
+            let count = match i { 0..=16 => 2, 17 => 288_723, _ => 1_500_000 };
+            Item { parent: place.0, slot: place.1, ..cash(i, count) }
+        }).collect();
+        let payer = mine[17];
+        let change = cash(800, 2);
+        mine.push(change);
+        let mut p = purse_for(mine);
+        p.ids = vec![(place.0, 0xdb44_180c), (change.parent, 0x7215_1ac3)];
+        p.crowded.push(place);
+        p.into = vec![change, payer];
+        assert_eq!(p.available(None), 973_787_423);
+        for _ in 0..2 {
+            let mut calls = 0;
+            let found = p.slot_payer(&[], &[], |q| {
+                assert_eq!(q, place);
+                calls += 1;
+                Some(payer.guid)
+            }).unwrap();
+            assert_eq!(calls, 1);
+            assert_eq!(found.guid, payer.guid);
+            assert!(found.count - 2 >= 45_500);
+            assert_eq!(p.give_into(&[]).unwrap().guid, change.guid);
+            p.mine.reverse();
+        }
+    }
+
+    #[test]
+    fn shared_bank_rejects_foreign_stale_and_failed_payers() {
+        let c = cash(10, 55_000);
+        let mut p = purse_for(vec![c, cash(11, 55_000)]);
+        p.ids.push((c.parent, 0xdb44_180c));
+        p.crowded.push((c.parent, c.slot));
+        assert!(p.slot_payer(&[], &[], |_| None).is_none());
+        assert!(p.slot_payer(&[], &[], |_| Some(cash(99, 55_000).guid)).is_none());
+        assert!(p.slot_payer(&[], &[], |_| Some(p.mine[1].guid)).is_none());
+        assert!(p.slot_payer(&[c.guid], &[], |_| Some(c.guid)).is_none());
+        assert!(p.slot_payer(&[], &[c.guid], |_| Some(c.guid)).is_none());
+        p.mine[0].count = 2;
+        assert!(p.slot_payer(&[], &[], |_| Some(c.guid)).is_none());
+        p.confirmed = false;
+        assert!(p.slot_payer(&[], &[], |_| panic!("unconfirmed bank")).is_none());
     }
 
     #[test]

@@ -272,7 +272,7 @@ pub(crate) fn install() {
     for e in menu::catalog() {
         if e.key == med::KEY {
             initial.push((e.key, med::live()));
-            details.push((10, Detail {
+            details.push((15, Detail {
                 key: e.key, group: "Medical cover".into(), icon: ' ', about: med::ABOUT.into(),
                 picture: photo(&dir, "insurance", e.key, false), picture2: None,
                 parent: None, name: Some(med::NAME.into()),
@@ -304,6 +304,16 @@ pub(crate) fn install() {
                 (0, "Call valet")
             };
             details.push((group, Detail { key: e.key, group: GROUPS[group].0.into(), icon: ' ', about: String::new(), picture: None, parent: Some(car), name: Some(action.into()), picture2: None }));
+            continue;
+        }
+        if e.key == crate::shoprooms::dealer::KEY {
+            initial.push((e.key, crate::shoprooms::dealer_truck::live()));
+            details.push((16, Detail {
+                key: e.key, group: "Arms dealer".into(), icon: ' ',
+                about: "The private collection comes to you. Firearms, ammunition, tailored separates and luxury watches. Meet the armored truck on foot. Hold Y by the cab to browse. Pay only for what you buy.".into(),
+                picture: photo(&dir, "vehicles", 0x3c1d_32da, strict), picture2: None,
+                parent: None, name: Some(e.name.clone()),
+            }));
             continue;
         }
         if let Some((about, model)) = crate::shoprooms::rides::detail(e.key) {
@@ -585,7 +595,8 @@ pub(crate) fn tick(image: usize, handler: usize) {
     let (mut lent, mut none) = (0, 0);
     for e in menu::catalog() {
         if crate::shop::garage_ui::is_ours(e.key)
-            || crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key) {
+            || crate::shopvalet::vehicle_key(e.key).is_some() || crate::shoprooms::rides::is_ours(e.key)
+            || e.key == crate::shoprooms::dealer::KEY {
             continue;
         }
         if e.key == med::KEY {
@@ -970,7 +981,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
             continue;
         }
         if crate::shop::garage_ui::is_ours(e.key) || crate::shopvalet::vehicle_key(e.key).is_some()
-            || crate::shoprooms::rides::is_ours(e.key) { continue; }
+            || crate::shoprooms::rides::is_ours(e.key) || e.key == crate::shoprooms::dealer::KEY { continue; }
         if crate::shoppets::is_ours(e.key) || crate::shopempire::is_ours(e.key) || crate::business::is_business(e.key) || crate::shoppacks::is_ours(e.key) || crate::shoprooms::yacht::is_ours(e.key) {
             continue;
         }
@@ -1038,6 +1049,7 @@ fn live_tick(image: usize, handler: usize, now: u64) {
     }
     menu::set_hidden_part("valet", valet_hidden);
     live.extend(crate::shoprooms::rides::live());
+    live.push((crate::shoprooms::dealer::KEY, crate::shoprooms::dealer_truck::live()));
     let (stores, company) = businesses.map_or_else(
         || (Vec::new(), crate::business::company_live(None)),
         |accounts| (accounts.stores, accounts.company),

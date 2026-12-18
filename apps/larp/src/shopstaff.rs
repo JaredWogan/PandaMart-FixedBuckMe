@@ -441,6 +441,7 @@ pub(super) fn other_mod_actor(ped: [u64; 2]) -> bool {
         || super::islandcouriers::is_courier(ped)
         || super::islandsecurity::is_guard(ped)
         || super::rides::is_mod_actor(ped)
+        || super::dealer_truck::is_mod_actor(ped)
         || super::air::is_mod_actor(ped)
         || super::yacht::is_mod_actor(ped)
         || super::cruise::is_mod_actor(ped)

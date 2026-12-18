@@ -355,6 +355,7 @@ unsafe fn advance(image: usize, native: usize, me: Entity, now: u64, job: &mut J
                 }
                 out.push(Delivery { spec, model, entity: e, release_at: Some(now + 60_000) });
                 deliver(image, spec, e, *ground)?;
+                shopvalet::collect(modsave::generation(), crate::shopmap::Collection::Aircraft, e, model);
                 return Ok(true);
             }
         }

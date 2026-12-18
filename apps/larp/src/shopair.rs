@@ -81,6 +81,15 @@ const AIRCRAFT: &str = "swift";
 const PILOT: &str = "s_m_x_aa_yachtcaptainmid_00";
 
 static FLIGHT: Mutex<Option<Flight>> = Mutex::new(None);
+static AIR_PIN: Mutex<Option<super::rides::Pickup>> = Mutex::new(None);
+
+pub(crate) fn pickup_marker() -> Option<(Pos, bool)> {
+    super::rides::Pickup::snapshot(&AIR_PIN).map(|p| (p.pos, p.rescue))
+}
+
+pub(super) fn landing_marker() -> Option<Pos> {
+    super::rides::Pickup::snapshot(&AIR_PIN).and_then(|p| p.landing)
+}
 
 pub(super) fn is_mod_actor(ped: Entity) -> bool {
     super::staff::protected_by(&FLIGHT, |flight| flight.as_ref().is_some_and(|f| f.pilot == ped))
@@ -228,6 +237,21 @@ impl Flight {
             models: false,
             owner: 0,
         }
+    }
+
+    fn marker(&self) -> Option<super::rides::Pickup> {
+        if self.cancelled || self.returning || !matches!(self.phase,
+            Phase::Aircraft | Phase::Pilot | Phase::Seat | Phase::Reposition | Phase::Approach | Phase::Waiting)
+        {
+            return None;
+        }
+        let far = matches!(self.phase, Phase::Reposition | Phase::Approach)
+            && self.pickup.iter().all(|n| n.is_finite()) && distance(self.origin, self.pickup) > 25.;
+        Some(super::rides::Pickup {
+            generation: self.generation, rescue: self.rescue,
+            pos: if self.heli == NONE { self.pickup } else { self.pos },
+            landing: far.then_some(self.pickup),
+        })
     }
 
     fn change(&mut self, phase: Phase, now: u64) {
@@ -455,7 +479,7 @@ pub(super) unsafe fn access_clear(image: usize, a: Pos, b: Pos, ignore: Entity) 
     matches!(unsafe { probe_against(image, a, b, ignore, 1 | 16, 0) }, Ok(None))
 }
 
-unsafe fn probe_against(image: usize, a: Pos, b: Pos, ignore: Entity, mask: u64, options: u64) -> Result<Option<Pos>, u32> {
+pub(super) unsafe fn probe_against(image: usize, a: Pos, b: Pos, ignore: Entity, mask: u64, options: u64) -> Result<Option<Pos>, u32> {
     let (a, b) = (place(a), place(b));
     let (mut hit, mut end, mut normal, mut entity) = ([0u64; 4], [0u64; 4], [0u64; 4], [0u64; 4]);
     // SAFETY: synchronous LOS probe, including its ignored two-cell entity.
@@ -1079,6 +1103,7 @@ unsafe fn board(image: usize, f: &mut Flight, now: u64, my_pos: Pos, aboard_now:
                     && call(image + FREE_SEAT, &[h[0], h[1], 0])[0] & 0xff != 0
                     && call(image + IN_ANY, &[m, n, 0, 0, 0])[0] & 0xff == 0
                 {
+                    if f.rescue { super::rescue::seating(now); }
                     call(image + INTO_VEHICLE, &[m, n, h[0], h[1], 0]);
                     f.change(Phase::Boarding, now);
                 }
@@ -1087,7 +1112,7 @@ unsafe fn board(image: usize, f: &mut Flight, now: u64, my_pos: Pos, aboard_now:
             }
         } else if elapsed > 3000 {
             f.change(Phase::Waiting, now);
-            menu::status("The seat was not available. Hold Y to try again.");
+            menu::status(if f.rescue { "PandaMed   Retrying your seat." } else { "The seat was not available. Hold Y to try again." });
         }
     }
     None
@@ -1237,11 +1262,20 @@ unsafe fn step(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<
             return Some("Helicopter service ended.");
         }
         let aboard_now = aboard(image, f.client, f.heli);
+        if f.rescue && aboard_now && !f.cancelled && !f.returning
+            && matches!(f.phase, Phase::Climb | Phase::Cruise | Phase::SearchLanding | Phase::LineUp | Phase::Descent | Phase::Exit)
+        {
+            super::rescue::transit_aid(image, f.client);
+        }
         let my_pos = unplace(&call(image + GET_ENTITY_COORDS, &[f.client[0], f.client[1], 1]));
         let elapsed = now.saturating_sub(f.since);
         match f.phase {
             Phase::Seat => {
                 if driver_in_seat(image, f) {
+                    if f.rescue {
+                        let seats = call(image + PASSENGERS, &f.heli)[0] as i32;
+                        tracing::info!("PandaMed: {AIRCRAFT} passenger capacity {seats}, excluding pilot");
+                    }
                     f.change(Phase::Approach, now);
                     menu::status(if f.rescue { "PandaMed   Armed medics inbound." } else { "Your helicopter is coming in to land." });
                 } else if elapsed > 5000 {
@@ -1288,6 +1322,9 @@ unsafe fn step(image: usize, native: usize, f: &mut Flight, now: u64) -> Option<
             Phase::Waiting | Phase::Boarding => return board(image, f, now, my_pos, aboard_now),
             Phase::Exit => {
                 if !aboard_now || elapsed > 12_000 {
+                    if f.rescue && !aboard_now && !f.cancelled && !f.returning {
+                        super::rescue::handoff_health(image, f.client);
+                    }
                     return Some(if f.returning { "Back at the pickup point." } else { "Flight complete." });
                 }
                 if elapsed > 3500 {
@@ -1332,6 +1369,7 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
             unsafe { call(image + CLEAR_STREAM, &[]) };
         }
         *flight = None;
+        *AIR_PIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         ACTIVE.store(false, Ordering::Release);
         shopprompt::offer(Source::Ride, None);
     }
@@ -1365,6 +1403,7 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
                 if let Some(f) = flight.as_mut() {
                     if f.rescue { super::rescue::cancel(); }
                     f.abort(now);
+                    *AIR_PIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
             }
             _ => {}
@@ -1413,6 +1452,7 @@ pub(super) unsafe fn tick(image: usize, native: usize, me: Entity, now: u64, com
             shopprompt::offer(Source::Ride, None);
             menu::status(reason);
         }
+        *AIR_PIN.lock().unwrap_or_else(|e| e.into_inner()) = flight.as_ref().and_then(Flight::marker);
     }
 }
 
@@ -1433,6 +1473,34 @@ mod tests {
 
     fn flight() -> Flight {
         Flight::new([1, 2], [0.0, 0.0, 2.0], [2500.0, -2200.0, 0.0], 0)
+    }
+
+    #[test]
+    fn pickup_marker_tracks_verified_aircraft_and_retires_at_boarding() {
+        let mut f = flight();
+        assert!(f.marker().is_none());
+        f.pickup = [27., 0., 2.];
+        f.phase = Phase::Aircraft;
+        assert_eq!(f.marker().unwrap().pos, f.pickup);
+        f.phase = Phase::Approach;
+        f.heli = [3, 4];
+        f.pos = [27., 0., 15.];
+        f.rescue = true;
+        let pin = f.marker().unwrap();
+        assert!(pin.rescue);
+        assert_eq!(pin.pos, f.pos);
+        assert_eq!(pin.landing, Some(f.pickup));
+        f.pickup[0] = 24.;
+        assert_eq!(f.marker().unwrap().landing, None);
+        f.phase = Phase::Waiting;
+        assert!(f.marker().is_some());
+        f.cancelled = true;
+        assert!(f.marker().is_none());
+        f.cancelled = false;
+        for phase in [Phase::Boarding, Phase::Climb, Phase::Cruise, Phase::Descent, Phase::Exit] {
+            f.phase = phase;
+            assert!(f.marker().is_none());
+        }
     }
 
     #[test]

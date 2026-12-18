@@ -727,7 +727,7 @@ fn coast_idle(([x, y], held, free): ([f32; 2], bool, bool), gait: Option<[bool; 
 
 // The rail trial only checks contact. The older velocity comparison
 // uses the same guards and can only be selected instead of this trial.
-unsafe fn test_contact(image: usize, me: [u64; 2], brake: bool) -> bool {
+unsafe fn check_footing(image: usize, me: [u64; 2], brake: bool) -> bool {
     const JUMPING: Addr = Addr(0x4bd_0ea0);
     const IN_AIR: Addr = Addr(0x3c0_ded0);
     const VELOCITY: Addr = Addr(0x3c1_4f10);
@@ -1018,7 +1018,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         let counter = image + GET_FRAME_COUNT;
         let id = (counter != 0).then(|| unsafe { call(counter, &[])[0] as u32 });
         if poll && id.is_none() { return; }
-        if poll && now > r.motion.steering_until() { return; }
+        if poll && !r.motion.poll_live(now) { return; }
         frame = id;
         let missed = r.motion.missed();
         if !r.motion.begin_frame(id, now) {
@@ -1109,20 +1109,21 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         // Read before carriage, once for both the stride and its optional
         // diagnostic. Do not poll native tasks on idle or lift frames.
         let moving = !free_aim && stick[0].hypot(stick[1]) > 0.18;
-        let gait = if (moving || trace_gait()) && r.walk.is_some_and(|w| w.support.is_some() && !w.riding) {
+        let gait = if (moving || trace_gait() || (parked && r.motion.coasting(now))) && r.walk.is_some_and(|w| w.support.is_some() && !w.riding) {
             r.plate.and_then(|(_, _, me)| read_gait(image, me))
         } else {
             None
         };
         let sprint = moving && super::cruise::deck::fast_stride(gait, held_a);
-        let test_turn = test_rail_plant() && anchored.is_some() && moving && !held_a
+        let helm_pivot = anchored.is_some() && moving && !held_a
             && gait == Some([true, false, false]) && r.walk.is_some_and(flat_helm)
-            && r.plate.is_some_and(|(_, _, me)| test_contact(image, me, false));
+            && r.plate.is_some_and(|(_, _, me)| check_footing(image, me, false));
         let mut face = None;
         let mut parked_coast = false;
         if let Some((step, turn)) = r.walk.and_then(|step|
             super::cruise::deck::passenger_frame(image, r.boat, step, h, now, frame,
-                (stick, sprint, free_aim), anchored, r.plate.map(|(_, _, passenger)| passenger), test_turn)) {
+                (stick, sprint, free_aim), anchored, r.plate.map(|(_, _, passenger)| passenger), helm_pivot,
+                r.fixed_pose.mounted().filter(|_| now <= r.motion.steering_until()))) {
             face = turn;
             parked_coast = anchored.is_some() && !free_aim && stick == [0.; 2];
             r.motion.direct(&mut r.walk, step, now);
@@ -1257,21 +1258,23 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                 let gap = (contact[0] - p[0]).hypot(contact[1] - p[1]);
                 let mut blocked = parked_coast && grounded && r.motion.blocked_coast(walk, now, gap);
                 let mut renew = false;
-                if test_coast_stop() || test_rail_plant() {
+                if parked_coast && r.motion.coasting(now) {
                     let idle = parked_coast && grounded && coast_idle((raw, held_a, free_aim), gait, p[2] - pz);
                     let miss = idle.then_some([p[0] - contact[0], p[1] - contact[1]]);
-                    let rebound = r.motion.test_tangent_rebound(walk, now, miss);
-                    if test_rail_plant() {
-                        let valid = idle && test_contact(image, me, false);
-                        renew = r.motion.test_replant(walk, now, valid, blocked || rebound, gap);
-                        if renew {
+                    let rebound = r.motion.tangent_rebound(walk, now, miss);
+                    if !test_coast_stop() {
+                        let valid = idle && check_footing(image, me, false);
+                        renew = r.motion.replant(walk, now, valid, blocked || rebound, gap);
+                        if renew && trace_motion() {
                             tracing::info!("cruise rail plant: {now} gap {gap:.6} idle {valid}");
                         }
                     } else if blocked || rebound {
-                        let applied = idle && test_contact(image, me, true);
+                        let applied = idle && check_footing(image, me, true);
                         blocked |= applied;
                         tracing::info!("cruise coast stop: {now} gap {gap:.4} idle {idle} applied {applied} rebound {rebound}");
                     }
+                } else {
+                    r.motion.clear_contact();
                 }
                 let turn = r.motion.deck_turn(walk, h, now, grounded && !free_aim, stick);
                 if trace_motion() {
@@ -1285,7 +1288,9 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                     tracing::info!("cruise input: anchored {} sprint {sprint} free {free_aim} heading {heading:.5} actor {:.5} {:.5} {:.5} grounded {grounded}",
                         anchored.is_some(), p[0], p[1], p[2]);
                 }
-                super::STOP_READS_UNTIL.store(r.motion.stop_reads_until(), std::sync::atomic::Ordering::Relaxed);
+                let striding = grounded && moving && face.is_some() && !walk.riding && walk.support.is_some();
+                let until = r.motion.passenger_reads(now, striding, renew);
+                super::STOP_READS_UNTIL.store(until, std::sync::atomic::Ordering::Relaxed);
                 if on && p[2] > pz + 1.8 && h.is_finite() {
                     let rise = if (p[2] - (pz - walk.rise + 2.98)).abs() < 0.4 { walk.rise } else { 0. };
                     let target = [contact[0], contact[1], p[2] + rise];

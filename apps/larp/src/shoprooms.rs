@@ -150,6 +150,10 @@ mod gymmotion;
 mod air;
 #[path = "shoprides.rs"]
 pub(crate) mod rides;
+#[path = "shopdealertruck.rs"]
+pub(crate) mod dealer_truck;
+#[path = "shopdealer.rs"]
+pub(crate) mod dealer;
 #[path = "shoprescue.rs"]
 mod rescue;
 #[path = "shophangar.rs"]
@@ -3058,22 +3062,24 @@ static SHIP_READS: std::sync::OnceLock<(usize, [usize; 8], [usize; 7])> = std::s
 pub(crate) unsafe fn ship_poll(handler: usize) {
     let until = SHIP_UNTIL.load(Ordering::Relaxed);
     let courier = islandcouriers::active();
-    if until == 0 && !courier { return; }
+    let extra = STOP_READS_UNTIL.load(Ordering::Relaxed);
+    if until == 0 && extra == 0 && !courier { return; }
     let Some(&(image, ref reads, ref stops)) = SHIP_READS.get() else { return };
     if handler == 0 || OFF.load(Ordering::Relaxed) { return; }
     let regular = reads.contains(&handler);
-    let stop_until = STOP_READS_UNTIL.load(Ordering::Relaxed);
-    if !regular && (until == 0 || stop_until == 0 || !stops.contains(&handler)) { return; }
+    if !regular && (extra == 0 || !stops.contains(&handler)) { return; }
     let Some(start) = STARTED.get() else { return };
     let now = start.elapsed().as_millis() as u64;
-    if !regular && now > stop_until { return; }
+    if extra != 0 && now > extra {
+        let _ = STOP_READS_UNTIL.compare_exchange(extra, 0, Ordering::Relaxed, Ordering::Relaxed);
+        if !regular { return; }
+    }
     if courier && regular {
         unsafe { islandcouriers::frame(image, now) };
-        if until == 0 { return; }
     }
-    if now <= until {
+    if now <= until || now <= extra {
         unsafe { stretch::rig_frame(image, now, true) };
-    } else {
+    } else if until != 0 {
         // A new voyage may already have refreshed the deadline.
         let _ = SHIP_UNTIL.compare_exchange(until, 0, Ordering::Relaxed, Ordering::Relaxed);
     }
@@ -4744,6 +4750,8 @@ unsafe fn step(image: usize, handler: usize, s: &mut Rooms, now: u64) -> bool {
                     lot::maker_tick(image, native, me, now);
                     rescue::tick(image, native, me, now);
                     rides::tick(image, native, me, now);
+                    let open = dealer_truck::tick(image, native, me, now);
+                    dealer::tick(image, native, me, now, open);
                     hangar::tick(image, native, me, now);
                 }
             }

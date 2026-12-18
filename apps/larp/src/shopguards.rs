@@ -802,7 +802,8 @@ impl State {
             started: Instant::now(),
         };
         tracing::info!(
-            "guards: on, at most {CAP}; tiers {}; test hires {:?}, actions {:?}, kills {:?}, hostiles {:?}, looks {:?}, log every {} s, recipe {:?}, models {:?}",
+            "guards: {}, at most {CAP}; tiers {}; test hires {:?}, actions {:?}, kills {:?}, hostiles {:?}, looks {:?}, log every {} s, recipe {:?}, models {:?}",
+            if enabled() { "on" } else { "off (LARP_GUARDS=0)" },
             TIERS.iter().map(|t| format!("{} {} + {} a day", t.name, money(i64::from(t.fee())), money(i64::from(t.wage())))).collect::<Vec<_>>().join(", "),
             s.hires,
             s.dos,
@@ -843,6 +844,21 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 // ---------------------------------------------------------------------------
 // The phone's side.
 
+// A hire still goes on the payroll while the guard waits elsewhere.
+fn hire_delay(away: bool, place: u8) -> Option<&'static str> {
+    match (away, place) {
+        (true, _) => Some("Guards return after the mission."),
+        (_, 2 | 3) => Some("Guards wait ashore."),
+        (_, 1 | 4) => Some("Guards wait outside."),
+        _ => None,
+    }
+}
+
+fn hire_status(away: bool, title: &str, price: &str) -> String {
+    let delay = hire_delay(away, OFF_PLACE.load(std::sync::atomic::Ordering::Relaxed));
+    format!("Hired a {title} for {price}. {}", delay.unwrap_or("He comes to you now."))
+}
+
 /// The rows' live state and the keys to hide (dismiss rows of empty slots).
 pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     let Ok(mut g) = STATE.try_lock() else { return (Vec::new(), Vec::new()) };
@@ -881,7 +897,10 @@ pub(crate) fn live() -> (Vec<(u32, menu::Live)>, Vec<u32>) {
     live.push((SUMMARY, summary));
     for (t, tier) in TIERS.iter().enumerate() {
         let have = s.hired.iter().flatten().filter(|&&x| x == t).count();
-        let lines = vec![format!("Weapon: {}.", tier.weapon), format!("Wage: {} a day, at midnight.", money(i64::from(tier.wage()))), format!("Hired: {have}."), format!("On the payroll: {n} of {CAP}.")];
+        let mut lines = vec![format!("Weapon: {}.", tier.weapon), format!("Wage: {} a day, at midnight.", money(i64::from(tier.wage()))), format!("Hired: {have}."), format!("On the payroll: {n} of {CAP}.")];
+        if let Some(delay) = hire_delay(s.away, OFF_PLACE.load(std::sync::atomic::Ordering::Relaxed)) {
+            lines.push(delay.into());
+        }
         let button = format!("Hire a {}", tier.one);
         // (The fee in every state: without one the page's chip fell back to
         // the catalogue's lent price, the Sultan's $5,400, run 730.)
@@ -1072,7 +1091,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                                 }
                                 s.hired[i] = Some(tier);
                                 tracing::info!("guards: hired a {} as guard {} for {}: cash {} -> {}", t.one, i + 1, money(i64::from(fee)), money(o.before), money(o.after));
-                                s.say(format!("Hired a {} for {}. He comes to you now.", t.one, money(i64::from(fee))));
+                                s.say(hire_status(s.away, t.one, &money(i64::from(fee))));
                             }
                             None => {
                                 // (Full meanwhile: the check was at the ask.)
@@ -1117,7 +1136,7 @@ unsafe fn money_step(image: usize, original: usize, s: &mut State, now: u64) {
                     s.paid_day = day_of(crate::shopclock::epoch(image));
                 }
                 s.hired[i] = Some(t);
-                s.say(format!("Hired a {} for free. He comes to you now.", tier.one));
+                s.say(hire_status(s.away, tier.one, "free"));
                 return;
             }
             match crate::shopmoney::start(image, inventory, Ask::Charge(tier.fee()), "a bodyguard") {
@@ -2026,14 +2045,24 @@ unsafe fn behave(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u64;
     }
 }
 
-/// Anyone in combat with the player within 50 m is given to every guard not
-/// already fighting (once a second).
+pub(super) const IS_PLAYER: Addr = Addr(0x4bc_fb50);
+const MEDIC_PROTECTION: Addr = Addr(0x3c1_4370);
+// Optional PED::_SET_PED_ACCURACY_PROFILE (ped, profileKey). The title's
+// scripts use the perfectaccuracy key with this handler (build 1794606036).
+const MEDIC_PROFILE: Addr = Addr(0x3cd_78c0);
+const PERFECT_ACCURACY: u32 = crate::shop::joaat(b"perfectaccuracy");
+const SKEL_HEAD: u32 = crate::shop::joaat(b"skel_head");
+
+/// Emergency crews are temporary, never part of the saved guard payroll.
 ///
 /// # Safety
-/// Emergency crews are temporary, never part of the saved guard payroll.
+/// Maker thread only, immediately after checking the newly created NPC.
 pub(super) unsafe fn equip_medic(image:usize,ped:[u64;2]){
     let [a,b]=ped;
     unsafe {
+        if image + MEDIC_PROTECTION != 0 {
+            call(image + MEDIC_PROTECTION, &[a, b, 1]);
+        }
         post_tier(image,ped,2);
         call(image+BLOCK_EVENTS,&[a,b,1]);
         call(image+FLEE_ATTRIBUTES,&[a,b,0,0]);
@@ -2041,24 +2070,69 @@ pub(super) unsafe fn equip_medic(image:usize,ped:[u64;2]){
             call(image+COMBAT_ATTR,&[a,b,attr,on]);
         }
         call(image+COMBAT_ABILITY,&[a,b,2]);
-        call(image+ACCURACY,&[a,b,75]);
+        if image + MEDIC_PROFILE != 0 {
+            call(image + MEDIC_PROFILE, &[a, b, u64::from(PERFECT_ACCURACY)]);
+        }
+        call(image+ACCURACY,&[a,b,100]);
         for zone in 0..6 {
             call(image+ARMOUR_SET,&[a,b,f(100.0),zone,0]);
         }
     }
 }
 
+// GIVE_LOADOUT streams asynchronously. Check the actual inventory once after
+// the same grace period used by hired guards, without resetting a live fight.
+pub(super) unsafe fn check_medic_weapon(image: usize, ped: [u64; 2]) {
+    if [BEST_WEAPON, HELD_WEAPON, SET_WEAPON].into_iter().any(|a| image + a == 0) {
+        return;
+    }
+    unsafe {
+        let [a, b] = ped;
+        let held = call(image + HELD_WEAPON, &ped)[0] as u32;
+        let best = call(image + BEST_WEAPON, &[a, b, 0, 1])[0] as u32;
+        if held == 0 && best == 0 {
+            arm(image, ped, 2, 1);
+        } else if held == 0 && best != 0 {
+            call(image + SET_WEAPON, &[a, b, u64::from(best), 1, 0, 0, 0, 4]);
+        }
+        tracing::info!("PandaMed: medic {ped:x?} held {held:08x} best {best:08x}");
+    }
+}
+
 pub(super) unsafe fn remove_medic(image:usize,ped:[u64;2]){
-    unsafe { delete(image,ped) }
+    unsafe {
+        // Restore vulnerability even if deletion is deferred by the title.
+        if image + MEDIC_PROTECTION != 0 {
+            call(image + MEDIC_PROTECTION, &[ped[0], ped[1], 0]);
+        }
+        delete(image,ped);
+    }
+}
+
+fn possible_attacker(h: [u64; 2], model: u64, me: [u64; 2], team: &[[u64; 2]]) -> bool {
+    h != [0; 2] && h != me && !team.contains(&h) && !super::protected_guest_model(model)
+}
+
+fn defending(h: [u64; 2], prior: Option<&[[u64; 2]]>, patient: impl FnOnce() -> bool,
+             responders: impl FnOnce() -> bool) -> bool {
+    match prior {
+        None => patient(),
+        Some(confirmed) => confirmed.contains(&h) && (patient() || responders()),
+    }
 }
 
 /// Use the same positive enemy check as the bodyguards. No blanket
 /// hostility to a neighbourhood, faction, passers-by or the player's staff.
-pub(super) unsafe fn attackers(image:usize,me:[u64;2],pos:[f32;3],team:&[[u64;2]])->Vec<[u64;2]> {
+pub(super) unsafe fn attackers(image: usize, me: [u64; 2], pos: [f32; 3], team: &[[u64; 2]],
+                               prior: Option<&[[u64; 2]]>) -> Vec<[u64; 2]> {
     unsafe {
         let targets: Vec<_> = people_within(image,pos,50.0).into_iter()
-            .filter(|(h,_,_)| *h != me && !team.contains(h)
-                && yes(call(image+IN_COMBAT,&[h[0],h[1],me[0],me[1]]))
+            .filter(|(h,model,_)| possible_attacker(*h, *model, me, team)
+                && defending(*h, prior,
+                    || yes(call(image + IN_COMBAT, &[h[0], h[1], me[0], me[1]])),
+                    || team.iter().any(|p| *p != [0; 2] && exists(image, *p)
+                        && yes(call(image + IN_COMBAT, &[h[0], h[1], p[0], p[1]]))))
+                && image + IS_PLAYER != 0 && !yes(call(image + IS_PLAYER, h))
                 && !yes(call(image+DEAD_OR_DYING,&[h[0],h[1],1]))
                 && !super::staff::other_mod_actor(*h))
             .map(|(h,_,_)|h).collect();
@@ -2067,16 +2141,63 @@ pub(super) unsafe fn attackers(image:usize,me:[u64;2],pos:[f32;3],team:&[[u64;2]
     }
 }
 
-pub(super) unsafe fn cover(image:usize,p:[u64;2],target:[u64;2]){
+unsafe fn medic_head(image: usize, ped: [u64; 2]) -> Option<[f32; 3]> {
+    use super::gymmotion::{BONE_INDEX, BONE_POSITION};
     unsafe {
-        if !yes(call(image+DEAD_OR_DYING,&[p[0],p[1],1])) && !yes(call(image+IN_COMBAT,&[p[0],p[1],0,0])){
+        let [a, b] = ped;
+        let bone = call(image + BONE_INDEX, &[a, b, u64::from(SKEL_HEAD)])[0] as i32;
+        if bone <= 0 { return None; }
+        let head = unplace(&call(image + BONE_POSITION, &[a, b, bone as u64]));
+        (head != [0.; 3] && dist(head, coords(image, ped)) <= 2.2).then_some(head)
+    }
+}
+
+fn exposed_head(status: u32, hit: bool, first: [u64; 2], target: [u64; 2]) -> bool {
+    status == 2 && target != [0; 2] && (!hit || first == target)
+}
+
+/// The same synchronous shape probe as the rescue landing checks. Include
+/// peds so a patient, another medic or a bystander can block the sight line.
+unsafe fn sight_to_head(image: usize, p: [u64; 2], from: [f32; 3], target: [u64; 2]) -> bool {
+    unsafe {
+        let Some(to) = medic_head(image, target) else { return false };
+        let (a, b) = (place(from), place(to));
+        let (mut hit, mut end, mut normal, mut entity) = ([0u64; 4], [0u64; 4], [0u64; 4], [0u64; 4]);
+        let ray = call(image + super::LOS_PROBE, &[a[0], a[1], b[0], b[1], 511, p[0], p[1], 0])[0];
+        if ray == 0 { return false; }
+        let status = call(image + super::SHAPE_RESULT, &[ray, hit.as_mut_ptr() as u64,
+            end.as_mut_ptr() as u64, normal.as_mut_ptr() as u64, entity.as_mut_ptr() as u64, 0])[0];
+        exposed_head(status as u32, hit[0] as u32 != 0, [entity[0], entity[1]], target)
+    }
+}
+
+fn medic_target(targets: &[[u64; 2]], index: usize, mut visible: impl FnMut([u64; 2]) -> bool) -> Option<[u64; 2]> {
+    if targets.is_empty() { return None; }
+    // Split the team across attackers and limit synchronous probes per scan.
+    targets.iter().copied().cycle().skip(index % targets.len()).take(targets.len().min(4))
+        .find(|&h| visible(h))
+}
+
+/// Only assign a freshly confirmed attacker with a visible head. The
+/// engine owns the weapon, cover, aim tracking, actual shots and damage.
+pub(super) unsafe fn cover(image: usize, p: [u64; 2], targets: &[[u64; 2]], index: usize) {
+    use super::gymmotion::{BONE_INDEX, BONE_POSITION};
+    unsafe {
+        if yes(call(image+DEAD_OR_DYING,&[p[0],p[1],1])) || yes(call(image+IN_COMBAT,&[p[0],p[1],0,0]))
+            || [BONE_INDEX, BONE_POSITION, super::LOS_PROBE, super::SHAPE_RESULT]
+                .into_iter().any(|a| image + a == 0) {
+            return;
+        }
+        let Some(from) = medic_head(image, p) else { return };
+        if let Some(target) = medic_target(targets, index, |h| sight_to_head(image, p, from, h)) {
             call(image+COMBAT_PED,&[p[0],p[1],target[0],target[1],0,0,u64::from(u32::MAX),0]);
             tracing::info!("PandaMed: assigned medic {p:x?} to defend patient against {target:x?}");
         }
     }
 }
 
-/// As `call`, on the maker thread.
+/// Anyone in combat with the player within 50 m is given to every guard not
+/// already fighting (once a second). As `call`, on the maker thread.
 unsafe fn assist(image: usize, me: [u64; 2], pos: [f32; 3], s: &mut State, now: u64) {
     if now < s.assist_at || !s.bodies.iter().any(|b| b.here == Here::Yes) {
         return;
@@ -2290,6 +2411,60 @@ unsafe fn log_line(image: usize, me: [u64; 2], pos: [f32; 3], my_car: Option<[u6
 mod tests {
     use super::*;
     use crate::shop::joaat;
+
+    #[test]
+    fn medics_exclude_the_patient_the_team_and_both_protagonists() {
+        assert_eq!(PERFECT_ACCURACY, 0x4db8_6ac8);
+        assert_eq!(SKEL_HEAD, 0x34c5_3e77);
+        let (me, ally, target) = ([1, 2], [1, 3], [1, 4]);
+        for h in [[0, 0], me, ally] {
+            assert!(!possible_attacker(h, 7, me, &[ally]));
+        }
+        for model in [0, 0x6b13_b6b4_3f95_9856, 0xfbf1_dae4_1545_b75d] {
+            assert!(!possible_attacker(target, model, me, &[ally]));
+        }
+        assert!(possible_attacker(target, 7, me, &[ally]));
+    }
+
+    #[test]
+    fn departure_cover_never_expands_to_new_or_inactive_targets() {
+        let a = [1, 2];
+        let confirmed = [[1, 2], [3, 4]];
+        assert!(defending(a, None, || true, || unreachable!()));
+        assert!(!defending(a, None, || false, || true));
+        assert!(defending(a, Some(&confirmed), || false, || true));
+        assert!(!defending(a, Some(&confirmed), || false, || false));
+        assert!(!defending([9, 8], Some(&confirmed), || true, || true));
+    }
+
+    #[test]
+    fn medic_sight_rejects_walls_people_and_unfinished_probes() {
+        let h = [9, 3];
+        assert!(exposed_head(2, true, h, h));
+        assert!(exposed_head(2, false, [0; 2], h));
+        assert!(!exposed_head(2, true, [0; 2], h));
+        assert!(!exposed_head(2, true, [9, 2], h));
+        assert!(!exposed_head(1, false, [0; 2], h));
+        assert!(!exposed_head(0, true, h, h));
+        let group = [h, [9, 4]];
+        assert_eq!(medic_target(&group, 1, |_| true), Some(group[1]));
+        assert_eq!(medic_target(&group, 1, |p| p == h), Some(h));
+        assert_eq!(medic_target(&group, 0, |_| false), None);
+        assert_eq!(medic_target(&[], 3, |_| true), None);
+        let mut probes = 0;
+        assert_eq!(medic_target(&[h; 20], 2, |_| { probes += 1; false }), None);
+        assert_eq!(probes, 4);
+    }
+
+    #[test]
+    fn hiring_explains_why_personal_guards_cannot_arrive_yet() {
+        assert_eq!(hire_delay(false, 0), None);
+        assert_eq!(hire_delay(false, 2), Some("Guards wait ashore."));
+        assert_eq!(hire_delay(false, 3), Some("Guards wait ashore."));
+        assert_eq!(hire_delay(false, 1), Some("Guards wait outside."));
+        assert_eq!(hire_delay(false, 4), Some("Guards wait outside."));
+        assert_eq!(hire_delay(true, 3), Some("Guards return after the mission."));
+    }
 
     #[test]
     fn regroup_requires_sustained_drift_and_leaves_a_gap_between_tasks() {

@@ -8,6 +8,8 @@ use crate::shop::{self, INVENTORY_ID_FROM_PED};
 use std::sync::{LazyLock, Mutex};
 
 const SPEED: Addr = Addr(0x3c0_a900);
+const IN_CAR: Addr = Addr(0x4bf_5fa0); // Same seat test as shoprides.
+const DEAD: Addr = Addr(0x4bd_0030);
 const SEAT_FREE: Addr = Addr(0x4a8_a720);
 const TYRE_BURST_IS: Addr = Addr(0x4a8_aaf0);
 
@@ -262,6 +264,20 @@ pub(in crate::shoprooms) unsafe fn tick(image: usize, me: [u64; 2], now: u64) {
             ..Default::default()
         };
     }
+    // The maker already owns the pickup checks. Never scan the vehicle
+    // pool just for a marker. Discard stale handles before reading a pose.
+    crate::shopvalet::follow(me, generation, |h, model| unsafe {
+        use crate::shopvalet::Observation;
+        if image + IN_CAR == 0 || image + GET_COORDS == 0
+            || call(image + DEAD, &[me[0], me[1], 1])[0] & 255 != 0
+            || call(image + DOES_EXIST, &h)[0] & 255 == 0
+            || call(image + super::super::GET_ENTITY_MODEL, &h)[0] != model
+            || call(image + IN_CAR, &[me[0], me[1], h[0], h[1], 0, 0, 0])[0] & 255 != 0 {
+            return Observation::Finished;
+        }
+        if crate::shopmap::already_marked(image, h) { return Observation::StockMarker; }
+        Observation::Track(unplace(&call(image + GET_COORDS, &[h[0], h[1], 1])))
+    });
     if now < watch.next || !crate::modsave::ready() {
         return;
     }

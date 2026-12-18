@@ -510,6 +510,28 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+struct Patient {
+    session: (u64, [u64; 2]),
+    home: u32,
+    arrived: Instant,
+}
+static PATIENT: Mutex<Option<Patient>> = Mutex::new(None);
+
+// Allow time to finish the exit animation and pin the normal entry. Moving
+// away, changing character or changing save cancels the handoff.
+fn patient_entry(pending: &mut Option<Patient>, session: (u64, [u64; 2]), door: Option<(u32, f32)>) -> bool {
+    let Some(p) = pending.as_ref() else { return false };
+    let elapsed = p.arrived.elapsed().as_millis();
+    if session != p.session || elapsed > 6000 ||
+        (elapsed > 500 && !door.is_some_and(|(key, distance)| key == p.home && distance <= 1.5)) {
+        *pending = None;
+        return false;
+    }
+    if elapsed < 2500 { return false; }
+    *pending = None;
+    true
+}
 static OFF: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_MS: AtomicU64 = AtomicU64::new(0);
@@ -683,7 +705,7 @@ pub(crate) fn tick(image: usize, handler: usize) {
 /// the normal home exit, only after the caller confirms ground clearance.
 /// # Safety
 /// As `call`, for the live player on the script thread.
-pub(crate) unsafe fn return_patient(image: usize, me: [u64; 2], door: [f32; 4]) -> bool {
+pub(crate) unsafe fn return_patient(image: usize, me: [u64; 2], home: u32, door: [f32; 4]) -> bool {
     if [REQUEST_COLLISION_AT_COORD, SET_ENTITY_COORDS, SET_ENTITY_HEADING, IN_ANY_VEHICLE, GET_INTERIOR_FROM_ENTITY]
         .iter().any(|a| image + *a == 0) {
         return false;
@@ -695,6 +717,9 @@ pub(crate) unsafe fn return_patient(image: usize, me: [u64; 2], door: [f32; 4]) 
         }
         put(image, me, door);
     }
+    *PATIENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Patient {
+        session: (crate::modsave::generation(), me), home, arrived: Instant::now(),
+    });
     true
 }
 
@@ -925,10 +950,13 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                         s.pinned = Some((i, interior));
                     }
                 }
+                let medical = patient_entry(&mut PATIENT.lock().unwrap_or_else(|e| e.into_inner()),
+                    s.session, at_door.filter(|(i, _, _)| is_home(&WAYS[*i]) && ready)
+                        .map(|(i, distance, _)| (WAYS[i].key, distance)));
                 match at_door {
                     Some((i, distance, heading)) => {
                         crate::shopprompt::offer(Source::Door, Some((distance, format!("Hold Y   Enter {}", WAYS[i].name))));
-                        if pressed {
+                        if pressed || medical {
                             let mut interior = s.pinned.filter(|p| p.0 == i).map_or(0, |p| p.1);
                             if interior == 0 {
                                 let p = place(WAYS[i].inside());
@@ -938,7 +966,8 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
                                     s.pinned = Some((i, interior));
                                 }
                             }
-                            tracing::info!("shop entry: Y at the door of {}: entering (interior {interior:#x})", WAYS[i].name);
+                            let action = if medical { "PandaMed" } else { "Y" };
+                            tracing::info!("shop entry: {action} at the door of {}: entering (interior {interior:#x})", WAYS[i].name);
                             // Its props (if the mod furnishes it) are made first.
                             crate::shoprooms::prepare(WAYS[i].key);
                             // Where he stands now is where he goes back to.
@@ -1043,6 +1072,26 @@ unsafe fn step(image: usize, handler: usize, s: &mut State, now: u64) {
 #[cfg(test)]
 mod resume_tests {
     use super::*;
+
+    #[test]
+    fn medical_entry_is_one_shot_and_limited_to_the_same_patient_at_the_owned_door() {
+        let session = (1, [42, 99]);
+        let door = Some((VICE_SEVEN_CONDO, 0.6));
+        let pending = |ms| Some(Patient {session, home: VICE_SEVEN_CONDO,
+            arrived: Instant::now() - std::time::Duration::from_millis(ms)});
+        let mut p = pending(2700);
+        assert!(patient_entry(&mut p, session, door));
+        assert!(!patient_entry(&mut p, session, door));
+        assert!(!patient_entry(&mut pending(100), session, door));
+        assert!(!patient_entry(&mut pending(6100), session, door));
+        assert!(!patient_entry(&mut pending(2700), (2, session.1), door));
+        assert!(!patient_entry(&mut pending(2700), (1, [99, 42]), door));
+        for other in [None, Some((WATSON, 0.1)), Some((VICE_SEVEN_CONDO, 1.9))] {
+            let mut p = pending(1000);
+            assert!(!patient_entry(&mut p, session, other));
+            assert!(!patient_entry(&mut p, session, door));
+        }
+    }
 
     #[test]
     fn vice_seven_condo_uses_the_lobby_and_keeps_the_loft_separate() {

@@ -517,7 +517,7 @@ unsafe fn step(h: &mut Hud) {
             // The game's generic vehicle prompt can claim Y for an unrelated
             // car in traffic. Keep the pickup hold in the shared phone input
             // handler, even when the driver is a few metres beyond that car.
-            Some((Source::Ride | Source::Chauffeur, (true, _))) => {
+            Some((Source::Ride | Source::Chauffeur | Source::ArmsDealer, (true, _))) => {
                 remove(h);
                 if let Some((_, line)) = &want {
                     native = tell(h, line);
@@ -697,6 +697,13 @@ fn shown(text: &str) -> String {
     }
 }
 
+// Keep the dealer's directions and all counter pages visible while the
+// player reads them. One-off notices from other sources still fade.
+fn refresh_due(src: Source, line: &str, age: Duration) -> bool {
+    (src == Source::ArmsDealer || line.starts_with("Hold Y"))
+        && age >= Duration::from_millis(TOLD_MS - 1000)
+}
+
 /// A line that only tells goes on the title's objective line, unless the
 /// title shows an objective of its own now: then larp's panel shows it.
 ///
@@ -704,16 +711,14 @@ fn shown(text: &str) -> String {
 /// As `shop::call`.
 unsafe fn tell(h: &mut Hud, text: &str) -> bool {
     let image = h.image;
-    let actionable = text.starts_with("Hold Y");
-    let text = shown(text);
-    let text = text.as_str();
-    // The objective fades after five seconds. Refresh an actionable hold
-    // while the driver waits, still yielding to the game's own objective.
-    if h.told.as_ref().is_some_and(|t| {
-        t.0 == text && (!actionable || t.1.elapsed() < Duration::from_millis(TOLD_MS - 1000))
+    let translated = shown(text);
+    if h.told.as_ref().is_some_and(|(previous, since)| {
+        previous == &translated
+            && !h.want.as_ref().is_some_and(|(src, _)| refresh_due(*src, text, since.elapsed()))
     }) {
         return true;
     }
+    let text = translated.as_str();
     let Some((now, shows)) = objective(image) else { return false };
     let ours = h.told.as_ref().is_some_and(|t| t.0 == now);
     if shows && !ours && !now.is_empty() {
@@ -801,7 +806,18 @@ pub(crate) unsafe fn name_blip(image: usize, handle: u32, name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Source, place, reanchor_door, short};
+    use super::{Duration, Source, TOLD_MS, place, reanchor_door, refresh_due, short};
+
+    #[test]
+    fn dealer_pages_refresh_before_fading_without_repeating_other_notices() {
+        let due = Duration::from_millis(TOLD_MS - 1000);
+        for line in ["Meet the dealer at the cab.   8 m", "A  Browse", "A  Review", "A  Buy for $450"] {
+            assert!(!refresh_due(Source::ArmsDealer, line, due - Duration::from_millis(1)));
+            assert!(refresh_due(Source::ArmsDealer, line, due));
+        }
+        assert!(refresh_due(Source::Ride, "Hold Y   Board", due));
+        assert!(!refresh_due(Source::Business, "Collected $1,806", due + due));
+    }
 
     #[test]
     fn east_grace_recreates_the_prompt_inside_even_after_a_short_move() {

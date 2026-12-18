@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 pub(crate) const KEY: u32 = 0x504d_4d01;
 pub(crate) const NAME: &str = "PandaMed Platinum";
-pub(crate) const ABOUT: &str = "Pay once. At 35% health or less on foot, fresh damage calls four armed medics. Fly home or ride armored if landing is unsafe. Dispatch resets in 90 seconds.";
+pub(crate) const ABOUT: &str = "Pay once. At 35% health or less on foot, fresh damage calls six armed medics. Fly home or ride armored if landing is unsafe. Dispatch resets in 90 seconds.";
 const RECORD: &str = "pandamed platinum";
 static COVERED: Mutex<bool> = Mutex::new(false);
 
@@ -40,15 +40,19 @@ type Destination = (u32, &'static str, [f32; 4]);
 
 fn home(main: Option<u32>, owns: impl FnOnce(u32) -> bool) -> Option<Destination> {
     let key = main?;
-    let way = shopentry::WAYS.iter().find(|w| w.key == key && shopentry::is_home(w))?;
-    if !owns(key) {
+    let way = shopentry::WAYS.iter().find(|w| w.key == key)?;
+    recovery_home(way, owns)
+}
+
+fn recovery_home(way: &shopentry::Way, owns: impl FnOnce(u32) -> bool) -> Option<Destination> {
+    if !shopentry::is_home(way) || !owns(way.key) {
         return None;
     }
     // A missing dynamic door has z = -1000. Never send the crew there
     // or to an interior that may be miles from its street entrance.
     let door = way.door();
     (door[2] > -100.0 && door.iter().all(|v| v.is_finite()) && door != [0.0; 4])
-        .then_some((key, way.name, door))
+        .then_some((way.key, way.name, door))
 }
 
 fn main_home() -> Option<Destination> {
@@ -101,7 +105,7 @@ pub(super) fn grant(generation: u64, paid: u32) -> &'static str {
     "PandaMed Platinum purchased. Your main home is your recovery address."
 }
 
-fn listing(ready: bool, paying: bool, covered: bool, address: Option<&str>) -> Live {
+fn listing(ready: bool, paying: bool, covered: bool, address: Option<&str>, owns: impl Fn(u32) -> bool) -> Live {
     let mut row = Live {
         disabled: eligibility(ready, paying, covered, address.is_some()).is_err(),
         ..Default::default()
@@ -114,17 +118,30 @@ fn listing(ready: bool, paying: bool, covered: bool, address: Option<&str>) -> L
         if covered {
             row.price = Some("Owned".into());
         }
-        row.lines.push(match address {
-            Some(name) => format!("Recovery address: {name}"),
-            None if covered => "Coverage paused. Choose an owned main home to resume at no charge.".into(),
-            None => "Open an owned home under Homes and select Make it your main home.".into(),
-        });
+        if let Some(name) = address {
+            row.lines.push(format!("Recovery address: {name}"));
+        } else {
+            // A link opens the existing property page. Only its explicit
+            // main-home action can move the stash or change dispatch.
+            row.links = shopentry::WAYS.iter()
+                .filter_map(|way| recovery_home(way, &owns))
+                .map(|(key, name, _)| (key, format!("View {name}")))
+                .collect();
+            if covered {
+                row.lines.push("Coverage paused. Set a main home to resume at no charge.".into());
+            }
+            row.lines.push(if row.links.is_empty() {
+                "You need an eligible home. Open Homes to choose one.".into()
+            } else {
+                "Open a home below, select Make it your main home, then press Back.".into()
+            });
+        }
     }
     row
 }
 
 pub(crate) fn live() -> Live {
-    listing(modsave::ready(), pending(), owned(), main_home().map(|(_, name, _)| name))
+    listing(modsave::ready(), pending(), owned(), main_home().map(|(_, name, _)| name), shopentry::owned)
 }
 
 #[cfg(test)]
@@ -143,19 +160,39 @@ mod tests {
     }
 
     #[test]
+    fn missing_address_links_to_owned_homes_without_charging_or_selecting_one() {
+        let condo = shopentry::VICE_SEVEN_CONDO;
+        let owns = |key| key == condo || key == 0x1d29_20c4; // an owned garage is not an address
+        for covered in [true, false] {
+            let page = listing(true, false, covered, None, owns);
+            assert!(page.disabled);
+            assert_eq!(page.links, [(condo, "View Vice Seven Condo".to_owned())]);
+            let selected = listing(true, false, covered, Some("Vice Seven Condo"), owns);
+            assert!(selected.links.is_empty());
+            assert_eq!(selected.disabled, covered);
+        }
+        let empty = listing(true, false, false, None, |_| false);
+        assert!(empty.disabled && empty.links.is_empty() && empty.lines[0].contains("Homes"));
+        for (ready, pending) in [(false, false), (true, true)] {
+            let blocked = listing(ready, pending, false, None, |_| panic!("not ready to show homes"));
+            assert!(blocked.disabled && blocked.links.is_empty());
+        }
+    }
+
+    #[test]
     fn changing_main_home_moves_the_destination_without_rebuying() {
         let owns = |key| [shopentry::BELVILLE, shopentry::EAST_GRACE].contains(&key);
         for key in [shopentry::BELVILLE, shopentry::EAST_GRACE] {
             let (k, name, door) = home(Some(key), owns).unwrap();
             assert_eq!(key, k);
             assert_eq!(Some(door), shopentry::door_of(key));
-            let row = listing(true, false, true, Some(name));
+            let row = listing(true, false, true, Some(name), owns);
             assert!(row.disabled && row.lines[0].contains(name));
         }
         assert!(home(None, owns).is_none());
         assert!(home(Some(shopentry::STAR_POINT), owns).is_none());
         assert!(home(Some(0x1d29_20c4), |_| true).is_none()); // Garage
-        let paused = listing(true, false, true, None);
+        let paused = listing(true, false, true, None, owns);
         assert!(paused.disabled && paused.lines[0].contains("paused"));
         assert_eq!(paused.price.as_deref(), Some("Owned"));
     }

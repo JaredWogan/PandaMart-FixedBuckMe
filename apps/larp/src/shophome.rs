@@ -33,7 +33,7 @@ use crate::shop::call;
 use crate::shopprompt::Source;
 
 #[path = "shopwardrobe.rs"]
-mod wardrobe;
+pub(crate) mod wardrobe;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {

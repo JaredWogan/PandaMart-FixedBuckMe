@@ -449,7 +449,7 @@ pub fn chooser_take() -> u32 {
     CHOOSER_PRESSED.swap(0, Ordering::AcqRel)
 }
 
-pub(super) fn chooser_on() -> bool {
+pub fn chooser_on() -> bool {
     if !CHOOSER.load(Ordering::Relaxed) {
         return false;
     }

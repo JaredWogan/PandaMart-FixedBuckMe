@@ -72,11 +72,12 @@ pub(in crate::shoprooms) unsafe fn hull_pose(image: usize, hull: [u64; 2]) -> ([
 struct Pace {
     frame: Option<u32>,
     rail: RailTurn,
-    test_turn: Option<(u64, f32)>,
+    helm_pivot: Option<(u64, f32)>,
     period: f32,
     last: [f32; 2],
     carry: u64,
     previous_ms: u64,
+    sea_sprint: Option<bool>,
     moving: u32,
     trimmed: u32,
     peak_ms: u64,
@@ -111,27 +112,29 @@ impl RailTurn {
 static BUSY_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Pace {
-    // Private helm comparison. During the first hard turn in 133530
+    // During the first hard turn in 133530
     // each native correction was followed by a zero step, then a lateral
     // one. Use the same bounded stride as a moving deck just for this
-    // pivot. Keep the normal heading ramp and collision sweep.
+    // held leg. Handing it back mid-stride reintroduced lateral motion.
+    // Every update needs fresh contact and the same stick direction.
     fn pivot_stride(&mut self, now: u64, walking: bool, goal: Option<(f32, u64)>, heading: Option<f32>) -> bool {
-        let prior = self.test_turn.take();
+        let prior = self.helm_pivot.take();
         let (true, Some((yaw, ms)), Some(read)) = (walking, goal, heading) else { return false; };
         if ms == 0 || !yaw.is_finite() || !read.is_finite() { return false; }
-        if let Some((until, original)) = prior
-            && now < until && (yaw - original).cos() > 25_f32.to_radians().cos() {
-            self.test_turn = prior;
+        if let Some((then, original)) = prior
+            && now.saturating_sub(then) <= 75 && (yaw - original).cos() > 25_f32.to_radians().cos() {
+            self.helm_pivot = Some((now, original));
         } else if (yaw - read).cos() < -0.5 {
-            self.test_turn = Some((now + 650, yaw));
+            self.helm_pivot = Some((now, yaw));
         }
-        self.test_turn.is_some()
+        self.helm_pivot.is_some()
     }
 
     fn stop(&mut self) {
         self.last = [0.; 2];
         self.carry = 0;
         self.previous_ms = 0;
+        self.sea_sprint = None;
     }
 
     // Keep timing when a rail clips only the small cross-axis component.
@@ -143,6 +146,26 @@ impl Pace {
             || (actual[1 - axis] - requested[1 - axis]).abs() > 0.35 * requested[axis].abs() + 0.0001 {
             self.stop();
         }
+    }
+
+    // The game can take a real step while we miss one frame. Spreading
+    // the whole gap over later frames would first pull the actor back.
+    // Spend only time already withheld from this step, along the stick,
+    // and leave the heading clock and the next frame's ramp alone.
+    fn reconcile(&mut self, delta: [f32; 2], ms: u64, dt: u64, observed: [f32; 2]) -> [f32; 2] {
+        let len = delta[0].hypot(delta[1]);
+        if ms == 0 || ms >= dt || dt > 50 || self.carry == 0 || !len.is_finite() || len <= 0.001 { return delta; }
+        let [f, r] = delta.map(|x| x / len);
+        let [x, y] = observed;
+        let ahead = x * f + y * r;
+        let side = x * r - y * f;
+        if !(ahead > len && ahead <= 0.25 && side.abs() <= 0.003) { return delta; }
+        // Aim for half a normal stride past the observed position, up
+        // to the elapsed time. The regular sweep still resolves contact.
+        let needed = ((ahead / len - 0.5) * ms as f32).ceil() as u64;
+        let extra = needed.min(dt - ms).min(self.carry);
+        self.carry -= extra;
+        delta.map(|x| x * ((ms + extra) as f32 / ms as f32))
     }
 
     // 'wish' is the full camera-relative displacement in 100 ms. Its
@@ -472,7 +495,7 @@ fn guided_stride(
 pub(in crate::shoprooms) unsafe fn passenger_frame(
     image: usize, boat: [u64; 2], mut step: stretch::Walk, h: f32, now: u64, frame: Option<u32>,
     (stick, sprint, free_aim): ([f32; 2], bool, bool), anchored: Option<([f32; 3], [f32; 3])>,
-    actor: Option<[u64; 2]>, test_turn: bool,
+    actor: Option<[u64; 2]>, helm_pivot: bool, sailing_from: Option<[f32; 3]>,
 ) -> Option<(stretch::Walk, Option<(f32, u64)>)> {
     if step.support.is_none() { return None; }
     let Ok(mut lock) = super::WORLD.try_lock() else {
@@ -507,6 +530,8 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
         let camera = yaw_radians(unsafe { unplace(&call(image + CAMERA_ROTATION, &[2])) }[2]);
         self::step([0.; 2], stick, camera, h, 100)
     } else { [0.; 2] };
+    let missed_one = frame.zip(watch.pace.frame).is_some_and(|(f, prev)| f.wrapping_sub(prev) == 2);
+    let previous_gait = watch.pace.sea_sprint;
     let ms = watch.pace.elapsed(frame, dt, wish);
     let at = walkway::add(stop.offset(), watch.at);
     // An anchored hull still has a moving support outside the fixed
@@ -514,24 +539,38 @@ pub(in crate::shoprooms) unsafe fn passenger_frame(
     let native = anchored.filter(|(player, _)| stretch::flat_helm(step)
         && !anchored_sprint(sprint, free_aim, ms, player[2], step.z));
     let (requested, goal) = controlled_stride(wish, h, ms, sprint, free_aim);
-    let heading = actor.filter(|_| goal.is_some()).and_then(|me| {
+    let sample = actor.filter(|_| goal.is_some()).and_then(|me| {
         // SAFETY: the rig's current passenger, before any carry or rotation.
         let p = anchored.map(|(p, _)| p).unwrap_or_else(|| unsafe {
             unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]))
         });
-        grounded(p[2], step.z).then(|| unsafe {
+        grounded(p[2], step.z).then(|| (p, unsafe {
             f32::from_bits(call(image + super::GET_HEADING, &me)[0] as u32)
-        })
+        }))
     });
-    let pivot = watch.pace.pivot_stride(now, test_turn && native.is_some() && !sprint && !free_aim, goal, heading);
+    let heading = sample.map(|(_, yaw)| yaw);
+    let pivot = watch.pace.pivot_stride(now, helm_pivot && native.is_some() && !sprint && !free_aim, goal, heading);
     if pivot && watch.trace {
         tracing::info!("cruise rail pivot: {now} walk true");
     }
     let native = native.filter(|_| !pivot);
+    let aligned = heading.zip(goal).is_some_and(|(read, (yaw, _))|
+        (read - yaw).cos() >= 10_f32.to_radians().cos());
+    watch.pace.sea_sprint = (aligned && sailing_from.is_some() && anchored.is_none()).then_some(sprint);
     let delta = if let Some((player, boat)) = native {
         // Preserve the native stride and coasting at the stationary helm.
         watch.pace.stop();
         native_delta(player, boat, h, at)
+    } else if missed_one && watch.pace.carry > 0 && previous_gait == Some(sprint)
+        && watch.pace.sea_sprint == previous_gait
+        && let (Some([x, y, yaw]), Some((player, _))) = (sailing_from, sample)
+        && (walkway::height(stop, walkway::add(at, controlled_stride(wish, h, dt, sprint, false).0))
+            - PLATE_TOP - step.z).abs() < 0.001
+    {
+        // The current hull already includes this frame's sailing and
+        // turn. Measure the feet against the last *displayed* hull.
+        let observed = native_delta(player, [x, y, 0.], yaw, at);
+        watch.pace.reconcile(requested, ms, dt, observed)
     } else {
         requested
     };
@@ -932,6 +971,46 @@ mod tests {
     }
 
     #[test]
+    fn missed_promenade_step_uses_only_withheld_time_on_the_displayed_hull() {
+        let from = [-31.327, -4.486];
+        let b = [2945., -1554., 0.];
+        for (wish, sprint, advanced) in [([-0.16, 0.], true, 0.130), ([-0.113, 0.], false, 0.029)] {
+            let mut pace = Pace::default();
+            pace.elapsed(Some(5217), 16, wish);
+            let ms = pace.elapsed(Some(5219), 36, wish);
+            assert_eq!(ms + pace.carry, 36);
+            let (delta, goal) = controlled_stride(wish, -3.13, ms, sprint, false);
+            let player = world(b, 3.139, [from[0] - advanced, from[1] + 0.001], 37.);
+            let observed = native_delta(player, b, 3.139, from);
+            let corrected = pace.reconcile(delta, ms, 36, observed);
+            assert!(-delta[0] < advanced && -corrected[0] > advanced);
+            assert_eq!(corrected[1], 0.);
+            let applied = 36 - pace.carry;
+            assert!((controlled_stride(wish, -3.13, applied, sprint, false).0[0] - corrected[0]).abs() < 1e-6);
+            assert_eq!(goal.unwrap().1, ms);
+            assert_eq!(pace.previous_ms, ms);
+            let next = pace.elapsed(Some(5220), 15, wish);
+            assert_eq!(applied + next + pace.carry, 51);
+        }
+    }
+
+    #[test]
+    fn sideways_motion_teleports_pauses_and_contact_do_not_buy_extra_distance() {
+        let mut pace = Pace { carry: 12, ..Pace::default() };
+        let delta = [0., 0.067];
+        for observed in [[0.004, 0.13], [0., -0.13], [0., 0.02], [0., 0.26], [0., f32::NAN]] {
+            assert_eq!(pace.reconcile(delta, 17, 33, observed), delta);
+        }
+        assert_eq!(pace.reconcile(delta, 17, 51, [0., 0.13]), delta);
+        assert_eq!(pace.carry, 12);
+        let allowed = pace.reconcile(delta, 17, 33, [0., 0.13]);
+        assert!((allowed[1] - 0.067 * 29. / 17.).abs() < 1e-6);
+        assert_eq!(pace.carry, 0);
+        pace.contact(allowed, [0., 0.01]);
+        assert_eq!(pace.reconcile(delta, 17, 33, [0., 0.13]), delta);
+    }
+
+    #[test]
     fn skipped_frames_on_lower_stairs_keep_full_travel_without_a_double_step() {
         use super::super::levels::Stop;
         for dir in [1., -1.] {
@@ -1190,15 +1269,17 @@ mod tests {
     }
 
     #[test]
-    fn helm_pivot_only_assists_a_short_grounded_reversal() {
+    fn helm_pivot_assists_only_the_same_continuous_grounded_leg() {
         let mut pace = Pace::default();
         let goal = Some((std::f32::consts::PI, 17));
         assert!(!pace.pivot_stride(0, false, goal, Some(0.)));
         assert!(!pace.pivot_stride(0, true, goal, None));
         assert!(!pace.pivot_stride(0, true, goal, Some(2.7)));
         assert!(pace.pivot_stride(1, true, goal, Some(0.)));
-        assert!(pace.pivot_stride(450, true, goal, Some(3.1)));
-        assert!(!pace.pivot_stride(651, true, goal, Some(3.1)));
+        for t in (17..=1025).step_by(16) {
+            assert!(pace.pivot_stride(t, true, goal, Some(3.1)));
+        }
+        assert!(!pace.pivot_stride(1101, true, goal, Some(3.1)));
         assert!(pace.pivot_stride(701, true, goal, Some(0.)));
         assert!(!pace.pivot_stride(717, true, Some((1.5, 16)), Some(1.5)));
         assert!(pace.pivot_stride(800, true, goal, Some(0.)));

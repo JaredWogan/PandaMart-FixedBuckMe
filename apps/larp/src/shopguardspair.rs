@@ -144,12 +144,24 @@ impl Drill {
                 self.done = true;
                 return;
             }
-            if !safe
-                || self.owner != me
-                || !(dist(pos, APRON) < 30.0)
-                || !crate::shop::med::owned()
-                || call(image + WANTED, &me)[0] as i32 != 0
+            // The helicopter climbs vertically while the team covers
+            // the apron. Still require every down to be within 35 m.
+            let horizontal = (pos[0] - APRON[0]).hypot(pos[1] - APRON[1]);
+            let height = pos[2] - APRON[2];
+            let ceiling = if self.ordered && vehicle_of(image, me).is_some() { 95. } else { 30. };
+            let wanted = call(image + WANTED, &me)[0] as i32;
+            // The stock build reported a ceiling of six but assigned five.
+            // Exercise both attackers even on that build. The external drill
+            // checks the actual six-star requirement independently.
+            let pressure = switch("LARP_BRIBES_WANTED").as_deref() == Some("6@w22");
+            let level_ok = if pressure { matches!(wanted, 5 | 6) } else { wanted == 0 };
+            if !safe || self.owner != me || !(horizontal < 30.)
+                || !(-4.0..ceiling).contains(&height)
+                || !crate::shop::med::owned() || !level_ok
             {
+                if !self.failed {
+                    tracing::warn!("PandaMed pair: scene safe {safe} distance {horizontal:.1} height {height:.1} wanted {wanted} pressure {pressure}");
+                }
                 self.fail("scene changed");
             }
             if self.began.is_none() && !self.failed {

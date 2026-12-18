@@ -101,8 +101,9 @@ pub(super) struct Motion {
     input: Option<([f32; 2], u64)>,
     settle_until: u64,
     stop_reads: u64,
-    test_hit: Option<CoastHit>,
-    test_foot: Option<(Walk, u64)>,
+    rail_hit: Option<CoastHit>,
+    rail_foot: Option<(Walk, u64)>,
+    rail_until: u64,
     idle: Option<(Walk, f32, u64)>,
     planted: bool,
     facing: Option<(f32, f32)>,
@@ -327,11 +328,11 @@ impl Motion {
             })
     }
 
-    // Private stop comparison only. In 130650 the rail rejected 5-18 cm
+    // In 130650 the rail rejected 5-18 cm
     // but accepted 3-4 mm sideways. The next frame landed on target and
     // the same overshoot repeated. A continuous slide must remain free.
-    pub(super) fn test_tangent_rebound(&mut self, walk: Walk, now: u64, miss: Option<[f32; 2]>) -> bool {
-        let prior = self.test_hit.take().filter(|hit| now.saturating_sub(hit.time) <= 100);
+    pub(super) fn tangent_rebound(&mut self, walk: Walk, now: u64, miss: Option<[f32; 2]>) -> bool {
+        let prior = self.rail_hit.take().filter(|hit| now.saturating_sub(hit.time) <= 100);
         let (Some([x, y]), Some((last, h, time))) = (miss, self.idle) else { return false; };
         let dt = now.saturating_sub(time);
         if self.stop_reads.saturating_sub(now) <= STOP_READ_MS - PARKED_COAST_MS
@@ -342,7 +343,7 @@ impl Motion {
         let gap = x.hypot(y);
         let travel = distance(last, walk);
         if gap <= 0.001 && travel <= 0.001 {
-            self.test_hit = prior.map(|hit| CoastHit { recovered: true, ..hit });
+            self.rail_hit = prior.map(|hit| CoastHit { recovered: true, ..hit });
             return false;
         }
         if !(0.03..=0.25).contains(&gap) { return false; }
@@ -356,7 +357,7 @@ impl Motion {
         if !(through < 0.001 && along <= 0.005_f32.min(0.10 * gap).min(0.0003 * dt as f32)) {
             return false;
         }
-        self.test_hit = Some(CoastHit { time: now, normal: [nx, ny], recovered: false });
+        self.rail_hit = Some(CoastHit { time: now, normal: [nx, ny], recovered: false });
         travel >= 0.001 && prior.is_some_and(|hit| hit.recovered
             && hit.normal[0] * nx + hit.normal[1] * ny > 0.995)
     }
@@ -364,15 +365,15 @@ impl Motion {
     // In 133530 the actor was precisely back at contact for one frame
     // between impacts. Keep that foot planted only while it is already
     // there. Never chase a changing target or slide along a handrail.
-    pub(super) fn test_replant(&mut self, walk: Walk, now: u64, idle: bool, denied: bool, gap: f32) -> bool {
-        let prior = self.test_foot.take();
+    pub(super) fn replant(&mut self, walk: Walk, now: u64, idle: bool, denied: bool, gap: f32) -> bool {
+        let prior = self.rail_foot.take();
         let left = self.stop_reads.saturating_sub(now);
         if !idle || left <= STOP_READ_MS - PARKED_COAST_MS || !super::flat_helm(walk)
             || walk.support.is_none() || walk.support == Some([0; 2]) {
             return false;
         }
         if denied && (0.03..=0.25).contains(&gap) {
-            self.test_foot = Some((walk, now));
+            self.rail_foot = Some((walk, now));
             return false;
         }
         let Some((edge, t)) = prior else { return false; };
@@ -380,8 +381,35 @@ impl Motion {
             || edge.z != walk.z || edge.support != walk.support || distance(edge, walk) > 0.001 {
             return false;
         }
-        self.test_foot = Some((edge, now));
+        self.rail_foot = Some((edge, now));
         true
+    }
+
+    // Physics may run between two normal player callbacks. While actually
+    // striding, accept the same passive reads already used at a stop. They
+    // still share begin_frame and never keep a helm order alive.
+    pub(super) fn passenger_reads(&mut self, now: u64, walking: bool, renewed: bool) -> u64 {
+        let until = self.steering_until();
+        let fresh = now.saturating_add(75);
+        self.rail_until = if renewed && !walking && self.rudder.is_none() && self.wheel.is_none() {
+            fresh.min(self.stop_reads.saturating_sub(STOP_READ_MS - PARKED_COAST_MS))
+        } else { 0 };
+        let stride = if walking && now < until { fresh.min(until) } else { 0 };
+        self.stop_reads_until().max(stride).max(self.rail_until)
+    }
+
+    pub(super) fn poll_live(&self, now: u64) -> bool {
+        now <= self.steering_until() || now < self.rail_until
+    }
+
+    pub(super) fn clear_contact(&mut self) {
+        self.rail_foot = None;
+        self.rail_hit = None;
+        self.rail_until = 0;
+    }
+
+    pub(super) fn coasting(&self, now: u64) -> bool {
+        self.stop_reads.saturating_sub(now) > STOP_READ_MS - PARKED_COAST_MS
     }
 
     pub(super) fn stop_reads_until(&self) -> u64 {
@@ -396,6 +424,7 @@ impl Motion {
     }
 
     pub(super) fn publish(&mut self, applied: &mut Option<Walk>, goal: Option<Walk>, now: u64) {
+        if goal.is_none() { self.clear_contact(); }
         if applied.is_none() || goal.is_none() { self.helm = None; self.input = None; self.idle = None; self.facing = None; }
         let Some((a, b)) = applied.zip(goal).filter(|(a, b)| {
             a.support == b.support
@@ -476,6 +505,7 @@ impl Motion {
             self.left_anchor = false;
             self.yaw_rate = 0.;
         }
+        if next.is_some() { self.rail_until = 0; }
         self.rudder = next.map(|o| (o, now + 250));
     }
 
@@ -775,22 +805,22 @@ mod tests {
             let mut m = Motion::default();
             m.walk_input([-1., 0.], 1, true);
             m.walk_input([0.; 2], 20, true);
-            assert!(!m.test_replant(w, 24, true, false, 0.));
-            assert!(!m.test_replant(w, 40, true, true, 0.054));
-            assert!(m.test_replant(w, 56, true, false, 0.0002));
+            assert!(!m.replant(w, 24, true, false, 0.));
+            assert!(!m.replant(w, 40, true, true, 0.054));
+            assert!(m.replant(w, 56, true, false, 0.0002));
             m
         };
         let mut m = start();
-        assert!(m.test_replant(w, 73, true, false, 0.));
+        assert!(m.replant(w, 73, true, false, 0.));
         m.walk_input([0., 0.9], 89, true);
-        assert!(!m.test_replant(w, 89, true, false, 0.));
-        assert!(!start().test_replant(w, 73, false, false, 0.));
-        assert!(!start().test_replant(w, 73, true, false, 0.004));
-        assert!(!start().test_replant(w, 132, true, false, 0.));
-        assert!(!start().test_replant(Walk { step: [-4.738, 0.002], ..w }, 73, true, false, 0.));
-        assert!(!start().test_replant(Walk { rise: 0.01, ..w }, 73, true, false, 0.));
-        assert!(!start().test_replant(Walk { support: None, ..w }, 73, true, false, 0.));
-        assert!(!start().test_replant(w, 1221, true, false, 0.));
+        assert!(!m.replant(w, 89, true, false, 0.));
+        assert!(!start().replant(w, 73, false, false, 0.));
+        assert!(!start().replant(w, 73, true, false, 0.004));
+        assert!(!start().replant(w, 132, true, false, 0.));
+        assert!(!start().replant(Walk { step: [-4.738, 0.002], ..w }, 73, true, false, 0.));
+        assert!(!start().replant(Walk { rise: 0.01, ..w }, 73, true, false, 0.));
+        assert!(!start().replant(Walk { support: None, ..w }, 73, true, false, 0.));
+        assert!(!start().replant(w, 1221, true, false, 0.));
     }
 
     #[test]
@@ -802,14 +832,14 @@ mod tests {
             let rest = m.walk_input([0.; 2], 20, true);
             m.deck_turn(edge, 0., 20, true, rest);
             let first = Walk { step: [-4.739, 0.00429], ..edge };
-            assert!(!m.test_tangent_rebound(first, 37, Some([0., -0.05761])));
+            assert!(!m.tangent_rebound(first, 37, Some([0., -0.05761])));
             m.deck_turn(first, 0., 37, true, rest);
             if recovered {
-                assert!(!m.test_tangent_rebound(first, 54, Some([0.; 2])));
+                assert!(!m.tangent_rebound(first, 54, Some([0.; 2])));
                 m.deck_turn(first, 0., 54, true, rest);
             }
             let w = Walk { step: [first.step[0] + forward, first.step[1] + tangent], ..next };
-            m.test_tangent_rebound(w, now, miss)
+            m.tangent_rebound(w, now, miss)
         };
         let hit = Some([0., -0.054]);
         assert!(trial(true, 0.0037, 0., hit, edge, 71));
@@ -823,6 +853,40 @@ mod tests {
         assert!(!trial(true, 0.0037, 0., hit, edge, 62)); // 0.46 m/s slide
         assert!(!trial(true, 0.012, 0., hit, edge, 71)); // along the rail
         assert!(!trial(true, 0.004, 0., Some([0., -0.032]), edge, 71));
+    }
+
+    #[test]
+    fn passenger_reads_fill_only_live_frames_and_never_extend_steering() {
+        let mut m = Motion::default();
+        assert_eq!(m.passenger_reads(1, true, false), 0);
+        m.steer(Some(HelmOrder { aim: 1., speed: 7.5, radius: 200. }), 10);
+        assert_eq!(m.passenger_reads(50, true, false), 125);
+        assert!(m.begin_frame(Some(91), 51));
+        assert!(!m.begin_frame(Some(91), 52));
+        assert_eq!(m.passenger_reads(60, false, false), 0);
+        assert_eq!(m.passenger_reads(251, true, false), 260);
+        assert_eq!(m.passenger_reads(261, true, false), 0);
+        assert!(!m.poll_live(261));
+        assert_eq!(m.steering_until(), 260);
+    }
+
+    #[test]
+    fn renewed_contact_polls_only_until_input_timeout_or_departure() {
+        let mut m = Motion::default();
+        m.walk_input([1., 0.], 1, true);
+        m.walk_input([0.; 2], 20, true);
+        assert_eq!(m.passenger_reads(21, false, false), 0);
+        assert_eq!(m.passenger_reads(100, false, true), 175);
+        assert!(m.poll_live(174));
+        assert!(!m.poll_live(175));
+        assert_eq!(m.passenger_reads(1200, false, true), 1220);
+        assert!(!m.poll_live(1220));
+        assert_eq!(m.passenger_reads(1201, true, false), 0);
+        assert!(!m.poll_live(1202));
+        assert_eq!(m.passenger_reads(1203, false, true), 1220);
+        m.steer(Some(HelmOrder { aim: 1., speed: 7.5, radius: 200. }), 1204);
+        m.steer(None, 1206);
+        assert!(!m.poll_live(1207));
     }
 
     #[test]

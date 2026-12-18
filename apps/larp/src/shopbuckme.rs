@@ -11,14 +11,55 @@ const LIMIT: i64 = 1_000_000_000;
 /// everybody's accounts, an ambiguous owner, or edited duplicates cannot
 /// authorise a direct change to an item.
 pub(super) fn account(p: &Purse) -> Option<Item> {
+    checked_account(p).ok()
+}
+
+fn checked_account(p: &Purse) -> Result<Item, &'static str> {
     if !p.confirmed {
-        return None;
+        return Err("owner unconfirmed");
     }
     let mut found = p.mine.iter().filter(|c| {
         c.id == CASH && Some(c.guid) != p.wallet && p.ids.contains(&(c.parent, ID))
     });
-    let c = *found.next()?;
-    (found.next().is_none() && c.count > 0 && c.parent != [0; 4]).then_some(c)
+    let c = *found.next().ok_or("no active stack")?;
+    if found.next().is_some() { return Err("multiple stacks"); }
+    if c.count <= 0 || c.parent == [0; 4] { return Err("invalid stack"); }
+    Ok(c)
+}
+
+// A trainer can move money between accounts without changing the phone
+// total. Reuse its current inventory sample and never log account GUIDs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Balances {
+    save: u64,
+    phone: i64,
+    buckme: Result<i64, &'static str>,
+    wallet: Option<i64>,
+    crowded_slots: usize,
+}
+
+impl Balances {
+    fn from_purse(p: &Purse, save: u64, phone: i64) -> Self {
+        Self {
+            save, phone,
+            buckme: checked_account(p).map(|c| c.count),
+            wallet: p.wallet_cash().map(|c| c.count),
+            crowded_slots: p.crowded.len(),
+        }
+    }
+}
+
+pub(super) fn log_balances(p: &Purse, phone: i64) {
+    static LAST: std::sync::Mutex<Option<Balances>> = std::sync::Mutex::new(None);
+    let now = Balances::from_purse(p, crate::modsave::generation(), phone);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == Some(now) { return; }
+    *last = Some(now);
+    drop(last);
+    let bank = now.buckme.map(money).unwrap_or_else(String::from);
+    let wallet = now.wallet.map(money).unwrap_or_else(|| "unverified".into());
+    tracing::info!("money: BuckMe balance {bank}, wallet {wallet}, phone total {}, crowded slots {}",
+        money(phone), now.crowded_slots);
 }
 
 /// A day's receipts may span several businesses. Never let their sum
@@ -180,6 +221,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_deposit_paths_and_save_reload_cross_ninety_million() {
+        for start in [89_999_999, 90_000_000, 99_999_999, 997_500_000] {
+            let due = 2_500_000;
+            let balance = start + i64::from(due);
+            assert_eq!(daily_amount(start, u64::from(due)), due);
+            assert_eq!(change(start, Ask::Income(due)), Some(i64::from(due)));
+            assert_eq!(change(balance, Ask::Charge(due)), Some(-i64::from(due)));
+            let s = Snapshot { account: [0x8000_0000, 0, 4, 5], stack: [0x8000_0000, 0, 6, 7], balance };
+            let other = 17_000;
+            assert_eq!(Snapshot::matched(&[s.line()], balance+other, NATIVE+other), Some(s));
+            assert_eq!(Snapshot::matched(&[s.line()], balance+other, balance+other), None);
+        }
+    }
+
+    #[test]
     fn buckme_credits_only_available_room_and_never_cuts_an_existing_balance() {
         assert_eq!(change(100, Ask::Income(399_900)), None);
         assert_eq!(change(NATIVE, Ask::Income(2_100_000)), Some(2_100_000));
@@ -202,6 +258,26 @@ mod tests {
     }
 
     #[test]
+    fn transfer_changes_buckme_even_if_the_phone_total_does_not_move() {
+        let bank = Item { guid: [1; 4], id: CASH, parent: [2; 4], slot: 1, count: 90_000_000 };
+        let other = Item { guid: [3; 4], parent: [4; 4], count: 10_000_000, ..bank };
+        let mut p = Purse {
+            mine: vec![bank, other], ids: vec![(bank.parent, ID), (other.parent, super::super::PRIMARY)],
+            wallet: None, into: vec![bank, other], confirmed: true, pocket: 0, crowded: vec![],
+        };
+        let sample = |p: &Purse| Balances::from_purse(p, 1, p.display(None));
+        let first = sample(&p);
+        assert_eq!(first.buckme, Ok(90_000_000));
+        p.mine[0].count += 1;
+        p.mine[1].count -= 1;
+        let next = sample(&p);
+        assert_eq!(next.buckme, Ok(90_000_001));
+        assert_eq!(first.phone, next.phone);
+        assert!(first != next);
+        assert!(next == sample(&p));
+    }
+
+    #[test]
     fn buckme_rejects_wallet_ambiguous_and_unverified_stacks() {
         let c = Item { guid: [1; 4], id: CASH, parent: [2; 4], slot: 1, count: 500_000 };
         let mut p = Purse {
@@ -210,12 +286,14 @@ mod tests {
         };
         assert_eq!(account(&p).unwrap().guid, c.guid);
         p.confirmed = false;
+        assert_eq!(Balances::from_purse(&p, 1, c.count).buckme, Err("owner unconfirmed"));
         assert!(account(&p).is_none());
         p.confirmed = true;
         p.wallet = Some(c.guid);
         assert!(account(&p).is_none());
         p.wallet = None;
         p.mine.push(Item { guid: [3; 4], ..c });
+        assert_eq!(Balances::from_purse(&p, 1, c.count).buckme, Err("multiple stacks"));
         assert!(account(&p).is_none());
         p.mine.pop();
         p.ids[0].1 = 0x3389_4998;

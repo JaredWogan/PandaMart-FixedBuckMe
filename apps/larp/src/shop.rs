@@ -1138,6 +1138,7 @@ pub(crate) fn install(image: usize, host_player: Option<fn() -> [u64; 2]>) -> bo
         // The parking lot (shoplot.rs).
         list.extend(crate::shoprooms::lot::rows());
         list.extend(crate::shoprooms::rides::rows());
+        list.push(Entry { key: crate::shoprooms::dealer::KEY, name: crate::shoprooms::dealer::NAME.into() });
         let valet: Vec<_> = list.iter().filter_map(|e| crate::shopvalet::action_key(e.key)
             .map(|key| Entry { key, name: format!("Call valet: {}", e.name) })).collect();
         list.extend(valet);
@@ -1780,6 +1781,10 @@ fn buy_tick() {
                     crate::shopvalet::ask(car);
                     return;
                 }
+                if key == crate::shoprooms::dealer::KEY {
+                    crate::shoprooms::dealer_truck::ask();
+                    return;
+                }
                 if crate::shoprooms::rides::is_ours(key) {
                     crate::shoprooms::rides::ask(key);
                     return;
@@ -2257,7 +2262,7 @@ fn dearest_vehicle() -> u32 {
     let image = IMAGE.load(Ordering::Relaxed);
     let mut priced: Vec<(u32, u32, String)> = menu::catalog()
         .iter()
-        .filter(|e| e.key != med::KEY && !crate::shopentry::is_deed(e.key) && !uses_hangar(e.key) && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
+        .filter(|e| e.key != med::KEY && e.key != crate::shoprooms::dealer::KEY && !crate::shoprooms::rides::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && !uses_hangar(e.key) && !HOUSES.contains(&e.key) && !HOMES.contains(&e.key) && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key))
         // SAFETY: on the hook's script thread; the database is loaded (the
         // player is in the world when a test buys).
         .filter_map(|e| unsafe { price_of(image, e.key) }.map(|p| (e.key, p, menu::shown(e))))
@@ -3191,7 +3196,7 @@ pub(crate) unsafe fn lend_costs(image: usize) -> bool {
         let mut added = 0;
         for e in menu::catalog() {
             // The mod's businesses and empire rows are no items of the title.
-            if e.key != med::KEY && !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
+            if e.key != med::KEY && e.key != crate::shoprooms::dealer::KEY && !crate::shoprooms::rides::is_ours(e.key) && !crate::shoppets::is_ours(e.key) && !crate::shopentry::is_deed(e.key) && e.key != hangar::AIRFIELD && find(e.key).is_none() && !crate::business::is_business(e.key) && !crate::shopempire::is_ours(e.key) {
                 let mut new = if HOUSES.contains(&e.key) { house } else { car };
                 new[..4].copy_from_slice(&e.key.to_le_bytes());
                 all.push(new);

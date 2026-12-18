@@ -42,13 +42,14 @@ const NOTICE_FOR: Duration = Duration::from_secs(7);
 /// (2026-12-12: "vics, houses, business, drugs, then a tab for my new idea
 /// bribes"; the bodyguards fit none of them, a sixth tab). A group in none of
 /// them goes on the first. LB/RB or left/right on the home page change tab.
-const TABS: [(&str, &[&str]); 7] = [
-    ("Vehicles", &["Cars", "Motorcycles & bicycles", "Trucks, vans & service", "Boats", "Helicopters", "Planes", "Private transport", "Other", "My Vehicles"]),
+const TABS: [(&str, &[&str]); 8] = [
+    ("Vehicles", &["Cars", "Motorcycles & bicycles", "Trucks, vans & service", "Boats", "Helicopters", "Planes", "Other", "My Vehicles"]),
     ("Homes", &["Garages", "Homes"]),
     ("Businesses", &["Businesses"]),
     ("Drugs", &["Empire"]),
     ("Bribes", &["Bribes"]),
-    ("Guards", &["Bodyguards", "Medical cover"]),
+    ("Guards", &["Bodyguards"]),
+    ("Services", &["Private transport", "Medical cover", "Arms dealer"]),
     ("Pets", &["Predators", "Cats", "Dogs", "Birds", "Reptiles", "Exotics"]),
 ];
 
@@ -347,7 +348,7 @@ fn append_page_actions(v: &mut Vec<Action>, item: u32, page: shop::Live) {
     }
 }
 
-/// A line under a tab's only group: what the tab holds, plainly.
+/// A short description below the tab's groups.
 fn tab_line(tab: &str) -> Option<&'static str> {
     match tab {
         "Pets" => Some("Cats and dogs for every home. Other pets need an upper or luxury home. Choose a pet, then choose its home."),
@@ -355,7 +356,8 @@ fn tab_line(tab: &str) -> Option<&'static str> {
         "Businesses" => Some("Own a business to open the Drugs tab. BuckMe pays daily. Hold Y at a storefront to collect early, or buy PandaMart itself."),
         "Drugs" => Some("Operations make stock as game time passes. Load it at the door and sell it to a buyer."),
         "Bribes" => Some("Arrangements with the police, paid by the job. Some prices depend on your wanted level or the distance to your map marker."),
-        "Guards" => Some("Hire up to three bodyguards or buy PandaMed Platinum for emergency extraction to your main home."),
+        "Guards" => Some("Hire up to three bodyguards for your personal protection."),
+        "Services" => Some("Book a chauffeur or helicopter, get PandaMed Platinum cover, or call the arms dealer for weapons and luxury clothing."),
         _ => None,
     }
 }
@@ -383,6 +385,7 @@ fn count_line(group: &str, n: usize) -> String {
         "Empire" => "The less said, the better.",
         "Bodyguards" => "They do not discuss their work.",
         "Medical cover" => "We make house calls. In reverse.",
+        "Arms dealer" => "Dress to kill.",
         "Bribes" => "Strictly donations.",
         "Predators" => "Upper homes. House-trained.",
         "Cats" => "Any home. Ask the cat.",
@@ -988,10 +991,20 @@ mod navigation_tests {
     }
 
     #[test]
-    fn medical_cover_is_in_guards_alongside_bodyguards() {
-        let guards = tab_of("Medical cover");
-        assert_eq!(TABS[guards].0, "Guards");
-        assert_eq!(tab_of("Bodyguards"), guards);
+    fn services_are_separate_from_vehicle_sales_and_bodyguards() {
+        for name in ["Private transport", "Medical cover", "Arms dealer"] {
+            assert_eq!(TABS[tab_of(name)].0, "Services");
+            assert_eq!(TABS.iter().filter(|t| t.1.contains(&name)).count(), 1);
+        }
+        assert_eq!(TABS[tab_of("Helicopters")].0, "Vehicles");
+        assert_eq!(TABS[tab_of("Bodyguards")].0, "Guards");
+    }
+
+    #[test]
+    fn left_from_vehicles_reaches_pets_then_services() {
+        assert_eq!(TABS[0].0, "Vehicles");
+        assert_eq!(TABS[TABS.len() - 1].0, "Pets");
+        assert_eq!(TABS[TABS.len() - 2].0, "Services");
     }
 
     #[test]
@@ -1320,7 +1333,7 @@ fn redraw() {
                         g.items.iter().filter_map(|(k, _)| details.iter().find(|d| d.key == *k).and_then(|d| d.picture.clone()).filter(|p| p.exists())).nth(1).or_else(|| photo(g))
                     })
                     .flatten();
-                if a.tab != 0 && (1..=2).contains(&shown.len()) {
+                if !empty && (shown.len() <= 2 || TABS[a.tab].0 == "Services") {
                     if let Some(line) = tab_line(TABS[a.tab].0) {
                         rows.push(Row { detail: Some(tr(line)), ..Row::of(RowKind::Note, None, "") });
                     }

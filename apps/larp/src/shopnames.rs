@@ -485,7 +485,7 @@ pub(crate) fn tick(image: usize) {
             return;
         }
         // The businesses and the drug empire are no items of the title (business.rs and shopempire.rs name them).
-        let wants = list.iter().filter(|e| e.key != crate::shop::med::KEY && !crate::shopempire::is_ours(e.key) && !crate::business::is_business(e.key) && !crate::shoprooms::yacht::keep_name(e.key)).map(|e| Want { key: e.key, own: e.name.clone(), name: None, why: "", kept_logged: false, named_logged: false }).collect();
+        let wants = list.iter().filter(|e| e.key != crate::shop::med::KEY && e.key != crate::shoprooms::dealer::KEY && !crate::shoprooms::rides::is_ours(e.key) && !crate::shopempire::is_ours(e.key) && !crate::business::is_business(e.key) && !crate::shoprooms::yacht::keep_name(e.key)).map(|e| Want { key: e.key, own: e.name.clone(), name: None, why: "", kept_logged: false, named_logged: false }).collect();
         // The garages' names at once (GARAGE_NAMES), the lookup after.
         let first: Vec<(u32, String)> = list.iter().filter_map(|e| garage_name(e.key).map(|n| (e.key, n.to_owned()))).collect();
         if !first.is_empty() {
