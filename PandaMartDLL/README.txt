@@ -1,20 +1,26 @@
-PandaMart v6.5
+PandaMart v6.6
 Windows, offline story mode only
-Tested on stock VODKA with game build 1794606036 and VISE 0.6.0
+For stock VODKA with game build 1794606036
 
 New players
 
-1. Close the game and back up your saves. Use stock VODKA with Native
-   mods enabled. Keep the old ready-to-run PandaMart edition separate.
-   That edition already includes the mod.
-2. Extract PandaMart-v6.5.zip. Copy its mods folder into the folder
-   containing vodka.exe. Merge the folders if prompted.
-3. Enable phonemod-v6.5.dll in VODKA's Mods tab. Start story mode,
-   open the phone, highlight PandaMart and press A.
+Use your own game and VODKA. Keep the old ready-to-run PandaMart
+edition separate. That edition already includes the mod. On NVIDIA
+systems, stock VODKA checks its driver profile at startup and writes
+the shader heap setting if needed.
 
-You supply the game and VODKA. For a separate Pandakea phone icon,
-install VISE separately. Without VISE you can open PandaMart with Y
-on the phone home screen and use Edit furniture at a supported home.
+1. Close the game and back up your saves.
+2. Enable Native mods in VODKA.
+3. Extract PandaMart-v6.6.zip.
+4. Copy its mods folder into the folder containing vodka.exe.
+   Merge the folders if prompted.
+5. Enable phonemod-v6.6.dll in VODKA's Mods tab.
+6. Start story mode and open the phone.
+7. Highlight PandaMart and press A.
+
+For a separate Pandakea phone icon, install VISE separately.
+Without VISE, press Y on the phone home screen to open PandaMart.
+Choose Edit furniture at a supported home to open the catalog.
 
 Updating PandaMart
 
@@ -22,22 +28,23 @@ Updating PandaMart
    mods\pandamart.ini. Leave the matching saves in place.
 2. Move older PandaMart plugins such as phonemod*.dll and phonemod.asi
    out of your mods folders. Leave other mods alone.
-3. Extract PandaMart-v6.5.zip and merge its mods folder beside
-   vodka.exe. Replace catalog files. Skip pandamart.ini to keep your
-   prices. Missing settings use the new defaults.
-4. Enable just one PandaMart version. Two copies can hide map markers
-   and interfere with the phone.
+3. If you have the full v6.5 catalog, copy just phonemod-v6.6.dll
+   into mods beside vodka.exe.
+   Otherwise, extract PandaMart-v6.6.zip and merge its mods folder
+   beside vodka.exe. Replace the catalog files. Skip pandamart.ini
+   to keep your settings. Missing prices use the new defaults.
+4. Enable only phonemod-v6.6.dll for PandaMart. Two copies can hide
+   map markers and interfere with the phone.
 
 Check these paths in the folder containing vodka.exe.
 
-    mods\phonemod-v6.5.dll
+    mods\phonemod-v6.6.dll
     mods\pandamart.ini
     mods\catalog\
 
-The full ZIP includes 266 external photos. This adds 32 pet portraits
-and one PandaMed picture to the v6 catalog. Some pets still have no
-portrait. Use the DLL alone if you already have the v6.5 catalog.
-All 662 Pandakea furniture photos are in the DLL.
+The full ZIP includes the same 266 external photos as v6.5, including
+32 pet portraits and one PandaMed picture. Some pets have no portrait.
+The DLL contains all 662 Pandakea furniture photos.
 
 Phone and furniture
 
@@ -62,21 +69,48 @@ supported items and upgrades. Retrieve a stored item for free. A reset
 returns purchased furniture to storage. Save your game to keep changes.
 Only selected original furnishings can be hidden and restored.
 
+Services
+
+Open the Services tab for Private transport, Medical cover and Arms
+dealer. Choose Private transport to request a driver or helicopter.
+
 PandaMed Platinum
 
-Under Homes, select a property you own and choose Make it your main
-home. Open Guards, then Medical cover. Platinum costs $500,000 once by
-default. New damage while on foot at 35% health or less can dispatch
-four armed medics. They attempt to take you home by helicopter or
-armored vehicle. Dispatch resets after 90 seconds. Blocked routes
-or an active ride can prevent extraction.
+1. Under Homes, select a property you own.
+2. Choose Make it your main home.
+3. Under Services, open Medical cover.
+4. Select PandaMed Platinum. The default price is $500,000 once.
+
+New damage while on foot at 35% health or less can dispatch six
+armed medics. They attempt to take you home by helicopter or armored
+truck. If a prompt asks you to meet the truck outside, leave the
+building. You have 45 seconds from ground dispatch to board.
+If the truck drops you at your front door, stay there for a few
+seconds to go inside. Walk away to stay outdoors.
+
+Blocked routes or an active ride can prevent extraction. Dispatch
+resets after 90 seconds. Your wanted level can stay active at home.
+
+Arms dealer
+
+1. On foot, stand near a road.
+2. Under Services, open Arms dealer and choose Call dealer.
+3. If the truck parks, walk up to the driver's window.
+4. Follow the prompt to browse. Press A to review an order or B to
+   go back.
+
+The truck can fail to reach the curb. If it cannot stop, try another
+street. Check your inventory and balance before repeating an order.
 
 Prices and language
 
 Close the game before editing settings. Copy entries from the new
 mods\pandamart.ini into the matching sections of your file. Furniture
-prices are under [furniture]. To change the one-time medical price,
-edit this entry.
+prices are under [furniture]. For dealer prices, copy the [dealer]
+section from the v6.6 ZIP. Each price covers one order. Use 0 for a
+free order or default to restore its price.
+
+To change the one-time medical price, edit this entry.
 
     [insurance]
     pandamed_platinum = 500000
@@ -110,7 +144,8 @@ Troubleshooting
 - If an app is missing, check that only one PandaMart DLL is enabled.
   With VISE, check the grid page it assigns. Remove any old
   LARP_SHOP_PHONE_GRIDAPP=0 setting from mods\phonemod.ini.
-- Standalone ViceHook is optional. We tested ACDevkit ViceHook 0.3.5.
+- Standalone ViceHook is optional. PandaMart v6.5 used ACDevkit
+  ViceHook 0.3.5 in testing.
   If a startup warning names ViceHook, save the log, close the game
   and disable the standalone copy shown in the warning. Keep VISE's
   own bridge in place. A successful session with the standalone host
@@ -128,14 +163,14 @@ Source, licences and checksums
 
 Players only need the mods folder. The full ZIP also includes
 source.zip, NOTICE.txt, licence files and SHA256SUMS.txt. Browse the
-source at https://github.com/Leering/PandaMart/tree/v6.5
+source at https://github.com/Leering/PandaMart/tree/v6.6
 Check downloads against the SHA-256 digests on the release page.
-https://github.com/Leering/PandaMart/releases/tag/v6.5
+https://github.com/Leering/PandaMart/releases/tag/v6.6
 
 To rebuild the Windows DLL with all furniture photos, install Rust via
 rustup, Visual Studio Build Tools with the x64 C++ workload and the
 Windows SDK. Extract source.zip. In the folder containing the root
-Cargo.toml, extract PandaMart-v6.5-build-assets.zip so you have
+Cargo.toml, extract PandaMart-v6.6-build-assets.zip so you have
 build-assets\pandakea\manifest.csv and 00.png through 661.png.
 Open PowerShell there and run
 

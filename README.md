@@ -1,16 +1,16 @@
-# PandaMart v6.5
+# PandaMart v6.6
 
-[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip) · [**DLL only (v6.5 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6.5) · [View the showcase](https://Leering.github.io/PandaMart/)
+[**Full install ZIP**](https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip) · [**DLL only (v6.5 catalog required)**](https://github.com/Leering/PandaMart/releases/download/v6.6/phonemod-v6.6.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6.6) · [View the showcase](https://Leering.github.io/PandaMart/)
 
 PandaMart runs in offline story mode on Windows. Install VISE separately for the Pandakea phone icon. **Enable only one PandaMart DLL.**
 
 ## New players
 
 1. Close the game and back up your saves. Use stock [VODKA](https://github.com/skuza-oss/vodka) with **Native mods** enabled.
-2. Extract [PandaMart-v6.5.zip](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
-3. Check that `mods\phonemod-v6.5.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
+2. Extract [PandaMart-v6.6.zip](https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip). Copy the extracted `mods` folder into the folder containing `vodka.exe`. Merge the folders if asked.
+3. Check that `mods\phonemod-v6.6.dll` is enabled in **Mods**. Start story mode, open the phone and press **A** on the PandaMart icon. Without VISE you can also press **Y** on the phone home screen.
 
-The full ZIP includes the DLL, settings and 266 catalog photos. The DLL contains all 662 furniture photos. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
+The full ZIP includes the DLL, settings, 266 catalog photos and the matching source. All 662 furniture photos are in the DLL. You supply the game and VODKA. If you have the old ready-to-run edition, use a separate stock VODKA install. The old edition already has PandaMart built in.
 
 On NVIDIA systems, stock VODKA checks its driver profile at startup and writes the shader heap setting if needed.
 
@@ -18,24 +18,32 @@ On NVIDIA systems, stock VODKA checks its driver profile at startup and writes t
 
 1. Close the game. Back up your game saves, `phonemod-saves` and `mods\pandamart.ini`. Keep both sets of saves in place.
 2. Move older PandaMart plugins (`phonemod*.dll` or `phonemod.asi`) out of your mods folders. Leave other mods alone.
-3. Use the [full v6.5 ZIP](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip) to get the new pet portraits and PandaMed picture. Merge the extracted `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep your settings.
-   - **Already have the v6.5 catalog?** You can copy just [phonemod-v6.5.dll](https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll) into `mods`.
-4. Check that `phonemod-v6.5.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
+3. **Already have the full v6.5 catalog?** Copy just [phonemod-v6.6.dll](https://github.com/Leering/PandaMart/releases/download/v6.6/phonemod-v6.6.dll) into `mods`. The 266 catalog photos are the same.
+   - Otherwise, extract the [full v6.6 ZIP](https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip). Merge its `mods` folder beside `vodka.exe` and replace old catalog files. Choose **Skip** for `pandamart.ini` to keep your settings.
+4. Check that `phonemod-v6.6.dll` is the only PandaMart plugin enabled. Running two versions at once can hide map markers.
 
-**Custom settings** carry over. Missing prices use their defaults. Copy any new entries you want to change from the v6.5 INI into the matching sections of your existing file.
+**Custom settings** carry over. Missing prices use their defaults. To set your own dealer prices, copy the `[dealer]` section from the v6.6 ZIP into your `pandamart.ini` while the game is closed. Each price covers one order. Use `0` for a free order or `default` to restore its price.
 
 [Installation help](PandaMartDLL/README.txt) covers older saves, VISE, ViceHook and the target game build.
 
-## What's new in v6.5
+## What's new in v6.6
 
-- **Pandakea** opens with 662 photographed items across 124 departments. Preview, rotate and place furniture in a home you own. You pay when you confirm. Move supported upgrades or put them in storage and bring them back for free.
-- **PandaMed Platinum** costs $500,000 once by default. Pick a main home, then open **Guards → Medical cover**. Take fresh damage on foot at 35% health or less and four armed medics can respond. We send a helicopter when landing is safe or an armored ride when it isn’t.
-- **BuckMe** gets better checks for large balances and for business payouts after sleep and reload. Buying a sandwich to prove you have money was never company policy.
-- **Clear the Road** checks the return lane before posting patrols. Helicopter pickups can use your purchased Panda Key helipad. Cruise Ship Beta gets changes to walking turns and stair lighting.
-- **ViceHook** can now run PandaMart through its script API. We verified a purchase, an overnight deposit and an autosave with ACDevkit ViceHook 0.3.5. It remains optional.
-- **The phone** gets separate PandaMart and Pandakea icons with VISE. There are 13 language catalogs. Some department names and descriptions remain in English.
+We put the driver, the tailor and the medics under **Services**. From **Vehicles**, press **LB** twice to get there.
 
-The cruise ship still has unfinished interiors and uneven movement. Back up your save before buying. No refunds.
+- **Private transport** handles free car and helicopter pickups. Set a waypoint, then call a chauffeur from the roadside or a helicopter from open ground. For a flight, pick a destination at least 100 m away. Follow the pickup marker and hold **Y** to board.
+- **PandaMed Platinum** costs $500,000 once by default. Pick your main home, then open **Services → Medical cover**. Taking fresh damage on foot at 35% health or less can bring up to six armed medics by helicopter or armored truck. If you see **Meet the armored truck outside**, leave the building. You have 45 seconds from ground dispatch to board. After a truck drop-off at your front door, stay there for a few seconds to go inside or walk away to stay outdoors. Your wanted level can follow you home.
+- **Arms dealer** brings **Arms & Atelier** to your street. Stand near a road on foot and choose **Call dealer**. When the truck parks, hold **Y** at the driver's window to browse weapons, ammunition, suit jackets, trousers and watches. Press **A** to review the price before you confirm. If the truck can't park, try another street.
+- **Clear the Road** can staff up to 20 posts. Patrols hold their corners as you approach, and reserve units check your return lane before setting up during a U-turn. Coverage varies by street.
+- **Payments** include fixes for shared balances and partial refunds. If you're unsure an order went through, check your inventory and balance before trying again.
+
+**Cruise Ship Beta** gets changes to walking on deck. Some turns are still uneven and interiors and textures are unfinished. Back up your save before buying. No refunds.
+
+## Included from v6.5
+
+- **Pandakea** has 662 photographed items across 124 departments. Preview, rotate and place furniture in a home you own. You pay when you confirm. Move supported upgrades or put them in storage and bring them back for free.
+- **BuckMe** checks large balances and business payouts after sleep and reload. Buying a sandwich to prove you have money was never company policy.
+- **Helicopter pickups** can use your purchased Panda Key helipad.
+- **The phone** has separate PandaMart and Pandakea icons with VISE. There are 13 language catalogs. Some department names and descriptions remain in English.
 
 ## Included from v6
 
@@ -63,7 +71,7 @@ If `phonemod.log` says `business: off`, close the game. Restart with only PandaM
 
 ## ViceHook and VISE
 
-Standalone ViceHook is optional. We tested ACDevkit ViceHook 0.3.5 alone and alongside VISE 0.6.0. VISE gives PandaMart and Pandakea separate phone icons. Without VISE, select **Edit furniture** at a supported home and press **Y** or **F** to open the catalog.
+Standalone ViceHook is optional. We tested PandaMart v6.5 with ACDevkit ViceHook 0.3.5 alone and alongside VISE 0.6.0. VISE gives PandaMart and Pandakea separate phone icons. Without VISE, select **Edit furniture** at a supported home and press **Y** or **F** to open the catalog.
 
 If you see a startup warning naming ViceHook, save `phonemod.log`, close the game and disable the standalone copy named in the warning. Keep VISE's bridge enabled.
 
@@ -122,6 +130,8 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 ## Earlier versions
 
+**v6.5** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6.5) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.5.zip) · [Build assets](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip)
+
 **v6** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v6/PandaMart-v6.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v6/phonemod-v6.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v6) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.zip)
 
 **v5.2.1** · [Full install ZIP](https://github.com/Leering/PandaMart/releases/download/v5.2.1/PandaMart-v5.2.1.zip) · [DLL update](https://github.com/Leering/PandaMart/releases/download/v5.2.1/phonemod-v5.2.1.dll) · [Release notes](https://github.com/Leering/PandaMart/releases/tag/v5.2.1) · [Source](https://github.com/Leering/PandaMart/archive/refs/tags/v5.2.1.zip)
@@ -144,16 +154,18 @@ Optional upgrades include **Private Security** ($2,000,000), **Party Boat** ($50
 
 | File | SHA-256 |
 | --- | --- |
-| `phonemod-v6.5.dll` | `ba013088a0b23b920ee142786d7999dda5c37a0fbfdd7f470b4dc16ed0e341a6` |
-| `PandaMart-v6.5.zip` | `9687faf9f479347127c81c83e51ca9a21343d008fb05a99fb53953c9c5bc2b66` |
-| `PandaMart-v6.5-build-assets.zip` | `d68e9ef5cad77d561311238a7ec1b44cbc91ebebd610d06a11373c9afa17dee6` |
+| `phonemod-v6.6.dll` | `69a43fac6b9d34c524e85536627b7bb02847647bb728968ae90e7fbac7986e3f` |
+| `PandaMart-v6.6.zip` | `2463e0700f2093ccdebee04a611a002aaf577022b4fa9e9882271fd4a7e20edd` |
+| `PandaMart-v6.6-build-assets.zip` | `a79760a4e70dcffc12d933b9074c49c11c3ab64e63045465b36db28fc017985c` |
 
 [SHA256SUMS.txt](PandaMartDLL/SHA256SUMS.txt) lists the files inside the full ZIP.
 
 ## Source and licences
 
-[Browse the source](https://github.com/Leering/PandaMart/tree/source) or [download the v6.5 source](https://github.com/Leering/PandaMart/archive/refs/tags/v6.5.zip), including build scripts and shaders. For the full furniture gallery, also download the [build assets](https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip) and follow the [rebuild instructions](PandaMartDLL/README.txt). Players can skip the build assets.
+[Browse the v6.6 source](https://github.com/Leering/PandaMart/tree/v6.6) or [download the source ZIP](https://github.com/Leering/PandaMart/archive/refs/tags/v6.6.zip), including build scripts and shaders. To rebuild the DLL with all 662 furniture photos, also download the [build assets](https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6-build-assets.zip) and follow the [rebuild instructions](PandaMartDLL/README.txt). Players can skip the build assets.
 
 - Leering holds the 2026 copyright on PandaMart's own files and licenses them under the MIT licence.
 - VODKA, larp and VIctory use GPL-3.0-or-later. The combined work is covered by the GPL.
+- Thanks to the contributors behind the [language catalogs](https://github.com/Leering/PandaMart/pull/1), [ViceHook startup](https://github.com/Leering/PandaMart/pull/2), [PengVIn source support](https://github.com/Leering/PandaMart/pull/11) and [BuckMe business payments](https://github.com/Leering/PandaMart/pull/14).
+- The wardrobe interface draws on [VISE](https://github.com/letilav0/VISE) and its catalog derives from [Kerosene](https://github.com/ACDevkit/Kerosene).
 - See the [full credits and licence notices](PandaMartDLL/NOTICE.txt).

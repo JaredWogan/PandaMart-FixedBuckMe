@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PandaMart: own the coastline, rent the police</title>
-<meta name="description" content="PandaMart is a phone app mod for a single-player crime game: vehicles, yachts, a cruise ship, homes, businesses, bribes and bodyguards. Satire, with real prices.">
+<meta name="description" content="PandaMart v6.6 is an offline story mode phone mod for Windows. Buy homes and vehicles, hire a driver, call Arms &amp; Atelier or sign up for PandaMed Platinum.">
 <meta name="theme-color" content="#0b0c0f">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%233fae6a'/%3E%3Ccircle cx='11' cy='12' r='5' fill='%230b0c0f'/%3E%3Ccircle cx='29' cy='12' r='5' fill='%230b0c0f'/%3E%3Ccircle cx='20' cy='22' r='12' fill='%23fff'/%3E%3Cellipse cx='15' cy='21' rx='3' ry='4' fill='%230b0c0f'/%3E%3Cellipse cx='25' cy='21' rx='3' ry='4' fill='%230b0c0f'/%3E%3Cellipse cx='20' cy='28' rx='2' ry='1.4' fill='%230b0c0f'/%3E%3C/svg%3E">
@@ -46,11 +46,11 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 
 /* Sections */
 .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
-main section,.fine{padding:96px 0;border-top:1px solid var(--hair);scroll-margin-top:56px}
+main section,.fine,#download{padding:96px 0;border-top:1px solid var(--hair);scroll-margin-top:56px}
 .kicker,.copy p.kicker{margin:0 0 12px;color:var(--accent);font-size:15px}
 h2{margin:0 0 32px;max-width:20ch;font:400 clamp(34px,5vw,62px)/1.08 var(--serif)}
 h3{margin:72px 0 24px;max-width:28ch;font:400 clamp(26px,3.2vw,38px)/1.15 var(--serif)}
-h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
+h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 .cols{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:56px;align-items:start}
 .copy p{margin:0 0 16px;max-width:62ch;color:var(--text-2)}
 .copy p.lede{color:var(--text);font-size:21px;line-height:1.45}
@@ -136,7 +136,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
   .mark span{display:none}
   .wrap{padding:0 16px}
   .hero-copy{padding:24px 16px 4px}
-  main section,.fine{padding:64px 0}
+  main section,.fine,#download{padding:64px 0}
   h3{margin-top:56px}
   .copy p.lede{font-size:19px}
   .quote p{font-size:20px}
@@ -160,6 +160,8 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
     <li><a href="#drugs">Drugs</a></li>
     <li><a href="#bribes">Bribes</a></li>
     <li><a href="#guards">Guards</a></li>
+    <li><a href="#services">Services</a></li>
+    <li><a href="#pets">Pets</a></li>
     <li><a href="#numbers">Your numbers</a></li>
     <li><a href="#download">Download</a></li>
     <li><a href="#fine-print">Fine print</a></li>
@@ -173,7 +175,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
     <h1 class="hero-brand"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#3fae6a"/><circle cx="11" cy="12" r="5" fill="#0b0c0f"/><circle cx="29" cy="12" r="5" fill="#0b0c0f"/><circle cx="20" cy="22" r="12" fill="#fff"/><ellipse cx="15" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="25" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="20" cy="28" rx="2" ry="1.4" fill="#0b0c0f"/></svg>PandaMart</h1>
     <p class="slogan">Own the coastline. Rent the police.</p>
     <p class="hero-sub">Cars, homes, businesses, staff, a 300 m cruise ship and five minutes of police indifference, from the phone in your pocket. The button says Buy.</p>
-    <p class="pictured">Pictured: a customer's cruise ship entering the city harbour. Top right: what he has left.</p>
+    <p class="pictured"><a href="#download">Download v6.6</a> · <a href="#services">What's new in Services</a></p>
   </div>
 </header>
 
@@ -185,19 +187,20 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
       <p class="kicker">A message from PandaMart</p>
       <h2 id="intro-h">Money is power. We sell the power by the item.</h2>
       <p class="lede">Power is mostly logistics: who parks the car, who cooks, who stands at the door and who looks the other way. PandaMart takes care of the logistics. You take care of the money.</p>
-      <p>The phone now has seven tabs. Customers can finally buy a tiger without looking under home furnishings.</p>
+      <p>Several customers asked for a driver, a tailor and six armed medics in the same evening. We put them under <a href="#services">Services</a> to save you a few taps.</p>
       <p>Check the price before you buy. Items you already own say Owned.</p>
     </div>
     <div class="prices tablist">
       <table>
-        <caption>The seven tabs</caption>
+        <caption>The eight tabs</caption>
         <tr><th scope="row"><a href="#vehicles">Vehicles</a> <span>cars, motorcycles, trucks, boats, helicopters, planes, two yachts and a cruise ship</span></th><td>1</td></tr>
         <tr><th scope="row"><a href="#homes">Homes</a> <span>fifteen homes, a private island, garages, an airfield and hangar, a parking lot, fixtures and house staff</span></th><td>2</td></tr>
         <tr><th scope="row"><a href="#businesses">Businesses</a> <span>fourteen businesses and PandaMart itself</span></th><td>3</td></tr>
         <tr><th scope="row"><a href="#drugs">Drugs</a> <span>seven operations, once you own a business</span></th><td>4</td></tr>
         <tr><th scope="row"><a href="#bribes">Bribes</a> <span>your wanted level, the police's attention and the road ahead</span></th><td>5</td></tr>
         <tr><th scope="row"><a href="#guards">Guards</a> <span>up to three bodyguards</span></th><td>6</td></tr>
-        <tr><th scope="row"><a href="#pets">Pets</a> <span>choose a pet and its home</span></th><td>7</td></tr>
+        <tr><th scope="row"><a href="#services">Services</a> <span>private transport, medical cover and an arms dealer</span></th><td>7</td></tr>
+        <tr><th scope="row"><a href="#pets">Pets</a> <span>choose a pet and its home</span></th><td>8</td></tr>
       </table>
     </div>
   </div>
@@ -206,7 +209,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Vehicles ============ -->
 <section id="vehicles" aria-labelledby="vehicles-h">
   <div class="wrap">
-    <p class="kicker">Tab 1 of 7 · Vehicles</p>
+    <p class="kicker">Tab 1 of 8 · Vehicles</p>
     <h2 id="vehicles-h">If it moves, it is for sale.</h2>
     <div class="cols">
       <div class="copy">
@@ -290,7 +293,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Cruise ship ============ -->
 <section id="cruise-ship" aria-labelledby="cruise-h">
   <div class="wrap">
-    <p class="kicker">Tab 1 of 7 · Vehicles, then Boats</p>
+    <p class="kicker">Tab 1 of 8 · Vehicles, then Boats</p>
     <h2 id="cruise-h">A 300 m cruise ship. Bring your own party.</h2>
 
     <figure class="banner"><a class="shot" href="img/3i-cruise-ship-off-the-keys.jpg" data-w="1280" data-h="720"><img src="img/3i-cruise-ship-off-the-keys.jpg" srcset="img/3i-cruise-ship-off-the-keys-480.jpg 480w, img/3i-cruise-ship-off-the-keys.jpg 1280w" sizes="(max-width:1180px) 100vw, 1132px" width="1280" height="720" loading="lazy" decoding="async" alt="The cruise ship arrived off the Keys, seen from off the ship, with islands and beaches behind."></a><figcaption>Off the Keys. The captain chose the route. You chose the Keys.</figcaption></figure>
@@ -376,7 +379,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Homes ============ -->
 <section id="homes" aria-labelledby="homes-h">
   <div class="wrap">
-    <p class="kicker">Tab 2 of 7 · Homes</p>
+    <p class="kicker">Tab 2 of 8 · Homes</p>
     <h2 id="homes-h">Fifteen homes and a private island.</h2>
     <div class="cols">
       <div class="copy">
@@ -384,8 +387,8 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
         <h3>Panda Key Private Island</h3>
         <p>For $8,500,000, the island is yours. Add the glass mansion ($3,500,000), helipad ($350,000), dock ($250,000) and three-person patrol ($450,000) to open the vault. The outdoor gym costs $150,000 and is optional.</p>
         <p>Choose <b>Sell all stock (-20%)</b> and wait in the mansion hall. Couriers bring 80% of the sale value to the vault. Hold Y at the back to collect into BuckMe. Excess stays in the vault.</p>
-        <h3 id="pets">Pets</h3>
-        <p>Choose a companion in the Pets tab and select its home. Cats and dogs can move into any regular home. Other animals need an upper or luxury home.</p>
+        <h3>Pandakea</h3>
+        <p>Pick a department, choose an item and select <b>Preview in room</b> at a home you own. You pay when you confirm. Use <b>My furniture</b> to move or store supported items. Bringing them back is free.</p>
         <h3>New homes in v5.2</h3>
         <p><b>Star Point House</b> is a waterfront villa with room for a full rooftop gym. Hold Y at the front doors to enter. Head upstairs and the glass door opens as you approach.</p>
         <p><b>Little Cuba Upstairs</b> comes with a computer the previous tenant left behind. Take the courtyard stairs to the south apartment and hold Y at the upstairs door.</p>
@@ -453,7 +456,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
       <li><figure><a class="shot" href="img/0d-phone-app-tab-homes.jpg" data-w="1280" data-h="720"><img src="img/0d-phone-app-tab-homes-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The Homes tab in the app: Garages, 22 listed, and Homes, 9 listed."></a><figcaption>An earlier Homes tab, before the Belville listing.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/09-phone-app-home-page.jpg" data-w="512" data-h="1024"><img src="img/09-phone-app-home-page-480.jpg" width="240" height="480" loading="lazy" decoding="async" alt="Key Lento House's page in the app after buying: its photo, the buttons Make it your main home and Customize."></a><figcaption>Key Lento House in the app, once it is yours. Previous owner: unavailable for comment.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/08-phone-app-customize-home.jpg" data-w="512" data-h="1024"><img src="img/08-phone-app-customize-home-480.jpg" width="240" height="480" loading="lazy" decoding="async" alt="A home's Customize page with a fridge at $1,800 and a kettlebell at $1,200."></a><figcaption>A home's Customize page: a fridge at $1,800, a kettlebell at $1,200.</figcaption></figure></li>
-      <li><figure><a class="shot" href="img/0b-phone-app-condo-customize.jpg" data-w="512" data-h="1024"><img src="img/0b-phone-app-condo-customize-480.jpg" width="240" height="480" loading="lazy" decoding="async" alt="The condo's Customize page offering a treadmill and a TV, with the kettlebells installed."></a><figcaption>An earlier condo gym. The v6.5 condo offers mid-range equipment.</figcaption></figure></li>
+      <li><figure><a class="shot" href="img/0b-phone-app-condo-customize.jpg" data-w="512" data-h="1024"><img src="img/0b-phone-app-condo-customize-480.jpg" width="240" height="480" loading="lazy" decoding="async" alt="The condo's Customize page offering a treadmill and a TV, with the kettlebells installed."></a><figcaption>An earlier condo gym. The condo now offers mid-range equipment.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/40-homes-condo-living-room.jpg" data-w="1280" data-h="720"><img src="img/40-homes-condo-living-room-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The condo's living room with a rug, a palm and the Leave prompt."></a><figcaption>The condo's living room on arrival: rug, palm, the way out.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/45-homes-penthouse-living-area.jpg" data-w="1280" data-h="720"><img src="img/45-homes-penthouse-living-area-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The penthouse's main room with columns, a dining table and a sea view."></a><figcaption>The penthouse: columns, a dining table and the sea.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/46-homes-penthouse-bed.jpg" data-w="1280" data-h="720"><img src="img/46-homes-penthouse-bed-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The penthouse bed and sofa area with the Leave prompt."></a><figcaption>The penthouse bed. Sleep in it and the game saves.</figcaption></figure></li>
@@ -539,7 +542,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Businesses ============ -->
 <section id="businesses" aria-labelledby="biz-h">
   <div class="wrap">
-    <p class="kicker">Tab 3 of 7 · Businesses</p>
+    <p class="kicker">Tab 3 of 8 · Businesses</p>
     <h2 id="biz-h">Fourteen businesses and the company that sold them to you.</h2>
     <div class="cols">
       <div class="copy">
@@ -595,7 +598,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Drugs ============ -->
 <section id="drugs" aria-labelledby="drugs-h">
   <div class="wrap">
-    <p class="kicker">Tab 4 of 7 · Drugs</p>
+    <p class="kicker">Tab 4 of 8 · Drugs</p>
     <h2 id="drugs-h">Seven operations. Sold only to established business owners.</h2>
     <div class="cols">
       <div class="copy">
@@ -647,7 +650,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Bribes ============ -->
 <section id="bribes" aria-labelledby="bribes-h">
   <div class="wrap">
-    <p class="kicker">Tab 5 of 7 · Bribes</p>
+    <p class="kicker">Tab 5 of 8 · Bribes</p>
     <h2 id="bribes-h">The law, priced by the star and by the metre.</h2>
 
     <figure class="banner"><a class="shot" href="img/7d-bribes-clear-the-road-from-above.jpg" data-w="1280" data-h="720"><img src="img/7d-bribes-clear-the-road-from-above.jpg" srcset="img/7d-bribes-clear-the-road-from-above-480.jpg 480w, img/7d-bribes-clear-the-road-from-above.jpg 1280w" sizes="(max-width:1180px) 100vw, 1132px" width="1280" height="720" loading="lazy" decoding="async" alt="Clear the road seen from above: police vans block a cross street and the traffic waits behind them."></a><figcaption>Clear the road, from above. The cross traffic waits behind police vans. You do not wait for anyone.</figcaption></figure>
@@ -663,7 +666,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
         <p>You must clear your wanted level before you can buy the look-away. Even corruption has a queue.</p>
         <h4>Clear the road</h4>
         <p>Mark a point on the map. PandaMart charges $5,000 plus $10 a metre to it, rounded to $500, never more than $60,000. The marker must be at least 100 m away. For shorter trips, sit in traffic like everyone else.</p>
-        <p>Traffic is taken off your road. Police vehicles close up to 8 side streets on the way, an officer standing by each: riot vans, or the game's own patrol cars when some are within 800 m. The police ignore you until you get there. When you arrive, the vans, the cars and the officers are gone, as if nothing happened. Officially, nothing did.</p>
+        <p>Police can staff up to 20 posts along your route. Patrols hold their corners as you approach, and reserve units check your return lane during U-turns. Coverage varies by street. The police ignore you until you get there. When you arrive, the vans, the cars and the officers leave, as if nothing happened. Officially, nothing did.</p>
         <p>&ldquo;The road to your marker is clear.&rdquo; shows when it starts, and &ldquo;The road is open again.&rdquo; when you arrive, remove the marker or run out of time: about a minute, plus a minute for every 600 m, 10 minutes at most. Public roads, privately cleared.</p>
         <p>Bribes are not offered during a mission. Some jobs you still have to do yourself.</p>
         <p class="small"><b>Fine print.</b> The look-away and the cleared road both end when you load a save. Neither is saved. Nothing about these arrangements is written down, and that is the service. The road is priced by the straight line to your marker, not by the length of the roads, and side streets are closed along that line, so where it leaves the roads, fewer are closed. Moving traffic is cleared. Parked cars stay where they are.</p>
@@ -721,7 +724,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Guards ============ -->
 <section id="guards" aria-labelledby="guards-h">
   <div class="wrap">
-    <p class="kicker">Tab 6 of 7 · Guards</p>
+    <p class="kicker">Tab 6 of 8 · Guards</p>
     <h2 id="guards-h">Loyalty, billed at midnight.</h2>
     <div class="cols">
       <div class="copy">
@@ -766,6 +769,50 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
   </div>
 </section>
 
+<!-- ============ Services ============ -->
+<section id="services" aria-labelledby="services-h">
+  <div class="wrap">
+    <p class="kicker">Tab 7 of 8 · Services · New in v6.6</p>
+    <h2 id="services-h">We make house calls.</h2>
+    <div class="cols">
+      <div class="copy">
+        <p class="lede">From Vehicles, press <b>LB</b> once for Pets and twice for Services. The chauffeur is easier to train.</p>
+        <h3>Private transport</h3>
+        <p>Set a waypoint, then call a chauffeur from the roadside or a helicopter from open ground. For a flight, pick a destination at least 100 m away. Follow the pickup marker and hold <b>Y</b> to board.</p>
+        <h3>Medical cover</h3>
+        <p>Pick a property you own under Homes and choose <b>Make it your main home</b>. Open <b>Services → Medical cover</b> and buy PandaMed Platinum.</p>
+        <p>Take fresh damage on foot at 35% health or less and up to six armed medics can come for you by helicopter or armored truck. The truck can push through traffic and back out of a blocked lane.</p>
+        <p>After a truck drop-off at your front door, wait a few seconds to go inside. Walk away to stay outdoors.</p>
+        <p>If you see <b>Meet the armored truck outside</b>, leave the building. You have <b>45 seconds from ground dispatch</b> to board. A blocked route or another ride can prevent pickup. Your wanted level can follow you home.</p>
+        <h3>Arms &amp; Atelier</h3>
+        <p>Stand near a road on foot and choose <b>Services → Arms dealer → Call dealer</b>. When the truck parks, hold <b>Y</b> at the driver's window. Browse weapons, ammunition, suit jackets, trousers and watches. Press <b>A</b> to review the order before you confirm.</p>
+        <p class="small">If the truck can't park, try another street. If you're unsure an order went through, check your inventory and balance before you try again.</p>
+      </div>
+      <div class="prices">
+        <table>
+          <caption>Services at the default prices</caption>
+          <tr><th scope="row">Chauffeur</th><td>No charge</td></tr>
+          <tr><th scope="row">Helicopter pickup</th><td>No charge</td></tr>
+          <tr><th scope="row">PandaMed Platinum <span>one-time payment</span></th><td>$500,000</td></tr>
+          <tr><th scope="row">Arms &amp; Atelier <span><a href="#numbers">Set your own prices</a></span></th><td>Per order</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Pets ============ -->
+<section id="pets" aria-labelledby="pets-h">
+  <div class="wrap">
+    <p class="kicker">Tab 8 of 8 · Pets</p>
+    <h2 id="pets-h">The tiger needs a bigger place.</h2>
+    <div class="copy">
+      <p class="lede">Choose a companion in the Pets tab and select its home. Cats and dogs can move into any regular home. Other animals need an upper or luxury home.</p>
+      <p>The catalog has 32 pet portraits. Some of our animals declined to sit for one.</p>
+    </div>
+  </div>
+</section>
+
 <!-- ============ Your numbers ============ -->
 <section id="numbers" aria-labelledby="numbers-h">
   <div class="wrap">
@@ -776,7 +823,8 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
         <p class="lede">PandaMart's numbers live in one file, pandamart.ini, in the mods folder beside the DLL. You may edit it.</p>
         <p>Close the game before editing the file. Under <code>[vehicles]</code>, use plain model names such as <code>bmx = 1234</code> or <code>mammatus = 7654</code>. Prices are whole dollars from 0 to 1,000,000,000. Use <code>default</code> to restore a model's regular price.</p>
         <p>Under <code>[garages]</code>, <code>northern_airfield = 1500000</code> sets the hangar price. You can also adjust business earnings, staff wages and other settings.</p>
-        <p>Keeping a custom file? PandaMart uses defaults for missing settings. To change the prices of the two new homes, add <code>star_point_house = 1650000</code> and <code>little_cuba_upstairs = 65000</code> under <code>[homes]</code> and adjust the amounts.</p>
+        <p>For Arms &amp; Atelier, copy <code>[dealer]</code> and its entries from the v6.6 ZIP into your file. Each price covers one order. Use <code>0</code> for a free order or <code>default</code> to restore its price. The one-time PandaMed price is <code>pandamed_platinum = 500000</code> under <code>[insurance]</code>.</p>
+        <p>Keeping a custom file? PandaMart uses defaults for missing settings. To change prices for Star Point House and Little Cuba Upstairs, add <code>star_point_house = 1650000</code> and <code>little_cuba_upstairs = 65000</code> under <code>[homes]</code> and adjust the amounts.</p>
         <p>To set your own prices for the v5.1 yards, copy the entries starting with <code>westline_warehouse_</code> and <code>northwood_sawmill_</code> from the ZIP into the matching <code>[operations]</code> and <code>[operation_upgrades]</code> sections of your file.</p>
         <p class="small">The prices on this page are defaults. Changes take effect at the next launch. Keep your settings file when you update.</p>
       </div>
@@ -789,34 +837,38 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 <!-- ============ Download ============ -->
 <section id="download" aria-labelledby="download-h">
   <div class="wrap">
-    <p class="kicker">Offline story mode</p>
-    <h2 id="download-h">Download PandaMart v6.5</h2>
+    <p class="kicker">Windows · Offline story mode</p>
+    <h2 id="download-h">Download PandaMart v6.6</h2>
     <div class="cols">
       <div class="copy">
-        <p class="lede"><a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip">Full install ZIP</a> or <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll">DLL only (v6.5 catalog required)</a></p>
+        <p class="lede"><a href="https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip">Full install ZIP</a> or <a href="https://github.com/Leering/PandaMart/releases/download/v6.6/phonemod-v6.6.dll">DLL only (v6.5 catalog required)</a></p>
         <p><b>Enable only one PandaMart DLL.</b> Two versions running together can hide the map markers. The old ready-to-run edition already includes PandaMart. Use a separate stock VODKA install for the DLL.</p>
         <h3>New players</h3>
-        <p>Close the game and back up your saves. Enable Native mods in stock <a href="https://github.com/skuza-oss/vodka">VODKA</a>. Extract <code>PandaMart-v6.5.zip</code> and copy its <code>mods</code> folder into the folder containing <code>vodka.exe</code>. Merge the folders if asked.</p>
-        <p>Check that <code>phonemod-v6.5.dll</code> is enabled in Mods. Start story mode, open your phone and press A on the PandaMart icon. Without VISE you can also press Y on the phone home screen.</p>
+        <p>Close the game and back up your saves. Enable Native mods in stock <a href="https://github.com/skuza-oss/vodka">VODKA</a>. Extract <code>PandaMart-v6.6.zip</code> and copy its <code>mods</code> folder into the folder containing <code>vodka.exe</code>. Merge the folders if asked.</p>
+        <p>Check that <code>phonemod-v6.6.dll</code> is enabled in Mods. Start story mode, open your phone and press A on the PandaMart icon. Without VISE you can also press Y on the phone home screen.</p>
         <h3>Updating PandaMart</h3>
         <p>Close the game. Back up your game saves, <code>phonemod-saves</code> and <code>pandamart.ini</code>. Keep your saves in place. Move older PandaMart plugins (<code>phonemod*.dll</code> or <code>phonemod.asi</code>) out of your mods folders. Leave other mods alone.</p>
-        <p>Use the full v6.5 ZIP to get all 266 catalog photos, including new pet portraits and PandaMed. Merge the extracted <code>mods</code> folder beside <code>vodka.exe</code> and replace old catalog files. Choose <b>Skip</b> for <code>pandamart.ini</code> to keep <a href="#numbers">your custom settings</a>.</p>
-        <p>If you already have the v6.5 catalog and settings, you can copy just <code>phonemod-v6.5.dll</code> into <code>mods</code>.</p>
-        <p>Check that <code>phonemod-v6.5.dll</code> is the only PandaMart plugin enabled.</p>
+        <p><b>Already have the full v6.5 catalog?</b> Copy just <code>phonemod-v6.6.dll</code> into <code>mods</code>. The 266 catalog photos are the same.</p>
+        <p>Otherwise, extract the full v6.6 ZIP. Merge its <code>mods</code> folder beside <code>vodka.exe</code> and replace old catalog files. Choose <b>Skip</b> for <code>pandamart.ini</code> to keep <a href="#numbers">your custom settings</a>.</p>
+        <p>Check that <code>phonemod-v6.6.dll</code> is the only PandaMart plugin enabled.</p>
       </div>
       <div class="copy">
         <h3>VISE and ViceHook</h3>
         <p>Install VISE separately for both phone icons. Without VISE, use Edit furniture in a supported home and press Y or F to open Pandakea. All 662 furniture photos are in the DLL.</p>
-        <p>Standalone ViceHook is optional. We tested ACDevkit ViceHook 0.3.5 alone and with VISE 0.6.0. If a startup warning names a standalone copy, close the game and disable that copy. Keep the VISE bridge enabled.</p>
+        <p>Standalone ViceHook is optional. We tested PandaMart v6.5 with ACDevkit ViceHook 0.3.5 alone and with VISE 0.6.0. If a startup warning names a standalone copy, close the game and disable that copy. Keep the VISE bridge enabled.</p>
         <h3>Before you buy the ship</h3>
         <p><b>Cruise ship beta. No refunds.</b> Interiors and textures are incomplete. Back up your save first. See <a href="#cruise-ship">the ship guide</a> for controls and limits.</p>
         <h3>Downloads and help</h3>
-        <p>Read the <a href="https://github.com/Leering/PandaMart/releases/tag/v6.5">v6.5 release notes</a> or the <a href="https://github.com/Leering/PandaMart/blob/main/PandaMartDLL/README.txt">install guide</a> for help with saves, VISE and ViceHook. The ZIP includes the matching source. You can also <a href="https://github.com/Leering/PandaMart/tree/source">browse the source</a> and download the <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip">furniture build assets</a> for developers.</p>
+        <p>Read the <a href="https://github.com/Leering/PandaMart/releases/tag/v6.6">v6.6 release notes</a> or the <a href="https://github.com/Leering/PandaMart/blob/main/PandaMartDLL/README.txt">install guide</a> for help with saves, VISE and ViceHook. The ZIP includes the matching source. You can also <a href="https://github.com/Leering/PandaMart/tree/v6.6">browse the v6.6 source</a> and download the <a href="https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6-build-assets.zip">furniture build assets</a> for developers.</p>
         <p>You supply the game and stock VODKA. The target versions are VODKA v0.7.0 and game build 1794606036.</p>
-        <p>Previous downloads include <a href="https://github.com/Leering/PandaMart/releases/tag/v6">v6</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2.1">v5.2.1</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2">v5.2</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.1">v5.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v5">v5</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5/PandaMart-v5.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5/phonemod-v5.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4.1">v4.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4">v4</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip">v3.2</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip">v3.1</a> and <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip">v3</a>.</p>
-        <h4>SHA-256 checksums</h4>
-        <p class="small"><b>phonemod-v6.5.dll</b><br><code style="overflow-wrap:anywhere">ba013088a0b23b920ee142786d7999dda5c37a0fbfdd7f470b4dc16ed0e341a6</code></p>
-        <p class="small"><b>PandaMart-v6.5.zip</b><br><code style="overflow-wrap:anywhere">9687faf9f479347127c81c83e51ca9a21343d008fb05a99fb53953c9c5bc2b66</code></p>
+        <p>For bug reports, save a copy of <code>phonemod.log</code> before restarting and include <code>vise.log</code> from the same launch if you use VISE. Remove personal details before sharing.</p>
+        <h4>Previous downloads</h4>
+        <p><a href="https://github.com/Leering/PandaMart/releases/tag/v6.5">v6.5 release notes</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip">Full ZIP</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll">DLL</a> · <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v6.5.zip">Source</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip">Build assets</a></p>
+        <p>Earlier releases include <a href="https://github.com/Leering/PandaMart/releases/tag/v6">v6</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2.1">v5.2.1</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2">v5.2</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.1">v5.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v5">v5</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5/PandaMart-v5.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5/phonemod-v5.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4.1">v4.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4">v4</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip">v3.2</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip">v3.1</a> and <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip">v3</a>.</p>
+        <h4>v6.6 SHA-256 checksums</h4>
+        <p class="small"><b>phonemod-v6.6.dll</b><br><code style="overflow-wrap:anywhere">69a43fac6b9d34c524e85536627b7bb02847647bb728968ae90e7fbac7986e3f</code></p>
+        <p class="small"><b>PandaMart-v6.6.zip</b><br><code style="overflow-wrap:anywhere">2463e0700f2093ccdebee04a611a002aaf577022b4fa9e9882271fd4a7e20edd</code></p>
+        <p class="small"><b>PandaMart-v6.6-build-assets.zip</b><br><code style="overflow-wrap:anywhere">a79760a4e70dcffc12d933b9074c49c11c3ab64e63045465b36db28fc017985c</code></p>
       </div>
     </div>
   </div>
@@ -830,7 +882,7 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
     <p class="sub">Read in full by nobody.</p>
     <ol>
       <li>PandaMart sells to anyone with the money. If you do not have enough, nothing is taken and you are told the exact amount you are short.</li>
-      <li>All fees are final. A dismissed bodyguard leaves with his fee. No money comes back.</li>
+      <li>A dismissed bodyguard leaves with his fee. No money comes back.</li>
       <li>House staff are paid once. There is no wage. Our lawyers call this a one-time arrangement, and they bill us monthly.</li>
       <li>Your businesses, operations, stash, fixtures, staff, guards, yacht crew and cruise ship are recorded in a file kept beside your saves. Copy it with your saves. If you do not, they are gone, and PandaMart will not remember you either.</li>
       <li>Keep your game saves and your phonemod-saves folder together. PandaMart uses phonemod-saves to restore the Belville deed and BuckMe balances above $400,000.</li>
@@ -868,6 +920,9 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
       <li>Seven Empire operations with outdoor loading yards at Westline Warehouse and Northwood Sawmill.</li>
       <li>Bribes: clear your wanted level, have the police look away for 5 minutes, or have the road to a map marker cleared of traffic, with police closing the side streets.</li>
       <li>Up to three bodyguards with daily wages.</li>
+      <li>The <a href="#services">Services tab</a> for private transport, PandaMed Platinum and the Arms &amp; Atelier truck.</li>
+      <li>Companions under <a href="#pets">Pets</a> and 662 photographed items in the Pandakea furniture catalog.</li>
+      <li>Changes to shared balances, partial refunds and movement on the cruise ship.</li>
       <li>A file, pandamart.ini, with PandaMart's prices, takings, drug prices, wages, bribes and the times of sleeping, eating and working out. Without the file, PandaMart uses its own numbers.</li>
     </ul>
 
@@ -886,8 +941,11 @@ h4{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
       <li>Request a yacht from land. Asked for from a boat at sea, it arrives but is not treated as yours.</li>
       <li>Bodyguards: three at most, with no body armour. They wait outside interiors, and ashore while you are on the water.</li>
       <li>If a BuckMe deposit fails, takings wait at the business up to its storage limit.</li>
-      <li>The police look-away and Clear the road end when you load a save. Clear the road is priced by straight-line distance, clears moving traffic only (parked cars stay) and closes up to 8 side streets along that straight line.</li>
+      <li>The police look-away and Clear the road end when you load a save. Clear the road is priced by straight-line distance, clears moving traffic only (parked cars stay) and can staff up to 20 posts along the route.</li>
     </ul>
+
+    <h3>Credits and licences</h3>
+    <p>PandaMart uses code from <a href="https://github.com/skuza-oss/vodka">VODKA</a>, larp and VIctory. The wardrobe interface draws on <a href="https://github.com/letilav0/VISE">VISE</a> and its catalog derives from <a href="https://github.com/ACDevkit/Kerosene">Kerosene</a>. See the <a href="https://github.com/Leering/PandaMart/blob/main/PandaMartDLL/NOTICE.txt">full credits and licence notices</a>.</p>
 
     <h3>Install</h3>
     <p>See <a href="#download">the install and update steps</a>. The full ZIP includes a guide to older saves and troubleshooting.</p>
