@@ -1,4 +1,4 @@
-PandaMart v6.8
+PandaMart v7
 Windows, offline story mode only
 For stock VODKA with game build 1794606036
 
@@ -11,10 +11,10 @@ the shader heap setting if needed.
 
 1. Close the game and back up your saves.
 2. Enable Native mods in VODKA.
-3. Extract PandaMart-v6.8.zip.
+3. Extract PandaMart-v7.zip.
 4. Copy its mods folder into the folder containing vodka.exe.
    Merge the folders if prompted.
-5. Enable phonemod-v6.8.dll in VODKA's Mods tab.
+5. Enable phonemod-v7.dll in VODKA's Mods tab.
 6. Start story mode and open the phone.
 7. Highlight PandaMart and press A.
 
@@ -28,17 +28,17 @@ Updating PandaMart
    mods\pandamart.ini. Leave the matching saves in place.
 2. Move older PandaMart plugins such as phonemod*.dll and phonemod.asi
    out of your mods folders. Leave other mods alone.
-3. If you have the full v6.5, v6.6 or v6.7 catalog, copy just
-   phonemod-v6.8.dll into mods beside vodka.exe.
-   Otherwise, extract PandaMart-v6.8.zip and merge its mods folder
+3. If you have the full v6.5 through v6.8 catalog, copy just
+   phonemod-v7.dll into mods beside vodka.exe.
+   Otherwise, extract PandaMart-v7.zip and merge its mods folder
    beside vodka.exe. Replace the catalog files. Skip pandamart.ini
    to keep your settings. Missing prices use the new defaults.
-4. Enable only phonemod-v6.8.dll for PandaMart. Two copies can hide
+4. Enable only phonemod-v7.dll for PandaMart. Two copies can hide
    map markers and interfere with the phone.
 
 Check these paths in the folder containing vodka.exe.
 
-    mods\phonemod-v6.8.dll
+    mods\phonemod-v7.dll
     mods\pandamart.ini
     mods\catalog\
 
@@ -46,19 +46,23 @@ The full ZIP includes the same 266 external photos as v6.5, including
 32 pet portraits and one PandaMed picture. Some pets have no portrait.
 The DLL contains all 662 Pandakea furniture photos.
 
-Changes in v6.8
+Changes in v7
 
-Several clients reported that the ship was moving in installments.
-Accounting has agreed to let the captain handle departures.
+The captain is in charge of the ship. Your legs report to you.
+
+On equipped decks, the game handles walking, sprinting and turning.
+The floor travels with you. The lift waits for your footing to settle
+before moving. The captain checks the depth below and ahead before
+coasting between waves. If the moving floors are unavailable, the
+previous walking controls stay on. Reaching a wall or the edge
+of a mapped walkway can also switch you back for the rest of that
+boarding.
+
+Included from v6.8
 
 The hull, decks and crew move together more smoothly when the game
 skips an update. If the ship stalls while you are far from the helm,
 the captain can resume the trip after checking for clear water.
-
-The ship is still in beta. Occasional jolts remain possible. In tests
-of experimental walking controls, the player sometimes dipped or rose
-after a transfer near the theater or an elevator. This release keeps
-the existing walking controls.
 
 Included from v6.7
 
@@ -132,7 +136,7 @@ Prices and language
 Close the game before editing settings. Copy entries from the new
 mods\pandamart.ini into the matching sections of your file. Furniture
 prices are under [furniture]. For dealer prices, copy the [dealer]
-section from the v6.8 ZIP. Each price covers one order. Use 0 for a
+section from the v7 ZIP. Each price covers one order. Use 0 for a
 free order or default to restore its price.
 
 To change the one-time medical price, edit this entry.
@@ -162,7 +166,12 @@ Cruise ship beta
 
 Back up your save before buying. No refunds. Some interiors, textures
 and routes are unfinished. Expect gaps, dark rooms and uneven movement
-on some turns. Choose Go ashore for the Dalton Island jetties.
+on some turns. Sailing can briefly pause near the pool.
+Choose Go ashore for the Dalton Island jetties.
+
+To keep the previous walking controls, add this line to
+mods\phonemod.ini beside the DLL and restart the game.
+PHONEMOD_CRUISE_NATIVE_WALK=0
 
 Troubleshooting
 
@@ -188,14 +197,14 @@ Source, licences and checksums
 
 Players only need the mods folder. The full ZIP also includes
 source.zip, NOTICE.txt, licence files and SHA256SUMS.txt. Browse the
-source at https://github.com/Leering/PandaMart/tree/v6.8
+source at https://github.com/Leering/PandaMart/tree/v7
 Check downloads against the SHA-256 digests on the release page.
-https://github.com/Leering/PandaMart/releases/tag/v6.8
+https://github.com/Leering/PandaMart/releases/tag/v7
 
 To rebuild the Windows DLL with all furniture photos, install Rust via
 rustup, Visual Studio Build Tools with the x64 C++ workload and the
 Windows SDK. Extract source.zip. In the folder containing the root
-Cargo.toml, extract PandaMart-v6.8-build-assets.zip so you have
+Cargo.toml, extract PandaMart-v7-build-assets.zip so you have
 build-assets\pandakea\manifest.csv and 00.png through 661.png.
 Open PowerShell there and run
 
