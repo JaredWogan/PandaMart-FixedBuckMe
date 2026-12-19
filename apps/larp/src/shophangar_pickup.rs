@@ -3,6 +3,7 @@
 
 use super::{HEADING, PAD, contains};
 use crate::modaddr::Addr;
+use crate::shop::registration::Tracker;
 use crate::{modsave, shoprooms as rooms, shopvalet};
 use larp_hle::settings::shop as menu;
 use rooms::{air, call, lottest, place, unplace};
@@ -85,6 +86,17 @@ struct Delivery {
     model: u64,
     entity: Entity,
     release_at: Option<u64>,
+    tracker: Option<(u64, Tracker)>,
+}
+
+impl Delivery {
+    fn tracker_due(&mut self, now: u64) -> Option<&mut Tracker> {
+        self.release_at?;
+        let (next, tracker) = self.tracker.as_mut()?;
+        if now < *next { return None; }
+        *next = now + 1500;
+        Some(tracker)
+    }
 }
 
 struct Dispatch {
@@ -229,19 +241,36 @@ unsafe fn empty(image: usize, [a, b]: Entity) -> bool {
     }
 }
 
-// Only relinquish our own temporary mission hold. Never delete, move or
-// recall the aircraft. Keep the original handle for repeat request checks.
-unsafe fn release_due(image: usize, out: &mut [Delivery], now: u64) {
-    for item in out.iter_mut().filter(|d| d.release_at.is_some_and(|t| t <= now)) {
-        item.release_at = None;
+// Aircraft have no garage GUID. Check only a successful pickup from this
+// save's own creation task, while we still hold that exact aircraft. After
+// release keep its handle solely to prevent duplicate requests.
+unsafe fn maintain(image: usize, generation: u64, out: &mut [Delivery], now: u64) {
+    for item in out {
+        let release = item.release_at.is_some_and(|at| now >= at);
+        let (entity, model, spec) = (item.entity, item.model, item.spec);
+        let check = item.tracker_due(now);
+        if check.is_none() && !release {
+            continue;
+        }
         unsafe {
-            if !matches_model(image, item.entity, item.model) {
+            if !matches_model(image, entity, model) {
+                item.release_at = None;
+                continue;
+            }
+            if let Some(tracker) = check
+                && contains(spec) && modsave::ready() && modsave::generation() == generation
+                && let Some((old, new)) = tracker.check_vehicle(image, entity)
+            {
+                tracing::info!("hangar: tracker {:x}:{:x} spec {spec:08x} {old:08x} -> {new:08x}", entity[0], entity[1]);
+            }
+            if !release {
                 continue;
             }
             if !empty(image, item.entity) {
                 item.release_at = Some(now + 5000);
                 continue;
             }
+            item.release_at = None;
             let mut release = item.entity;
             call(image + VEHICLE_RELEASE, &[release.as_mut_ptr() as u64]);
         }
@@ -283,7 +312,7 @@ pub(in crate::shoprooms) unsafe fn tick(image: usize, native: usize, me: Entity,
     if !modsave::ready() {
         return;
     }
-    unsafe { release_due(image, &mut d.out, now) };
+    unsafe { maintain(image, d.generation, &mut d.out, now) };
     let Some(mut job) = d.pending.take() else { return };
     let (spec, model) = (job.spec, job.model);
     // SAFETY: the maker polls its own pinned task in the same world only.
@@ -353,8 +382,12 @@ unsafe fn advance(image: usize, native: usize, me: Entity, now: u64, job: &mut J
                 if status != 5 || !matches_model(image, e, model) {
                     return Err(UNAVAILABLE);
                 }
-                out.push(Delivery { spec, model, entity: e, release_at: Some(now + 60_000) });
-                deliver(image, spec, e, *ground)?;
+                let delivered = deliver(image, spec, e, *ground);
+                out.push(Delivery {
+                    spec, model, entity: e, release_at: Some(now + 60_000),
+                    tracker: delivered.is_ok().then(|| (now, Tracker::default())),
+                });
+                delivered?;
                 shopvalet::collect(modsave::generation(), crate::shopmap::Collection::Aircraft, e, model);
                 return Ok(true);
             }
@@ -373,11 +406,23 @@ mod tests {
         d.queue(1, 11).unwrap();
         assert_eq!(d.queue(1, 11), Err(BUSY));
         assert_eq!(d.queue(2, 22), Err(BUSY));
-        d.out.push(Delivery { spec: 3, model: 33, entity: [1, 2], release_at: Some(60_000) });
+        d.out.push(Delivery { spec: 3, model: 33, entity: [1, 2], release_at: Some(60_000), tracker: Some((0, Tracker::default())) });
         d.sync(1);
         assert_eq!(d.pending.as_ref().unwrap().spec, 1);
         d.sync(2);
         assert!(d.pending.is_none() && d.out.is_empty());
+    }
+
+    #[test]
+    fn only_successful_held_aircraft_have_tracker_checks() {
+        let mut aircraft = Delivery { spec: 3, model: 33, entity: [1, 2], release_at: Some(60_000), tracker: None };
+        assert!(aircraft.tracker_due(0).is_none());
+        aircraft.tracker = Some((0, Tracker::default()));
+        assert!(aircraft.tracker_due(0).is_some());
+        assert!(aircraft.tracker_due(1499).is_none());
+        assert!(aircraft.tracker_due(1500).is_some());
+        aircraft.release_at = None;
+        assert!(aircraft.tracker_due(60_000).is_none());
     }
 
     #[test]

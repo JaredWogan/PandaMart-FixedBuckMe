@@ -16,7 +16,17 @@ const SET_STOLEN: Addr = Addr(0x4a9_3af0);
 const ITEM_IN_SLOT: Addr = Addr(0x4a8_2780);
 const REMOVE_MOD_ITEM: Addr = Addr(0x4a8_cf40);
 const TRACKER_SLOT: u32 = super::joaat(b"tracker");
-const ADVANCED_TRACKER: u32 = super::joaat(b"advanced_tracker");
+// Five tiers recognized by the game, plus the aircraft item observed in
+// this same slot on the Jet, Nimbus and Shamal. Never remove a slot hash,
+// an unknown return value or another component from the installed list.
+const TRACKER_ITEMS: [u32; 6] = [
+    super::joaat(b"basic_tracker"),
+    super::joaat(b"integrated_tracker"),
+    super::joaat(b"advanced_tracker"),
+    0x2147_f71c, // tier four
+    super::joaat(b"military_tracker"),
+    super::joaat(b"aircraft_tracker"),
+];
 static PURCHASES: AtomicU64 = AtomicU64::new(0);
 
 type Guid = [u32; 4];
@@ -138,12 +148,14 @@ fn upgrade(mut data: Data, personal: bool) -> Option<Data> {
 
 // Euroform refused the purchased Itali RSX even with a good serial and
 // IS_VEHICLE_STOLEN false. Its stock build still carried ADVANCED_TRACKER.
-// Check the slot on each delivery poll, since a factory preset (D10) can
-// restore the item after the first pass. Never strip a different upgrade.
+// Presets can restore a tracker on the same handle. Removal is asynchronous,
+// so a same-frame read may still see it. Recheck after streaming and back
+// off retries on the same item until the slot actually clears.
 #[derive(Default)]
 pub(crate) struct Tracker {
-    last: Option<u32>,
-    attempts: u8,
+    pending: u32,
+    retry_at: u64,
+    delay: u64,
 }
 
 impl Tracker {
@@ -152,24 +164,37 @@ impl Tracker {
         let (get, remove) = (image + ITEM_IN_SLOT, image + REMOVE_MOD_ITEM);
         if get == 0 || remove == 0 { return None; }
         // Getter takes the slot hash. Removal takes the exact item.
-        unsafe {
-            self.check(
+        let pending = self.pending;
+        let result = unsafe {
+            self.check(super::now_ms(),
                 || call(get, &[h[0], h[1], u64::from(TRACKER_SLOT)])[0] as u32,
                 |id| { call(remove, &[h[0], h[1], u64::from(id)]); },
             )
+        };
+        if pending != 0 && self.pending == 0 && result.is_none() {
+            tracing::info!("shop registration: confirmed empty tracker slot {:x}:{:x} after {pending:08x}", h[0], h[1]);
         }
+        result
     }
 
-    fn check(&mut self, read: impl Fn() -> u32, remove: impl FnOnce(u32)) -> Option<(u32, u32)> {
+    fn check(&mut self, now: u64, read: impl Fn() -> u32, remove: impl FnOnce(u32)) -> Option<(u32, u32)> {
         let before = read();
-        let changed = self.last.replace(before) != Some(before);
-        if before != ADVANCED_TRACKER || !changed || self.attempts >= 2 {
+        if before == 0 {
+            *self = Self::default();
             return None;
         }
-        self.attempts += 1;
+        if !TRACKER_ITEMS.contains(&before) || (self.pending == before && now < self.retry_at) {
+            return None;
+        }
         remove(before);
         let after = read();
-        self.last = Some(after);
+        if after == 0 {
+            *self = Self::default();
+        } else {
+            self.delay = if self.pending == before { (2 * self.delay).min(60_000) } else { 3_000 };
+            self.pending = before;
+            self.retry_at = now.saturating_add(self.delay);
+        }
         Some((before, after))
     }
 }
@@ -340,7 +365,7 @@ impl Watch {
     pub(crate) unsafe fn live(&mut self, image: usize, generation: u64, inv: u32, h: [u64; 2], item: Guid, model: u64, defer_tracker: bool) {
         let mut matches = self.cars.iter().filter(|p| p.tied(item, model));
         let Some(&car) = matches.next() else { return };
-        if matches.next().is_some() || inv != self.inventory || [IS_STOLEN, SET_OWNED, SET_STOLEN].iter().any(|&a| image + a == 0) {
+        if matches.next().is_some() || inv != self.inventory {
             return;
         }
         // SAFETY: current matching inventory item, model, serial and handle.
@@ -361,6 +386,9 @@ impl Watch {
             });
             if !defer_tracker && let Some((old, new)) = self.live[i].3.check_vehicle(image, h) {
                 tracing::info!("shop registration: tracker {:08x}:{:08x} spec {:08x} {old:08x} -> {new:08x}", g[2], g[3], car.item.id);
+            }
+            if [IS_STOLEN, SET_OWNED, SET_STOLEN].iter().any(|&a| image + a == 0) {
+                return;
             }
             let before = call(image + IS_STOLEN, &h)[0] & 0xff != 0;
             if !before && seen.is_some() {
@@ -440,27 +468,39 @@ mod tests {
     }
 
     #[test]
-    fn only_the_advanced_tracker_is_removed_and_rechecked() {
+    fn remove_only_confirmed_tracker_items_even_after_repeated_preset_changes() {
         use std::cell::Cell;
         assert_eq!(TRACKER_SLOT, 0x8c57_0222);
-        assert_eq!(ADVANCED_TRACKER, 0xbcd8_a25f);
+        assert_eq!(TRACKER_ITEMS, [0x8bc8_be8d, 0x3a40_2c7e, 0xbcd8_a25f, 0x2147_f71c, 0x6cfd_dd3e, 0x499d_ebec]);
         let mut check = Tracker::default();
-        for id in [0, u32::MAX, 0x8bc8_be8d, 0x3a40_2c7e, 0x2147_f71c, 0x6cfd_dd3e, 0x499d_ebec] {
-            assert_eq!(check.check(|| id, |_| panic!("unrelated item")), None);
+        for id in [0, u32::MAX, TRACKER_SLOT, super::super::joaat(b"nitrous_boost_basic"), 0x1234_5678] {
+            assert_eq!(check.check(0, || id, |_| panic!("unrelated item")), None);
         }
-        let slot = Cell::new(ADVANCED_TRACKER);
-        for _ in 0..2 {
-            slot.set(ADVANCED_TRACKER); // initial spawn, then a factory preset
-            assert_eq!(check.check(|| slot.get(), |id| {
-                assert_eq!(id, ADVANCED_TRACKER);
+        let slot = Cell::new(0);
+        for tracker in TRACKER_ITEMS.into_iter().cycle().take(12) {
+            slot.set(tracker);
+            assert_eq!(check.check(0, || slot.get(), |id| {
+                assert_eq!(id, tracker);
                 slot.set(0);
-            }), Some((ADVANCED_TRACKER, 0)));
-            assert_eq!(check.check(|| slot.get(), |_| panic!("already clear")), None);
+            }), Some((tracker, 0)));
+            assert_eq!(check.check(0, || slot.get(), |_| panic!("already clear")), None);
         }
-        assert_eq!(check.check(|| ADVANCED_TRACKER, |_| panic!("repeated writes")), None);
-        let mut refused = Tracker::default();
-        assert_eq!(refused.check(|| ADVANCED_TRACKER, |_| {}), Some((ADVANCED_TRACKER, ADVANCED_TRACKER)));
-        assert_eq!(refused.check(|| ADVANCED_TRACKER, |_| panic!("unchanged slot")), None);
+    }
+
+    #[test]
+    fn delayed_removal_does_not_repeat_writes_or_ignore_a_restored_tracker() {
+        let mut check = Tracker::default();
+        let id = 0xbcd8_a25f;
+        let requested = Some((id, id));
+        assert_eq!(check.check(0, || id, |_| {}), requested);
+        assert_eq!(check.check(1500, || id, |_| panic!("still settling")), None);
+        assert_eq!(check.check(3000, || id, |_| {}), requested);
+        assert_eq!(check.check(6000, || id, |_| panic!("retry too soon")), None);
+        assert_eq!(check.check(9000, || id, |_| {}), requested);
+        assert_eq!(check.check(10500, || 0, |_| panic!("already gone")), None);
+        assert_eq!(check.check(12000, || id, |_| {}), requested);
+        let aircraft = 0x499d_ebec;
+        assert_eq!(check.check(13500, || aircraft, |item| assert_eq!(item, aircraft)), Some((aircraft, aircraft)));
     }
 
     #[test]

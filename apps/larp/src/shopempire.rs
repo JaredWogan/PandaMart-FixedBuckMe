@@ -55,7 +55,7 @@ use larp_hle::settings::shop as menu;
 
 use crate::shop::call;
 use crate::shopconfig::{self as cfg, K};
-use crate::shopmoney::{Ask, money};
+use crate::shopmoney::{Ask, daily, money, vault};
 use crate::shopprompt::Source;
 
 // ---------------------------------------------------------------------------
@@ -361,6 +361,12 @@ struct Job {
     what: Pending,
 }
 
+enum Transfer {
+    Idle,
+    Pending(vault::Receipt),
+    Held,
+}
+
 /// The empire's numbers (kept per save) and its run-time state.
 struct Empire {
     ops: [OpState; OPS.len()],
@@ -376,6 +382,7 @@ struct Empire {
     /// stays here until its courier reaches the safe, even across loads.
     island_pending: [i64; OPS.len()],
     island_safe: i64,
+    transfer: Transfer,
     // Not kept:
     /// Scaled minutes not yet given to production (a test's fast clock).
     scaled_carry: f64,
@@ -459,6 +466,7 @@ impl Empire {
             owed: 0,
             island_pending: [0; OPS.len()],
             island_safe: 0,
+            transfer: Transfer::Idle,
             scaled_carry: 0.0,
             job: None,
             goods: [0; OPS.len()],
@@ -503,6 +511,7 @@ impl Empire {
         self.owed = 0;
         self.island_pending = [0; OPS.len()];
         self.island_safe = 0;
+        self.transfer = Transfer::Idle;
         self.scaled_carry = 0.0;
         self.job = None;
         self.bag = None;
@@ -599,9 +608,38 @@ impl Empire {
             return None;
         }
         let (paid, after) = credit()?;
-        debug_assert!(i64::from(paid) <= due);
+        if paid == 0 || i64::from(paid) > due { return None; }
         self.island_safe -= i64::from(paid);
         Some((paid, after))
+    }
+
+    fn settle(&mut self, result: daily::Result) -> Option<String> {
+        let Transfer::Pending(r) = &self.transfer else { return None };
+        let (amount, destination) = (r.amount, r.destination());
+        let text = match result {
+            daily::Result::Waiting => return None,
+            daily::Result::Credited(paid) if self.withdraw_from_island(i64::from(amount), || Some((paid, ()))).is_some() => {
+                self.transfer = Transfer::Idle;
+                tracing::info!("island safe: collected {paid} of {amount} into {destination}");
+                let mut line = format!("{} paid into {destination}.", money(i64::from(paid)));
+                if self.island_safe > 0 { line.push_str(" Collect the rest later."); }
+                line
+            }
+            daily::Result::Refused => {
+                self.transfer = Transfer::Idle;
+                tracing::warn!("island safe: native deposit refused, cash retained");
+                "Deposit refused. Cash stays in the vault.".into()
+            }
+            _ => {
+                if let Transfer::Pending(r) = &mut self.transfer {
+                    if r.held { return None; }
+                    r.held = true;
+                }
+                tracing::warn!("island safe: deposit unconfirmed, repeat collection blocked");
+                vault::HELD.into()
+            }
+        };
+        Some(text)
     }
 
     fn anything(&self) -> bool {
@@ -709,6 +747,11 @@ pub(crate) fn save_lines() -> Vec<String> {
     if e.island_safe > 0 {
         v.push(format!("e island safe {}", e.island_safe));
     }
+    match &e.transfer {
+        Transfer::Pending(r) => v.push(format!("e transfer {}", r.record())),
+        Transfer::Held => v.push("e transfer held".into()),
+        Transfer::Idle => {}
+    }
     for (i, amount) in e.island_pending.iter().enumerate() {
         if *amount > 0 {
             v.push(format!("e courier op {} amount {amount} # {}", i + 1, OPS[i].name));
@@ -720,6 +763,7 @@ pub(crate) fn save_lines() -> Vec<String> {
 /// The state of the save loaded (modsave): only what its lines say.
 pub(crate) fn restore(lines: &[String]) {
     let mut guard = STATE.lock().unwrap_or_else(|x| x.into_inner());
+    vault::set_busy(false);
     let Some(e) = guard.as_mut() else { return };
     e.clear();
     use crate::modsave::field;
@@ -759,6 +803,12 @@ pub(crate) fn restore(lines: &[String]) {
                     e.island_safe = safe;
                 }
             }
+            Some("transfer") => {
+                e.transfer = match (&e.transfer, vault::Receipt::parse(&w[1..])) {
+                    (Transfer::Idle, Some(r)) => Transfer::Pending(r),
+                    _ => Transfer::Held,
+                };
+            }
             Some("courier") => {
                 let Some(i) = field::<usize>(&w, "op").and_then(|n| n.checked_sub(1)).filter(|&i| i < OPS.len()) else { continue };
                 // Even a damaged file must leave a summable batch.
@@ -768,6 +818,10 @@ pub(crate) fn restore(lines: &[String]) {
             }
             _ => {}
         }
+    }
+    if let Transfer::Pending(r) = &e.transfer {
+        if i64::from(r.amount) > e.island_safe { e.transfer = Transfer::Held; }
+        else { vault::set_busy(!r.held); }
     }
     tracing::info!("empire: state restored: {}", summary(e));
     drop(guard);
@@ -821,14 +875,51 @@ pub(crate) fn island_deposit(op: usize, expected: i64, generation: u64) -> bool 
         && guard.as_mut().is_some_and(|e| e.deliver_to_island(op, expected))
 }
 
-/// Called under modsave's write guard. Validate before crediting up to
-/// `due` and deduct only the payment confirmed by deposit_business.
-pub(crate) fn island_withdraw<T>(due: i64, generation: u64, credit: impl FnOnce() -> Option<(u32, T)>) -> Option<(u32, T)> {
-    let mut guard = STATE.try_lock().ok()?;
-    if !crate::modsave::ready() || generation != crate::modsave::generation() {
-        return None;
+/// Keep the balance and any outstanding request together under the save guard.
+pub(crate) fn island_withdraw(due: i64, generation: u64,
+    credit: impl FnOnce() -> Result<vault::Payment, &'static str>) -> Result<vault::Payment, &'static str> {
+    const BUSY: &str = "Vault busy. Try again in a moment.";
+    let mut guard = STATE.try_lock().map_err(|_| BUSY)?;
+    let e = guard.as_mut().ok_or(BUSY)?;
+    if !crate::modsave::ready() || generation != crate::modsave::generation() || due <= 0 || due > e.island_safe {
+        return Err(BUSY);
     }
-    guard.as_mut()?.withdraw_from_island(due, credit)
+    match &e.transfer {
+        Transfer::Pending(r) if r.held => return Err(vault::HELD),
+        Transfer::Pending(_) => return Err(BUSY),
+        Transfer::Held => return Err(vault::HELD),
+        Transfer::Idle => {}
+    }
+    let payment = credit();
+    match &payment {
+        Ok(vault::Payment::Paid(paid, _)) => {
+            e.withdraw_from_island(due, || Some((*paid, ()))).ok_or(vault::HELD)?;
+        }
+        Ok(vault::Payment::Sent(r)) => e.transfer = Transfer::Pending(r.clone()),
+        Err(why) if *why == vault::HELD => e.transfer = Transfer::Held,
+        Err(_) => {}
+    }
+    payment
+}
+
+/// A timed out payment keeps its receipt. Recheck it at idle samples,
+/// without dispatching another bank credit or blocking phone purchases.
+pub(crate) fn island_credit_outstanding() -> bool {
+    STATE.try_lock().map_or(true, |guard| guard.as_ref().is_some_and(|e| matches!(e.transfer, Transfer::Pending(_))))
+}
+
+/// # Safety
+/// Called before the idle check, under the save sampler write guard, even
+/// when the player has left the vault or has put away the phone.
+pub(crate) unsafe fn island_settle(image: usize, inventory: u32, now: u64) -> Option<String> {
+    let mut guard = STATE.try_lock().ok()?;
+    let e = guard.as_mut()?;
+    let Transfer::Pending(r) = &e.transfer else { return None };
+    // SAFETY: the caller has checked the active world and player inventory.
+    let observed = unsafe { r.poll(image, inventory, now) };
+    let text = e.settle(observed)?;
+    vault::set_busy(false);
+    Some(text)
 }
 
 /// The operation markers follow the same gate as the phone. Only show
@@ -2011,6 +2102,34 @@ mod tests {
         assert_eq!(e.sell_for_island(), Ok(600));
         assert_eq!(e.ops[1].stock, 2);
         assert_eq!(e.island_pending, [600, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn vault_receipt_deducts_only_once_even_if_another_courier_arrives() {
+        let mut e = Empire::new();
+        let receipt = vault::Receipt::parse(&["864635288", "80000000000000000000000000000001",
+            "80000000000000000000000000000002", "9", "100", "500"]).unwrap();
+        e.island_safe = 500;
+        e.transfer = Transfer::Pending(receipt.clone());
+        e.island_pending[0] = 900;
+        assert!(e.settle(daily::Result::Waiting).is_none());
+        assert!(e.deliver_to_island(0, 900));
+        assert!(e.settle(daily::Result::Credited(300)).is_some());
+        assert!(e.settle(daily::Result::Credited(300)).is_none());
+        assert_eq!(e.island_safe, 1100);
+        e.transfer = Transfer::Pending(receipt.clone());
+        assert!(e.settle(daily::Result::Refused).is_some());
+        assert!(matches!(e.transfer, Transfer::Idle));
+        assert_eq!(e.island_safe, 1100);
+        for result in [daily::Result::Uncertain, daily::Result::Credited(501), daily::Result::Credited(0)] {
+            e.transfer = Transfer::Pending(receipt.clone());
+            assert!(e.settle(result).is_some());
+            assert!(matches!(&e.transfer, Transfer::Pending(r) if r.held));
+            assert_eq!(e.island_safe, 1100);
+        }
+        assert!(e.settle(daily::Result::Credited(500)).is_some());
+        assert!(e.settle(daily::Result::Credited(500)).is_none());
+        assert_eq!(e.island_safe, 600);
     }
 
     #[test]

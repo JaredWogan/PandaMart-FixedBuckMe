@@ -4,7 +4,7 @@ use super::{GET_ENTITY_COORDS, call, islandcouriers, unplace};
 use crate::modaddr::Addr;
 use crate::shop::Item;
 use crate::shopempire::{self, IslandView};
-use crate::shopmoney::{self, money};
+use crate::shopmoney::{money, vault};
 use crate::shopprompt::{self, Source::IslandSafe};
 use larp_hle::settings::shop as menu;
 use std::sync::Mutex;
@@ -137,6 +137,14 @@ pub(crate) unsafe fn prompt(image: usize, me: [u64; 2], stable: bool, now: u64) 
     matches!(visit.phase, Phase::Counting { .. })
 }
 
+pub(crate) fn notice(text: String, now: u64) {
+    if let Ok(mut session) = VISIT.try_lock() && let Some(v) = session.as_mut()
+        && v.generation == crate::modsave::generation() {
+        v.last = now;
+        v.phase = Phase::Notice(text, now + 4000);
+    }
+}
+
 /// # Safety
 /// Under modsave's write guard after sampling this idle player inventory.
 pub(crate) unsafe fn deposit(
@@ -151,15 +159,25 @@ pub(crate) unsafe fn deposit(
     if !available() {
         return None;
     }
-    let paid = shopempire::island_withdraw(amount, visit.generation, || {
-        // SAFETY: same idle sample and guard. BuckMe verifies the actual
-        // credit, capped by the request and the remaining account room.
-        unsafe { shopmoney::deposit_business(image, inventory, all, amount as u64) }
-    });
-    let Some((paid, after)) = paid else {
-        tracing::warn!("island safe: no confirmed BuckMe deposit for {amount}");
-        visit.phase = Phase::Notice("Could not confirm the BuckMe deposit.".into(), now + 4000);
+    if crate::business::daily_outstanding() {
+        visit.phase = Phase::Notice("Waiting for your business deposit.".into(), now + 4000);
         return None;
+    }
+    let paid = shopempire::island_withdraw(amount, visit.generation, || {
+        // SAFETY: same idle sample and guard. No second destination after a write.
+        unsafe { vault::begin(image, inventory, all, amount as u64, now) }
+    });
+    let (paid, after) = match paid {
+        Ok(vault::Payment::Paid(paid, after)) => (paid, after),
+        Ok(vault::Payment::Sent(_)) => {
+            visit.phase = Phase::Notice("Waiting for the bank.".into(), now + 32_000);
+            return None;
+        }
+        Err(why) => {
+            tracing::warn!("island safe: collection of {amount} stopped. {why}");
+            visit.phase = Phase::Notice(why.into(), now + 4000);
+            return None;
+        }
     };
     tracing::info!("island safe: collected {paid} of {amount} into BuckMe");
     let paid = i64::from(paid);

@@ -5,6 +5,7 @@ use super::{Ask, CASH, Item, Purse, cell_for_cash, money};
 
 pub(super) const ID: u32 = 0x00fc_0216;
 pub(super) const NATIVE: i64 = 400_000;
+pub(super) const NO_STACK: &str = "no active stack";
 const LIMIT: i64 = 1_000_000_000;
 
 /// One bank belonging to the active character. A fallback that includes
@@ -14,14 +15,14 @@ pub(super) fn account(p: &Purse) -> Option<Item> {
     checked_account(p).ok()
 }
 
-fn checked_account(p: &Purse) -> Result<Item, &'static str> {
+pub(super) fn checked_account(p: &Purse) -> Result<Item, &'static str> {
     if !p.confirmed {
         return Err("owner unconfirmed");
     }
     let mut found = p.mine.iter().filter(|c| {
         c.id == CASH && Some(c.guid) != p.wallet && p.ids.contains(&(c.parent, ID))
     });
-    let c = *found.next().ok_or("no active stack")?;
+    let c = *found.next().ok_or(NO_STACK)?;
     if found.next().is_some() { return Err("multiple stacks"); }
     if c.count <= 0 || c.parent == [0; 4] { return Err("invalid stack"); }
     Ok(c)

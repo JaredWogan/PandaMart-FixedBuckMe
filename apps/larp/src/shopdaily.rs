@@ -40,7 +40,7 @@ pub(crate) enum Result {
     Uncertain,
 }
 
-fn valid_target(c: Item, all: &[Item]) -> bool {
+pub(super) fn valid_target(c: Item, all: &[Item]) -> bool {
     c.id == CASH && c.guid[0] == 0x8000_0000 && c.parent[0] == 0x8000_0000
         && all.iter().filter(|v| v.guid == c.guid || v.parent == c.parent).count() == 1
         && all.iter().any(|v| super::same_cash(*v, c))
@@ -55,7 +55,7 @@ fn native_room(count: i64, amount: u32) -> bool {
 pub(crate) unsafe fn begin(image: usize, inventory: u32, all: &[Item], due: u64, now: u64) -> Option<Start> {
     let job = JOB.try_lock().ok()?;
     let save = crate::modsave::generation();
-    if job.is_some() || busy() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) {
+    if job.is_some() || busy() || super::vault::busy() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) {
         return None;
     }
     // SAFETY: the caller has just read all cash on the inventory thread.

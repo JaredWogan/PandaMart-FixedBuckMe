@@ -67,6 +67,8 @@
 pub(crate) mod buckme;
 #[path = "shopdaily.rs"]
 pub(crate) mod daily;
+#[path = "shopvaultpay.rs"]
+pub(crate) mod vault;
 use crate::modaddr::Addr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1131,7 +1133,7 @@ unsafe fn primary_payment(image: usize, inventory: u32, p: &Purse, all: &[Item],
 pub(crate) unsafe fn deposit_business(image: usize, inventory: u32, all: &[Item], due: u64) -> Option<(u32, Vec<Item>)> {
     let job = JOB.try_lock().ok()?;
     let save = crate::modsave::generation();
-    if daily::busy() || job.is_some() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) { return None; }
+    if daily::busy() || vault::busy() || job.is_some() || *UNCERTAIN.lock().unwrap_or_else(|e| e.into_inner()) == Some(save) { return None; }
     // SAFETY: the idle script thread owns this inventory and money guard.
     let p = unsafe { purse(image, inventory, all) };
     let c = buckme::account(&p)?;
@@ -1609,7 +1611,7 @@ static TAKES: Mutex<Vec<[u32; 4]>> = Mutex::new(Vec::new());
 pub(crate) fn idle() -> bool {
     // An outcome nobody took within 2 s (its owner let it go: a load) does
     // not count.
-    !daily::busy() && JOB.try_lock().is_ok_and(|j| j.is_none()) && DONE.try_lock().is_ok_and(|d| d.iter().all(|x| x.2.elapsed().as_secs() >= 2))
+    !daily::busy() && !vault::busy() && JOB.try_lock().is_ok_and(|j| j.is_none()) && DONE.try_lock().is_ok_and(|d| d.iter().all(|x| x.2.elapsed().as_secs() >= 2))
 }
 
 /// How many requests have ended so far.
@@ -1762,7 +1764,7 @@ unsafe fn next_part(image: usize, inventory: u32, remaining: i64, tries: &mut u3
 /// player's.
 pub(crate) unsafe fn start(image: usize, inventory: u32, ask: Ask, who: &'static str) -> Result<u64, String> {
     let mut job = JOB.lock().unwrap_or_else(|e| e.into_inner());
-    if daily::busy() || job.is_some() {
+    if daily::busy() || vault::busy() || job.is_some() {
         return Err("Another payment is in progress. Try again in a moment.".into());
     }
     let (purpose, primary, _) = receipts(who);

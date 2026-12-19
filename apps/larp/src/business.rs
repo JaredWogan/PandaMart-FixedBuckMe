@@ -607,6 +607,12 @@ fn finish_daily(s: &mut State, result: daily::Result, now: u64) {
     s.daily = None;
 }
 
+/// An unresolved daily payment may have released the live payment slot.
+/// Do not let a vault deposit be mistaken for the missing daily credit.
+pub(crate) fn daily_outstanding() -> bool {
+    STATE.try_lock().map_or(true, |guard| guard.as_ref().is_some_and(|s| s.daily.is_some()))
+}
+
 /// # Safety
 /// Called on the script thread by modsave with its save guard held and
 /// the active inventory sampled between money requests.

@@ -190,6 +190,30 @@ fn over_floor([x, y, z]: Point) -> bool {
         && (1.6..=5.0).contains(&z)
 }
 
+// The porter is frozen on the raised floor. A walk task alone can animate
+// the legs while the body still faces the cash. Turn in place toward the
+// south landing (pi radians), then verify the actual facing on each step.
+#[derive(Clone, Copy, PartialEq)]
+struct Departure {
+    since: u64,
+    from: f32,
+    walking: bool,
+}
+
+impl Departure {
+    const TURN_MS: u64 = 550;
+
+    fn heading(self, now: u64) -> f32 {
+        let t = (now.saturating_sub(self.since) as f32 / Self::TURN_MS as f32).min(1.);
+        let from = self.from.rem_euclid(std::f32::consts::TAU);
+        from + (std::f32::consts::PI - from) * t * t * (3. - 2. * t)
+    }
+
+    fn aligned(self, now: u64, facing: f32) -> bool {
+        now.saturating_sub(self.since) >= Self::TURN_MS && facing.cos() < -0.98
+    }
+}
+
 // Both ends are on the same level. The collision mesh under this strip
 // follows the sand, so let the walking task animate the limbs while the
 // raised aisle carries the root. Never catch up a pause in a single frame.
@@ -199,13 +223,13 @@ struct Aisle {
 }
 
 impl Aisle {
-    fn advance(&mut self, leg: Leg, now: u64) -> Point {
+    fn advance(&mut self, leg: Leg, now: u64, facing: f32) -> Point {
         let dt = now.saturating_sub(self.last_ms).min(65) as f32 * 0.001;
         self.last_ms = now;
         let step = 1.34 * dt;
         match leg {
             Leg::Walking => self.y = (self.y + step).min(STOP[1] - 0.55),
-            Leg::Leaving(start) if now.saturating_sub(start) >= 550 => {
+            Leg::Leaving(exit) if exit.walking && exit.aligned(now, facing) => {
                 self.y = (self.y - step).max(LANDING[1]);
             }
             _ => {}
@@ -269,7 +293,7 @@ enum Leg {
     Loading,
     Walking,
     Depositing(u64, Point),
-    Leaving(u64),
+    Leaving(Departure),
 }
 
 struct Request {
@@ -444,10 +468,16 @@ impl Trip {
                 self.cancelled = true;
                 return;
             }
-            let [xy, z] = place(self.aisle.advance(self.leg, now));
-            call(image + SET_ENTITY_COORDS_NO_OFFSET, &[a, b, xy, z, 1, 1, 1, 0]);
-            let root = coords(image, self.ped);
             let leaving = matches!(self.leg, Leg::Leaving(_));
+            let facing = if leaving { guards::heading_rad(image, self.ped) } else { 0. };
+            let [xy, z] = place(self.aisle.advance(self.leg, now, facing));
+            call(image + SET_ENTITY_COORDS_NO_OFFSET, &[a, b, xy, z, 1, 1, 1, 0]);
+            if let Leg::Leaving(exit) = self.leg {
+                let args = [a, b, u64::from(exit.heading(now).to_bits())];
+                call(image + super::SET_ENTITY_HEADING, &args);
+                call(image + super::SET_PED_DESIRED_HEADING, &args);
+            }
+            let root = coords(image, self.ped);
             if self.leg == Leg::Walking || leaving {
                 self.travel.sample(before[2]);
                 self.applied.sample(root[2]);
@@ -487,6 +517,9 @@ impl Trip {
             let at = unsafe { coords(image, self.ped) };
             tracing::info!("island courier: walk stopped at {at:.2?}, retrying");
         }
+        if now >= self.deadline && matches!(self.leg, Leg::Leaving(_)) {
+            tracing::warn!("island courier: return timed out at aisle y {:.2} after deposit", self.aisle.y);
+        }
         if self.cancelled || now >= self.deadline {
             return false;
         }
@@ -497,8 +530,16 @@ impl Trip {
             {
                 return false;
             }
-            if let Leg::Leaving(start) = self.leg {
-                let walking = now < start + 14_000 && dist(coords(image, self.ped), LANDING) > 1.4;
+            if let Leg::Leaving(exit) = &mut self.leg {
+                if !exit.walking {
+                    let facing = guards::heading_rad(image, self.ped);
+                    if exit.aligned(now, facing) {
+                        call(image + GO_STRAIGHT, &walk_cells(self.ped, LANDING));
+                        exit.walking = true;
+                        tracing::info!("island courier: turned to landing at {:.2} rad in {} ms", facing, now - exit.since);
+                    }
+                }
+                let walking = dist(coords(image, self.ped), LANDING) > 1.4;
                 if !walking {
                     let t = &self.travel;
                     let foot = &self.stride;
@@ -578,12 +619,15 @@ impl Trip {
                         shopempire::OPS[self.op].name,
                         self.amount
                     );
-                    self.leg = Leg::Leaving(now);
+                    self.leg = Leg::Leaving(Departure {
+                        since: now, from: guards::heading_rad(image, self.ped), walking: false,
+                    });
                     self.travel = Travel::default();
                     self.stride = Travel::default();
                     self.deadline = now + 14_000;
                     retire_bag(rooms, now);
-                    call(image + GO_STRAIGHT, &walk_cells(self.ped, LANDING));
+                    let [xy, z] = place(LANDING);
+                    call(image + TASK_TURN_TO_FACE_COORD, &[a, b, xy, z, Departure::TURN_MS]);
                 }
                 _ => {}
             }
@@ -683,6 +727,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn departure_turns_either_way_to_face_the_south_landing() {
+        use std::f32::consts::{PI, TAU};
+        assert_eq!(LANDING[0], STOP[0]);
+        assert!(LANDING[1] < STOP[1]);
+        for from in [0., 0.4, -0.4, TAU - 0.4, PI, -PI] {
+            let exit = Departure { since: 100, from, walking: false };
+            let start = from.rem_euclid(TAU);
+            assert_eq!(exit.heading(100), start);
+            let halfway = exit.heading(100 + Departure::TURN_MS / 2);
+            assert!((halfway - (start + PI) * 0.5).abs() < 0.001);
+            let end = 100 + Departure::TURN_MS;
+            assert!((exit.heading(end) - PI).abs() < 0.001);
+            assert!(!exit.aligned(end - 1, PI));
+            assert!(exit.aligned(end, -PI));
+        }
+    }
+
+    #[test]
+    fn no_exit_step_until_the_walk_task_and_facing_agree() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut aisle = Aisle { y: STOP[1] - 0.55, last_ms: 999 };
+        let exit = Departure { since: 100, from: 0., walking: false };
+        let start = aisle.y;
+        assert_eq!(aisle.advance(Leg::Leaving(exit), 1_000, PI)[1], start);
+        let walking = Leg::Leaving(Departure { walking: true, ..exit });
+        assert_eq!(aisle.advance(walking, 1_016, 0.)[1], start);
+        assert_eq!(aisle.advance(walking, 1_032, FRAC_PI_2)[1], start);
+        let step = aisle.advance(walking, 1_048, PI);
+        assert!(step[1] < start && step[2] == SAFE[2] + ROOT);
+        assert_eq!(aisle.advance(walking, 1_064, 0.), step);
+        assert!(aisle.advance(walking, 1_080, -PI)[1] < step[1]);
+    }
+
+    #[test]
     fn raised_aisle_stays_level_both_ways_and_does_not_skip_after_pause() {
         for interval in [8, 16, 33, 50] {
             let mut aisle = Aisle { y: LANDING[1], last_ms: 0 };
@@ -690,21 +768,22 @@ mod tests {
             let mut t = 0;
             for _ in 0..(11000 / interval) {
                 t += interval;
-                let p = aisle.advance(Leg::Walking, t);
+                let p = aisle.advance(Leg::Walking, t, 0.);
                 assert!(over_floor(p) && p[1] >= y && p[2] == SAFE[2] + ROOT);
                 y = p[1];
             }
-            let drop = aisle.advance(Leg::Depositing(t, SAFE), t + 4_000);
+            let drop = aisle.advance(Leg::Depositing(t, SAFE), t + 4_000, 0.);
             assert!(near_stop(drop));
             t += 4_000;
-            let returning = Leg::Leaving(t);
-            assert_eq!(aisle.advance(returning, t + 500), drop);
-            let after_pause = aisle.advance(returning, t + 60_000);
+            let returning = Leg::Leaving(Departure { since: t, from: 0., walking: true });
+            let south = std::f32::consts::PI;
+            assert_eq!(aisle.advance(returning, t + 500, south), drop);
+            let after_pause = aisle.advance(returning, t + 60_000, south);
             assert!((drop[1] - after_pause[1]).abs() < 0.09);
             t += 60_000;
             for _ in 0..(11000 / interval) {
                 t += interval;
-                let p = aisle.advance(returning, t);
+                let p = aisle.advance(returning, t, south);
                 assert!(over_floor(p) && p[1] <= y && p[2] == drop[2]);
                 y = p[1];
             }

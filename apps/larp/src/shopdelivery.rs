@@ -325,13 +325,15 @@ pub(in crate::shoprooms) unsafe fn tick(image: usize, me: [u64; 2], now: u64) {
             if owner != inv || item == [0; 4] {
                 continue;
             }
-            if let Some(order) = watch.registration.delivered_boat(image, inv, item, model) {
+            let boat = watch.registration.delivered_boat(image, inv, item, model);
+            if let Some(order) = boat {
                 if generation == crate::modsave::generation() && crate::modsave::ready() {
                     watch.registration.boats.poll(image, generation, now, order, h, at, pos, &near);
                 }
             }
-            // Keep ordinary registration and repairs at their original range.
-            if (at[0] - pos[0]).hypot(at[1] - pos[1]) >= 100.0 {
+            // The pending order can be farther out than a garage vehicle.
+            // Check its tracker while the exact personal hull is in view.
+            if boat.is_none() && (at[0] - pos[0]).hypot(at[1] - pos[1]) >= 100.0 {
                 continue;
             }
             // Isolate part ordering in the private Furia comparison. Keep

@@ -561,6 +561,19 @@ pub(crate) unsafe fn tick(image: usize, handler: usize, now: u64) {
     s.ped = me;
     let stable = s.noticed.is_none();
     drop(s);
+    // A vault transfer owns the money slot until its single bank request
+    // settles. Never require another hold or the player to stay in the room.
+    if stable && ready() && crate::shopmoney::vault::busy() {
+        let Ok(_write) = WRITE.try_lock() else { return };
+        // SAFETY: the current idle world and inventory were verified above.
+        unsafe {
+            if let Some(text) = crate::shopempire::island_settle(image, inventory, now) {
+                sample(image, inventory, &crate::shopmoney::stacks(image, inventory));
+                crate::shoprooms::islandcollect::notice(text, now);
+            }
+        }
+        return;
+    }
     // Resolve physical safe interactions against the same idle cash sample
     // and save guard used for daily business deposits.
     let collect = crate::shopisland::listed()
@@ -578,8 +591,17 @@ pub(crate) unsafe fn tick(image: usize, handler: usize, now: u64) {
         unsafe {
             let all = crate::shopmoney::stacks(image, inventory);
             sample(image, inventory, &all);
-            if stable && collect && let Some(after) = crate::shoprooms::islandcollect::deposit(image, inventory, &all, now) {
-                sample(image, inventory, &after);
+            if stable && crate::shopempire::island_credit_outstanding() {
+                if let Some(text) = crate::shopempire::island_settle(image, inventory, now) {
+                    sample(image, inventory, &crate::shopmoney::stacks(image, inventory));
+                    crate::shoprooms::islandcollect::notice(text, now);
+                } else if collect {
+                    crate::shoprooms::islandcollect::notice(crate::shopmoney::vault::HELD.into(), now);
+                }
+            } else if stable && collect {
+                if let Some(after) = crate::shoprooms::islandcollect::deposit(image, inventory, &all, now) {
+                    sample(image, inventory, &after);
+                }
             } else if stable && let Some(after) = crate::business::deposit_due(image, inventory, &all, now) {
                 sample(image, inventory, &after);
             }
