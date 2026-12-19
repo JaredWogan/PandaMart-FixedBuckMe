@@ -2541,3 +2541,108 @@ mod payment_tests {
         assert_eq!(p.available(None), 649_999);
     }
 }
+
+// --- Research (Q6, 2026-12-19): how a payment gets its name -------------
+//
+// The phone's Transactions name the title's own payments ("Zenith at the Y
+// Hotel", "Pay 'n' Spray") and show the mod's as "Unknown". The title's
+// scripts file a payment with _INVENTORY_SET_TRANSACTION_INFO (0x3e8b290:
+// inventory, request, info) after the request: the handler (0x3ea5fd0)
+// checks the info's type (the object at +0 has 0xb28e5fa5ca551f78 at
+// +0x10) and copies its +0x8, +0x10, +0x14 (u32s) and +0x18 (16 bytes)
+// into the request at +0x114, +0x118, +0x11c and +0x134. Its purchases
+// carry two more words in the request struct (+0x0c, +0x10). Which of
+// these names a payment is tested here: seven income requests of $1 to $7
+// soon after a load, each filed one way; the phone shows which ones get a
+// name. On with LARP_Q6_TXTEST (default on in Q6's test builds), once.
+
+const SET_TRANSACTION_INFO: Addr = Addr(0x3e8_b290);
+const TRANSACTION_INFO_TYPE: u64 = 0xb28e_5fa5_ca55_1f78;
+/// A store of the title's (the one its Zenith at the Y Hotel purchases carry).
+const SAMPLE_STORE: u32 = 0x69e6_cd7e;
+/// The 16 bytes an ATM deposit's collection info carried (at +0x18).
+const SAMPLE_ATM: [u64; 2] = [0x11dd_8ff7_9c99_2d9c, 0x957f_8647_a720_e2aa];
+static TX_TEST_STEP: AtomicUsize = AtomicUsize::new(0);
+static TX_TEST_NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Files request `request` with the transaction info {a, b, c, d, guid}
+/// (+0x8, +0xc, +0x10, +0x14, +0x18). The handler's answer (1: filed).
+///
+/// # Safety
+/// As `call`.
+pub(crate) unsafe fn set_transaction_info(image: usize, inventory: u32, request: u64, words: [u32; 4], guid: [u64; 2]) -> u64 {
+    let ty = crate::shop::cells(4);
+    ty[2] = TRANSACTION_INFO_TYPE;
+    let info = crate::shop::cells(8);
+    info[0] = ty.as_ptr() as u64;
+    info[1] = u64::from(words[0]) | u64::from(words[1]) << 32;
+    info[2] = u64::from(words[2]) | u64::from(words[3]) << 32;
+    info[3] = guid[0];
+    info[4] = guid[1];
+    // SAFETY: by contract; the info is ours and lives on.
+    let r = unsafe { call(image + SET_TRANSACTION_INFO, &[u64::from(inventory), request, info.as_ptr() as u64]) };
+    r[0] & 0xff
+}
+
+/// One step of the naming test per call (script thread, idle cash sample,
+/// save guard held). True when it sent a request.
+///
+/// # Safety
+/// As `start`.
+pub(crate) unsafe fn tx_test(image: usize, inventory: u32, all: &[Item], now: u64) -> bool {
+    const STEPS: usize = 7;
+    if std::env::var("LARP_Q6_TXTEST").as_deref() == Ok("0") || TX_TEST_STEP.load(Ordering::Relaxed) >= STEPS {
+        return false;
+    }
+    let next = TX_TEST_NEXT.load(Ordering::Relaxed);
+    if next == 0 {
+        // Let the load settle first.
+        TX_TEST_NEXT.store(now + 20_000, Ordering::Relaxed);
+        return false;
+    }
+    if now < next || !crate::modsave::ready() || crate::business::daily_outstanding() {
+        return false;
+    }
+    // SAFETY: by contract, throughout.
+    unsafe {
+        if !lent(image) {
+            return false;
+        }
+        let p = purse(image, inventory, all);
+        let wallet = p.wallet.and_then(|w| all.iter().copied().find(|i| i.guid == w));
+        let target = buckme::account(&p).filter(|c| c.count + 28 < 15_000).or(wallet);
+        let Some(target) = target else {
+            tracing::info!("q6 tx test: no BuckMe room and no wallet; test stopped");
+            TX_TEST_STEP.store(STEPS, Ordering::Relaxed);
+            return false;
+        };
+        let step = TX_TEST_STEP.fetch_add(1, Ordering::Relaxed);
+        TX_TEST_NEXT.store(now + 4000, Ordering::Relaxed);
+        let amount = step as u32 + 1;
+        let s = crate::shop::add_struct_paid(CASH, amount, target.parent, target.slot, INCOME_KEY, &[]) as *mut u64;
+        let how = match step {
+            0 => "as before (control)",
+            1 => "info copied from the title's car sale (+0xc b16ab6c7, +0x14 383e3797)",
+            2 => "info +0x18 = an ATM deposit's 16 bytes",
+            3 => { *s.add(2) |= u64::from(SAMPLE_STORE); "struct +0x10 = the Zenith store word" }
+            4 => { *s.add(1) |= u64::from(SAMPLE_STORE) << 32; "struct +0x0c = the Zenith store word" }
+            5 => "info +0x14 = the Zenith store word",
+            _ => "info +0x8 and +0x10 = the Zenith store word",
+        };
+        let request = call(image + crate::shop::ADD_REQUEST, &[u64::from(inventory), s as u64])[0] & 0xffff_ffff;
+        let filed = if request == 0 { None } else {
+            match step {
+                1 => Some(set_transaction_info(image, inventory, request, [0, 0xb16a_b6c7, 0, 0x383e_3797], [0, 0])),
+                2 => Some(set_transaction_info(image, inventory, request, [0; 4], SAMPLE_ATM)),
+                5 => Some(set_transaction_info(image, inventory, request, [0, 0, 0, SAMPLE_STORE], [0, 0])),
+                6 => Some(set_transaction_info(image, inventory, request, [SAMPLE_STORE, 0, SAMPLE_STORE, 0], [0, 0])),
+                _ => None,
+            }
+        };
+        tracing::info!(
+            "q6 tx test: ${amount}: {how}: request {request:#x} into {:08x}:{:08x} slot {:08x} (stack of {}), info filed {filed:?}",
+            target.parent[2], target.parent[3], target.slot, target.count
+        );
+        true
+    }
+}

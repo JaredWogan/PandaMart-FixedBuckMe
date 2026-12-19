@@ -1,5 +1,5 @@
 //! A watch on the title's own money requests, for research (Q6, 2026-12-19).
-//! On only with `LARP_Q6_MONEYLOG=1`; otherwise nothing is installed.
+//! On unless `LARP_Q6_MONEYLOG=0` in Q6's test builds (to be opt-in before release).
 //!
 //! Each watched inventory native is detoured: its arguments, and the memory
 //! they point to (two levels deep), are logged before the call, and its
@@ -28,7 +28,7 @@ struct Context {
 
 const CASH: u32 = 0x7c40_7083;
 /// Lines left to write, so a busy script cannot fill the log.
-static LEFT: AtomicU32 = AtomicU32::new(4000);
+static LEFT: AtomicU32 = AtomicU32::new(3000);
 
 fn read(at: usize, len: usize) -> Option<Vec<u8>> {
     if at < 0x1_0000 || at >> 47 != 0 || len == 0 || len > 0x1000 {
@@ -53,22 +53,31 @@ fn hex(b: &[u8]) -> String {
     }).collect::<Vec<_>>().join(" ")
 }
 
-/// The memory at `v` (0x80 bytes) and at each pointer in it (0x40 bytes).
+/// The memory at `v` (0x100 bytes), at each pointer in it (0x60 bytes) and
+/// at each pointer in those (0x40 bytes).
 fn dump(v: u64, out: &mut String, cash: &mut bool) {
-    let Some(top) = read(v as usize, 0x80) else { return };
+    let Some(top) = read(v as usize, 0x100) else { return };
     if top.windows(4).any(|w| w == CASH.to_le_bytes()) { *cash = true; }
     out.push_str(&format!("\n    [{v:#x}] {}", hex(&top)));
     for (i, c) in top.chunks(8).enumerate() {
         let p = u64::from_le_bytes(c.try_into().unwrap_or([0; 8]));
-        if !looks_like_pointer(p) { continue }
-        if let Some(inner) = read(p as usize, 0x40) {
-            if inner.windows(4).any(|w| w == CASH.to_le_bytes()) { *cash = true; }
-            out.push_str(&format!("\n      +{:#x} -> [{p:#x}] {}", i * 8, hex(&inner)));
+        if !looks_like_pointer(p) || p == v { continue }
+        let Some(inner) = read(p as usize, 0x60) else { continue };
+        if inner.windows(4).any(|w| w == CASH.to_le_bytes()) { *cash = true; }
+        out.push_str(&format!("\n      +{:#x} -> [{p:#x}] {}", i * 8, hex(&inner)));
+        for (j, c2) in inner.chunks(8).enumerate() {
+            let q = u64::from_le_bytes(c2.try_into().unwrap_or([0; 8]));
+            // (the type objects' own links and code addresses say nothing)
+            if !looks_like_pointer(q) || q == p || q == v || q >> 40 == 0x7f { continue }
+            if let Some(deep) = read(q as usize, 0x40) {
+                if deep.windows(4).any(|w| w == CASH.to_le_bytes()) { *cash = true; }
+                out.push_str(&format!("\n        +{:#x}+{:#x} -> [{q:#x}] {}", i * 8, j * 8, hex(&deep)));
+            }
         }
     }
 }
 
-fn watch(name: &str, always: bool, context: *mut Context, original: usize) {
+fn watch(name: &str, always: bool, seen: &AtomicU32, context: *mut Context, original: usize) {
     // SAFETY: the title calls a handler with a live context.
     let (args, argc) = unsafe { ((*context).args, (*context).argc.clamp(0, 8) as usize) };
     let mut text = String::new();
@@ -83,7 +92,10 @@ fn watch(name: &str, always: bool, context: *mut Context, original: usize) {
     // SAFETY: the handler as it was (the detour's trampoline).
     let handler: extern "win64" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
-    if !(always || cash) || LEFT.load(Ordering::Relaxed) == 0 { return }
+    // Every call of a native for its first 40 calls, then only those that
+    // touch cash (or every one for the always-logged natives).
+    let first = seen.fetch_add(1, Ordering::Relaxed) < 40;
+    if !(always || cash || first) || LEFT.load(Ordering::Relaxed) == 0 { return }
     LEFT.fetch_sub(1, Ordering::Relaxed);
     // SAFETY: as above, the results cells.
     let results = unsafe { read((*context).results as usize, 16) }.map(|b| hex(&b)).unwrap_or_default();
@@ -97,7 +109,8 @@ macro_rules! watched {
             static $orig: AtomicUsize = AtomicUsize::new(0);
             #[cfg(not(target_os = "linux"))]
             extern "win64" fn $hook(context: *mut Context) {
-                watch($name, $always, context, $orig.load(Ordering::Acquire));
+                static SEEN: AtomicU32 = AtomicU32::new(0);
+                watch($name, $always, &SEEN, context, $orig.load(Ordering::Acquire));
             }
         )*
         #[cfg(not(target_os = "linux"))]
@@ -117,6 +130,8 @@ watched! {
     sell_item, O_SELL_ITEM, 0x3e8_b110, "_INVENTORY_SELL_ITEM", false;
     add_item_by_guid, O_ADD_ITEM_BY_GUID, 0x3e8_9270, "_INVENTORY_ADD_ITEM_BY_GUID", false;
     consume_item, O_CONSUME_ITEM, 0x3e8_9b20, "_INVENTORY_CONSUME_ITEM_REQUEST", false;
+    commit_buy_award, O_COMMIT_BUY_AWARD, 0x3e8_9760, "_INVENTORY_COMMIT_BUY_AWARD", true;
+    create_collection, O_CREATE_COLLECTION, 0x3e8_9be0, "_INVENTORY_CREATE_ITEM_COLLECTION_BY_REQUEST", true;
     stat_money_earned, O_STAT_MONEY_EARNED, 0x446_41c0, "STATS::_STAT_LOG_MONEY_EARNED", true;
     stat_paid_in_cash, O_STAT_PAID_IN_CASH, 0x446_4470, "STATS::_STAT_PAID_IN_CASH", true;
 }
