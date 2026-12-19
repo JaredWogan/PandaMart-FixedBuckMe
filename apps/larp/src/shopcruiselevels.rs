@@ -630,7 +630,7 @@ impl Levels {
         self.bypass = None;
     }
 
-    fn plate(&self, stop: Stop, top: Handle) -> Handle {
+    pub(super) fn plate(&self, stop: Stop, top: Handle) -> Handle {
         if stop == Stop::Top { return top; }
         self.pieces
             .iter()

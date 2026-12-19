@@ -239,30 +239,41 @@ pub(super) fn nearest(at: [f32; 2], current: Stop) -> Stop {
     best
 }
 
+// Only hand a moving floor to a passenger over the surveyed footprint.
+// This query has no side effects on player input or position.
+pub(super) fn surveyed(stop: Stop, q: [f32; 2], door: bool) -> bool {
+    if !q.iter().all(|x| x.is_finite()) { return false; }
+    if stop == Stop::Outside(5) {
+        let p = sub(q, stop.offset());
+        return stop.confine(p, p) == p;
+    }
+    if door && super::car::portal(stop, q) {
+        return true;
+    }
+    if stop == Stop::Cabins {
+        // The corridor's long axis runs across the ship. Its narrower
+        // doorways still use the clearance of the original room.
+        let [along, cross] = sub(q, super::car::CABIN_CENTER);
+        let local = [cross, -along];
+        return stop.confine(local, local) == local;
+    }
+    if lower(stop) {
+        return lower_valid(q);
+    }
+    if aft(stop) {
+        return pool_valid(q);
+    }
+    valid(q)
+}
+
 // The existing stick step is at most 0.192 m, shorter than one cell.
 // Reject diagonal shortcuts through a pair of walls. Sliding along a
 // remaining clear axis makes a handrail feel like a wall.
 fn constrain(stop: Stop, p: [f32; 2], target: [f32; 2], door: bool) -> [f32; 2] {
     let valid = |q| {
-        if door && super::car::portal(stop, q) {
-            return true;
-        }
-        if stop == Stop::Cabins {
-            // The corridor's long axis runs across the ship. Its narrower
-            // doorways still use the clearance of the original room.
-            let [along, cross] = sub(q, super::car::CABIN_CENTER);
-            let local = [cross, -along];
-            return stop.confine(local, local) == local;
-        }
-        if lower(stop) {
-            return lower_valid(q);
-        }
-        if aft(stop) {
-            return pool_valid(q);
-        }
-        // The theatre has an upper walkway beside the sunken aisle.
-        // Do not allow a sideways shortcut off the upper level.
-        valid(q) && (aisle(p) == aisle(q) || p[0].max(q[0]) <= 10.)
+        let upper = !lower(stop) && !aft(stop) && stop != Stop::Cabins;
+        surveyed(stop, q, door) && (!upper || (door && super::car::portal(stop, q))
+            || aisle(p) == aisle(q) || p[0].max(q[0]) <= 10.)
     };
     let a = [target[0], p[1]];
     let b = [p[0], target[1]];

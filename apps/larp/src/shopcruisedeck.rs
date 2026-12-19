@@ -7,11 +7,14 @@ use super::super::{stretch, switch};
 use super::{car, walkway};
 use super::{Addr, GET_COORDS, IS_PED_ON_FOOT, PLATE_TOP, World, call, flat, hold, put, remember, unplace};
 
+#[path = "shopcruisenative.rs"]
+pub(in crate::shoprooms) mod routes;
+
 const CAMERA_ROTATION: Addr = Addr(0x3cd_1fc0);
 pub(super) const DEAD_OR_DYING: Addr = Addr(0x4bd_0030);
 
 /// A point in the level deck's local axes. A turn with the ship is not a step.
-pub(super) fn local(p: [f32; 3], floor: [f32; 3], heading: f32) -> [f32; 3] {
+pub(in crate::shoprooms) fn local(p: [f32; 3], floor: [f32; 3], heading: f32) -> [f32; 3] {
     let (s, c) = heading.sin_cos();
     let (x, y) = (p[0] - floor[0], p[1] - floor[1]);
     [-s * x + c * y, c * x + s * y, p[2] - floor[2] - PLATE_TOP]
@@ -334,7 +337,7 @@ pub(super) fn release(w: &mut World) {
 
 // Read the same underlying look axes as the left-stick solver even
 // while a script camera is rendering. This keeps the two bearings aligned.
-pub(super) unsafe fn look(image: usize) -> Option<(f32, f32)> {
+pub(in crate::shoprooms) unsafe fn look(image: usize) -> Option<(f32, f32)> {
     let addr = image + CAMERA_ROTATION;
     if addr == 0 { return None; }
     let [pitch, _, yaw] = unsafe { unplace(&call(addr, &[2])) };
@@ -644,7 +647,7 @@ pub(in crate::shoprooms) fn landing_origin(w: stretch::Walk, [f, r]: [f32; 2]) -
 
 // Trace mode only. Use the same player exclusion, hit mask and result
 // buffers for the floor check and for testing clearance above the stairs.
-unsafe fn vertical_probe(
+pub(in crate::shoprooms) unsafe fn vertical_probe(
     image: usize, me: [u64; 2], [x, y, _]: [f32; 3], from: f32, to: f32,
 ) -> (u32, bool, f32, [u64; 2]) {
     let a = super::place([x, y, from]);
@@ -662,7 +665,9 @@ unsafe fn vertical_probe(
 /// Called only on deck during the captain's open-water legs. Caller
 /// supplies the live player, boat and plate on the maker thread.
 pub(super) unsafe fn walk(image: usize, w: &mut World, me: [u64; 2], b: [f32; 3], h: f32, p: [f32; 3], now: u64) {
-    if w.walk_failed {
+    // A private helm run has just one real support underfoot. Never
+    // create a virtual stride target or use the mapped route recovery.
+    if w.walk_failed || stretch::native_helm() || routes::enabled() {
         return;
     }
     // arrive() changes Riding into Leaving before the floor check. Publish

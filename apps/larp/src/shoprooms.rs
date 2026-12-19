@@ -1468,7 +1468,12 @@ unsafe fn observe_with(image: usize, stub: &[u8]) -> Result<(), String> {
     }
     // SAFETY: same adapter and call convention as the script observer.
     unsafe { larp_loader::call_stub(site, &SCRIPT_CALL_OLD, stub) }.map_err(|e| e.to_string())?;
-    let _ = SHIP_READS.set((image, stretch::movement_reads(image), stretch::stop_reads(image)));
+    let _ = SHIP_READS.set(ShipReads {
+        image,
+        regular: stretch::movement_reads(image),
+        stops: stretch::stop_reads(image),
+        voyage: stretch::voyage_reads(image),
+    });
     Ok(())
 }
 
@@ -3055,7 +3060,13 @@ static NEXT_MS: AtomicU64 = AtomicU64::new(0);
 static SHIP_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 static STOP_READS_UNTIL: AtomicU64 = AtomicU64::new(0);
-static SHIP_READS: std::sync::OnceLock<(usize, [usize; 8], [usize; 7])> = std::sync::OnceLock::new();
+struct ShipReads {
+    image: usize,
+    regular: [usize; 8],
+    stops: [usize; 7],
+    voyage: [usize; 12],
+}
+static SHIP_READS: std::sync::OnceLock<ShipReads> = std::sync::OnceLock::new();
 
 /// # Safety
 /// On the original game script thread, after its native handler returns.
@@ -3064,20 +3075,24 @@ pub(crate) unsafe fn ship_poll(handler: usize) {
     let courier = islandcouriers::active();
     let extra = STOP_READS_UNTIL.load(Ordering::Relaxed);
     if until == 0 && extra == 0 && !courier { return; }
-    let Some(&(image, ref reads, ref stops)) = SHIP_READS.get() else { return };
+    let Some(reads) = SHIP_READS.get() else { return };
+    let image = reads.image;
     if handler == 0 || OFF.load(Ordering::Relaxed) { return; }
-    let regular = reads.contains(&handler);
-    if !regular && (extra == 0 || !stops.contains(&handler)) { return; }
+    let regular = reads.regular.contains(&handler);
+    // On a live voyage the engine can skip every ordinary entity read
+    // for a frame. Use the same passive callbacks as a planted passenger,
+    // even on native floors. rig_frame still accepts each frame ID once.
+    let voyage_only = !regular && !reads.stops.contains(&handler);
+    if voyage_only && (until == 0 || !reads.voyage.contains(&handler)) { return; }
     let Some(start) = STARTED.get() else { return };
     let now = start.elapsed().as_millis() as u64;
     if extra != 0 && now > extra {
         let _ = STOP_READS_UNTIL.compare_exchange(extra, 0, Ordering::Relaxed, Ordering::Relaxed);
-        if !regular { return; }
     }
     if courier && regular {
         unsafe { islandcouriers::frame(image, now) };
     }
-    if now <= until || now <= extra {
+    if now <= until || (!voyage_only && now <= extra) {
         unsafe { stretch::rig_frame(image, now, true) };
     } else if until != 0 {
         // A new voyage may already have refreshed the deadline.

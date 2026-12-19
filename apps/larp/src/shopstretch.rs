@@ -73,6 +73,7 @@ const REQUEST_COLLISION: Addr = Addr(0x446_9e80);
 const DOES_EXIST: Addr = Addr(0x3c0_7510);
 const RELEASE_PED: Addr = Addr(0x3c1_2f70);
 const IN_WATER: Addr = Addr(0x3c0_e0a0);
+const COLLIDED: Addr = Addr(0x3c0_d360);
 const WATER_HEIGHT: Addr = Addr(0x4a8_79a0);
 /// "System.Threading.Tasks.Task`1<RSGS.Core.Vehicle>" / "...<RSGS.Core.Ped>".
 const VEHICLE_TASK: u64 = 0xb160_382e_3f59_ff92;
@@ -108,6 +109,11 @@ struct Stretch {
 }
 
 static STATE: Mutex<Option<Stretch>> = Mutex::new(None);
+
+#[path = "shopnativedeck.rs"]
+mod native_deck;
+pub(super) use native_deck::native_helm;
+use super::cruise::deck::routes;
 
 // Streaming furniture or staff requires a fresh placement pass, even
 // when the hull has not moved. Keep its last visible pose for walking.
@@ -164,6 +170,8 @@ struct Rig {
     /// Forward/right position on the level plate during a captain's voyage.
     walk: Option<Walk>,
     motion: motion::Motion,
+    native: native_deck::Helm,
+    surface: routes::Surface,
     // A fixed-camera lighting comparison is scoped to this test rig.
     cabin_light: Option<(&'static str, bool)>,
     helm_clear: bool,
@@ -193,7 +201,7 @@ struct Rig {
 /// put on the hidden boat on every hook call; the player standing on the
 /// plate moved by the boat's travel.
 pub(super) fn rig_set(boat: [u64; 2], ship: [u64; 2], turn: f32, z: f32, offset: [f32; 2], plate: ([u64; 2], f32, [u64; 2])) {
-    *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat, ship, turn, z, offset, next: 0, next_log: 0, moves: 0, plate: Some(plate), walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 30_000 });
+    *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat, ship, turn, z, offset, next: 0, next_log: 0, moves: 0, plate: Some(plate), walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), native: native_deck::Helm::default(), surface: routes::Surface::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 30_000 });
 }
 
 pub(super) struct RoomMount {
@@ -302,7 +310,7 @@ pub(super) fn rig_steer(boat: [u64; 2], order: Option<super::cruise::HelmOrder>,
     // Only the captain's live helm order can request extra script
     // updates. Keep boarding, anchored walks and arrival on the normal
     // shop clock. Never continue after the helm order itself expires.
-    let until = if r.walk.is_some() { r.motion.steering_until() } else { 0 };
+    let until = if r.walk.is_some() || native_helm() { r.motion.steering_until() } else { 0 };
     super::SHIP_UNTIL.store(until, std::sync::atomic::Ordering::Relaxed);
     true
 }
@@ -646,7 +654,12 @@ pub(super) unsafe fn rig_jumped(image: usize, boat: [u64; 2], to: [f32; 2], h: f
     put_floor(plate, origin, h);
     let Some(walk) = r.walk else { return };
     for &RoomMount { entity, model, loc, turn } in &r.rooms {
-        let Some([f, rt, z]) = contact_point(walk, entity, loc) else { continue };
+        let point = if routes::enabled() && model == mm3(super::cruise::PLATE) {
+            if entity == r.surface.id {
+                Some([r.surface.anchor[0], r.surface.anchor[1], r.surface.z])
+            } else if entity == r.surface.pad { Some(loc) } else { None }
+        } else { contact_point(walk, entity, loc) };
+        let Some([f, rt, z]) = point else { continue };
         unsafe {
             if call(image + DOES_EXIST, &entity)[0] & 255 == 0
                 || call(image + super::GET_ENTITY_MODEL, &entity)[0] != model { continue; }
@@ -979,12 +992,13 @@ impl PostWatch {
 }
 
 pub(super) const GET_FRAME_COUNT: Addr = Addr(0x3e8_5700);
+const GET_GAME_TIMER: Addr = Addr(0x3e8_5810);
 
 // Passive clock and movement queries available even when the title
 // skips its usual player queries during a stop. No new hooks.
 pub(super) fn stop_reads(image: usize) -> [usize; 7] {
     [
-        Addr(0x3e8_5810), // GET_GAME_TIMER
+        GET_GAME_TIMER,
         Addr(0x3c0_9e60), // GET_ENTITY_FORWARD_VECTOR
         GET_ROTATION,
         Addr(0x4bd_1280), // IS_PED_ON_FOOT
@@ -999,11 +1013,34 @@ pub(super) fn movement_reads(image: usize) -> [usize; 8] {
      image + SPEED, image + GET_FRAME_COUNT, image + IN_WATER, image + super::GET_ENTITY_HEALTH]
 }
 
+// A script frame can read controls or camera data without asking for
+// any entity positions. Use only completed reads during a live voyage.
+pub(super) fn voyage_reads(image: usize) -> [usize; 12] {
+    [
+        Addr(0x3e8_5740), // GET_FRAME_TIME
+        Addr(0x4bc_a980), // GET_CONTROL_NORMAL
+        Addr(0x4bc_f600), // IS_CONTROL_PRESSED
+        Addr(0x3cd_1e40), // GET_GAMEPLAY_CAM_COORD
+        Addr(0x3cd_1f00), // GET_GAMEPLAY_CAM_RELATIVE_HEADING
+        Addr(0x3c0_a9e0), // GET_ENTITY_TYPE
+        Addr(0x4bc_fb50), // IS_PED_A_PLAYER
+        Addr(0x44c_09c0), // IS_PED_WALKING
+        Addr(0x44c_1430), // IS_PED_RUNNING
+        Addr(0x44c_14b0), // IS_PED_SPRINTING
+        Addr(0x4bf_5050), // GET_VEHICLE_PED_IS_USING
+        Addr(0x3cd_4910), // IS_SCREEN_FADED_OUT
+    ].map(|read| image + read)
+}
+
 /// On a script update: the rig's ship put where the boat is.
 ///
 /// # Safety
 /// As `call`.
 pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
+    if !poll && native_deck::active() {
+        // SAFETY: same script callback as the rig. No player writes.
+        unsafe { native_deck::sample(image, now) };
+    }
     if !poll && test_rail_plant() && let Some(me) = shore_reader(now) {
         log_gait(now, "shore", larp_hle::settings::shop::walk_controls(), unsafe { read_gait(image, me) });
     }
@@ -1012,7 +1049,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         return;
     };
     let Some(r) = guard.as_mut() else { return };
-    if poll && (r.plate.is_none() || r.walk.is_none()) { return; }
+    if poll && (r.plate.is_none() || (r.walk.is_none() && !native_helm())) { return; }
     let mut frame = None;
     if r.plate.is_some() {
         let counter = image + GET_FRAME_COUNT;
@@ -1050,7 +1087,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             *guard = None;
             return;
         }
-        let b = unplace(&call(image + GET_COORDS, &[r.boat[0], r.boat[1], 1]));
+        let mut b = unplace(&call(image + GET_COORDS, &[r.boat[0], r.boat[1], 1]));
         let mut h = f32::from_bits(call(image + GET_HEADING, &[r.boat[0], r.boat[1]])[0] as u32);
         if !h.is_finite() || !b.iter().all(|v| v.is_finite()) {
             return;
@@ -1060,13 +1097,46 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             let speed = f32::from_bits(call(image + SPEED, &r.boat)[0] as u32);
             wheel.step(b, h, raw[0], speed, now)
         } else {
+            // Only the hidden drive, only on an active captain trip. The
+            // passenger stays under regular control. Feed measured motion
+            // back into steering and the voyage watchdog, even on failure.
+            let timer = image + GET_GAME_TIMER;
+            let clock = (timer != 0 && now <= r.motion.steering_until())
+                .then(|| call(timer, &[])[0] as u32);
+            if let Some(dt) = r.motion.game_step(clock)
+                && let Some((_, _, me)) = r.plate
+                && let Some(target) = r.motion.remote_step(b, h, now, dt)
+                && let (Some(w), Some(pose)) = (r.fixed_walk, r.fixed_pose.visible)
+                && image + COLLIDED != 0 && call(image + COLLIDED, &r.boat)[0] & 255 == 0
+                && call(image + IN_WATER, &r.boat)[0] & 255 != 0
+                && me != [0; 2] && call(image + DOES_EXIST, &me)[0] & 255 != 0
+                && call(image + IN_WATER, &me)[0] & 255 == 0
+            {
+                let p = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
+                let distance = (p[0] - b[0]).hypot(p[1] - b[1]);
+                if (90.0..=180.0).contains(&distance) && motion::aboard_at(w, pose, p)
+                    && super::cruise::clear_remote_step(image, b, h) {
+                    let q = place(target);
+                    call(image + SET_COORDS_NO_OFFSET, &[r.boat[0], r.boat[1], q[0], q[1], 0, 0, 0, 0]);
+                    b = unplace(&call(image + GET_COORDS, &[r.boat[0], r.boat[1], 1]));
+                    if !b.iter().all(|v| v.is_finite()) { return; }
+                    if trace_motion() || (routes::enabled() && r.moves % 60 == 0) {
+                        tracing::info!("cruise test: remote drive step {now} at {:.3} {:.3} distance {distance:.2}", b[0], b[1]);
+                    }
+                }
+            }
             let turn = r.motion.turn(b, h, now);
             // At the stern the distant drive can sleep through the captain's
-            // order. Repeat the current throttle at unchanged heading only
-            // until the physical drive first moves in the horizontal plane.
+            // order. Refresh at unchanged heading on departure or a
+            // confirmed standstill. Never steer using commanded headway.
             if turn.is_none() && r.plate.is_some()
                 && let Some(speed) = r.motion.departure_speed(now)
             {
+                if r.motion.wake_due(now) && b[2] < 2.
+                    && call(image + IN_WATER, &r.boat)[0] & 255 != 0 {
+                    super::cruise::release_anchor(image, r.boat);
+                    tracing::info!("cruise: refreshed stationary drive at {now} ms in water");
+                }
                 if trace_motion() {
                     tracing::info!("cruise test: stationary drive refresh {now} at {:.5} {:.5} yaw {h:.6} speed {speed:.3}", b[0], b[1]);
                 }
@@ -1091,7 +1161,8 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         // Keep steering and telemetry on the real helm. Apply one shared
         // pose to the visible hull, contact plates, rooms and passenger.
         let trace = trace_motion().then(|| (r.readback(image), b, h));
-        let pose = if r.plate.is_some() { r.motion.display_pose(b, h) } else { (b, h) };
+        let pose = if r.plate.is_none() { (b, h) }
+            else { r.motion.display_pose(b, h, now) };
         let origin = super::cruise::deck::world(pose.0, pose.1, r.offset, r.z);
         let logged = now >= r.next_log;
         if logged {
@@ -1120,7 +1191,19 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             && r.plate.is_some_and(|(_, _, me)| check_footing(image, me, false));
         let mut face = None;
         let mut parked_coast = false;
-        if let Some((step, turn)) = r.walk.and_then(|step|
+        let before = r.surface.id;
+        let routes_on = routes::enabled();
+        if routes_on {
+            if let (Some((_, _, me)), Some(previous)) = (r.plate, r.fixed_pose.visible)
+                && me != [0; 2] && call(image + DOES_EXIST, &me)[0] & 255 != 0 {
+                let (local, altitude) = r.surface.observe_route(image, now, r.boat, me, previous);
+                let on_foot = image + super::cruise::IS_PED_ON_FOOT != 0
+                    && call(image + super::cruise::IS_PED_ON_FOOT, &me)[0] & 255 != 0;
+                if let Some(step) = r.surface.update(r.boat, local, altitude, on_foot, now) {
+                    r.motion.direct(&mut r.walk, step, now);
+                }
+            }
+        } else if let Some((step, turn)) = r.walk.and_then(|step|
             super::cruise::deck::passenger_frame(image, r.boat, step, h, now, frame,
                 (stick, sprint, free_aim), anchored, r.plate.map(|(_, _, passenger)| passenger), helm_pivot,
                 r.fixed_pose.mounted().filter(|_| now <= r.motion.steering_until()))) {
@@ -1157,16 +1240,26 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             call(image + FORWARD_SPEED, &[r.boat[0], r.boat[1], f(r.push), 0]);
         }
         if let Some((plate, pz, me)) = r.plate {
+            let native = native_helm().then(|| r.native.observe(image, now, r.boat, plate, me, b));
+            let prot = place([0.0, 0.0, h]);
+            let reserve = r.walk.and_then(|w|w.support).filter(|_| routes_on);
             let pq = place([b[0], b[1], pz]);
             call(image + SET_COORDS_NO_OFFSET, &[plate[0], plate[1], pq[0], pq[1], 0, 0, 0, 0]);
-            let prot = place([0.0, 0.0, h]);
             call(image + SET_ROTATION, &[plate[0], plate[1], prot[0], prot[1], 2, 1]);
+            if let Some(spare) = reserve {
+                r.surface.place_route(image, plate, spare, before, b, h, me, now);
+            } else if routes_on {
+                r.surface.release_route(image, plate, r.fixed_walk.and_then(|w|w.support));
+            }
+            if let Some(speed) = native {
+                native_deck::Helm::publish(image, plate, speed);
+            }
             // At anchor leave frozen furnishings alone. Continue to write
             // the walking plates, active doors and lift. Include the previous
             // followers so a plate which just left the set is put back.
             let pose_key = [b[0], b[1], h];
             let previous = r.fixed_pose.mounted();
-            let update_all = previous != Some(pose_key) || r.moves % 120 == 0;
+            let update_all = previous != Some(pose_key) || r.moves % 120 == 0 || (routes_on && r.walk.is_some() != r.fixed_walk.is_some());
             let helm_support = r.walk.and_then(helm_mount);
             // Use the same displayed pose as the pile and passenger, even at
             // anchor or before the first cash prop has been made.
@@ -1189,7 +1282,10 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                         tracing::info!("cruise cabins: shaft hidden {hidden}");
                     }
                 }
-                let point = if let Some((_, mount)) = helm_support.filter(|(e, _)| *e == entity) {
+                let point = if reserve.is_some() && model == mm3(super::cruise::PLATE) {
+                    if reserve == Some(entity) || entity == r.surface.mobile { continue; }
+                    if entity == r.surface.pad { [fw, rt, z] } else { [fw, rt, -52.] }
+                } else if let Some((_, mount)) = helm_support.filter(|(e, _)| *e == entity) {
                     if trace_helm_support() && anchored.is_some() && r.walk.is_some_and(flat_helm) {
                         let prior = unplace(&call(image + GET_COORDS, &[entity[0], entity[1], 1]));
                         let requested = [b[0], b[1], mount[2]];
@@ -1207,9 +1303,11 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                 };
                 call(image + SET_ROTATION, &[entity[0], entity[1], rotation[0], rotation[1], 2, 1]);
             }
-            rim_contact(image, r.walk, &r.rooms, plate, [0.; 2], &mut r.helm_clear);
-            if let Some((stairs, cleared)) = &mut r.stair_rim {
-                rim_contact(image, r.walk, &r.rooms, *stairs, STAIR_LANDING, cleared);
+            if !routes_on {
+                rim_contact(image, r.walk, &r.rooms, plate, [0.; 2], &mut r.helm_clear);
+                if let Some((stairs, cleared)) = &mut r.stair_rim {
+                    rim_contact(image, r.walk, &r.rooms, *stairs, STAIR_LANDING, cleared);
+                }
             }
             if update_all || !r.crew.is_empty() {
                 let captain = r.captain.iter().map(|m| (m, None));
@@ -1249,6 +1347,10 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             if let Some(walk) = r.walk {
                 if on && (walk.enclosed || walk.car.is_some()) && !r.rooms.is_empty() {
                     super::cruise::lights::draw(image, b, h, walk, &mut r.cabin_light);
+                }
+                if routes_on {
+                    r.last = Some(b);
+                    return;
                 }
                 // Keep the plate frozen and level. Never warp the player onto
                 // it from elsewhere. Carry only a change in tread height
@@ -1353,7 +1455,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
                             frame.unwrap_or(0), err(actor, contact), err(plate, contact), err(actor, plate));
                     }
                 }
-            } else if let (true, true, Some(l)) = (on, moved, r.last) {
+            } else if !routes_on && native.is_none() && let (true, true, Some(l)) = (on, moved, r.last) {
                 let t = place([p[0] + b[0] - l[0], p[1] + b[1] - l[1], p[2]]);
                 call(image + SET_COORDS_NO_OFFSET, &[me[0], me[1], t[0], t[1], 0, 0, 0, 0]);
                 r.carried += 1;
@@ -1579,6 +1681,16 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
             let parts: Vec<&str> = step.split(':').collect();
             let entity_of = |list: &[Made], kind: Kind, n: usize| list.iter().filter(|m| m.kind == kind && m.entity != [0; 2]).nth(n).map(|m| m.entity);
             match parts.as_slice() {
+                ["nativedeck", mode, n, x] => {
+                    if let (Ok(n), Ok(x)) = (n.parse::<usize>(), x.parse::<f32>())
+                        && let Some(boat) = entity_of(&st.made, Kind::Vehicle, n)
+                    {
+                        native_deck::start(image, now, me, boat, s, mode, x);
+                    } else {
+                        tracing::warn!("native trial: {step} missing test boat");
+                    }
+                }
+                ["nativeboard"] => native_deck::board(image, me, now),
                 [k @ ("veh" | "ped"), model, at] => {
                     let p = nums(at);
                     if p.len() < 4 {
@@ -2070,7 +2182,7 @@ pub(super) unsafe fn tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64, w
                     match (boat, ship) {
                         (Some(b), Some(sh)) => {
                             call(image + FREEZE, &[sh[0], sh[1], 1]);
-                            *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat: b, ship: sh, offset: [0.0; 2], turn: turn.parse().unwrap_or(90.0), z: z.parse().unwrap_or(0.0), next: 0, next_log: 0, moves: 0, plate: None, walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 1000 });
+                            *RIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rig { boat: b, ship: sh, offset: [0.0; 2], turn: turn.parse().unwrap_or(90.0), z: z.parse().unwrap_or(0.0), next: 0, next_log: 0, moves: 0, plate: None, walk: None, captain: None, helm_clear: false, stair_rim: None, hull_hidden: false, fore_shaft_hidden: false, motion: motion::Motion::default(), native: native_deck::Helm::default(), surface: routes::Surface::default(), cabin_light: None, rooms: Vec::new(), details: Vec::new(), crew: Vec::new(), cash: Vec::new(), fixed_pose: MountPose::default(), fixed_walk: None, push: 0.0, last: None, carried: 0, log_every: 1000 });
                             tracing::info!("stretch: {step}: rig on");
                         }
                         _ => tracing::warn!("stretch: {step}: boat {boat:x?} or ship {ship:x?} not there"),

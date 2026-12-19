@@ -123,6 +123,9 @@ const REQUEST_COLLISION: Addr = Addr(0x446_9e80);
 const INTO_VEHICLE: Addr = Addr(0x4bf_8ea0);
 const ENGINE_ON: Addr = Addr(0x4a9_3160);
 const SET_BOAT_ANCHOR: Addr = Addr(0x4a8_e620);
+const SET_BOAT_LOW_LOD_ANCHOR_DISTANCE: Addr = Addr(0x4a8_e740);
+const SET_VEHICLE_LOD_MULTIPLIER: Addr = Addr(0x4a9_3cd0);
+const ACTIVATE_PHYSICS: Addr = Addr(0x44f_bb70);
 const FORWARD_SPEED: Addr = Addr(0x4a9_33c0);
 pub(super) const IS_PED_ON_FOOT: Addr = Addr(0x4bd_1280);
 const CLEAR_NOW: Addr = Addr(0x44b_d5c0);
@@ -1284,7 +1287,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         // A mapped walk uses a fixed local target across a course skip.
         // Preserve it until the jump has carried the passenger and support.
         let keep_walk = jump && w.walk.is_some() && w.levels.as_ref()
-            .is_some_and(|l| l.support().is_some() && walkway::joined(l.at));
+            .is_some_and(|l| l.support().is_some() && (walkway::joined(l.at) || deck::routes::enabled()));
         if (jump && !keep_walk) || (leaving && !lifting && !keep_walk) {
             deck::release(&mut w);
         }
@@ -1294,7 +1297,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         let on_lift_deck = w.levels.as_ref().is_some_and(|l| l.at.on_lift_deck());
         let walking_route = walkway::enabled() && w.mode == Mode::Deck
             && w.levels.as_ref().is_some_and(|l| l.support().is_some());
-        if w.pilot.is_some() || (w.voyage.is_none() && !on_lift_deck && !walking_route) {
+        if (w.pilot.is_some() && !deck::routes::enabled()) || (w.voyage.is_none() && !on_lift_deck && !walking_route) {
             deck::release(&mut w);
         } else if !jump && !leaving {
             deck::walk(image, &mut w, me, b, h, pos, now);
@@ -1613,7 +1616,23 @@ unsafe fn water_check(image: usize) {
 /// # Safety
 /// As `call`.
 unsafe fn clear_ahead(image: usize, b: [f32; 3], a: f32) -> bool {
-    for dist in [30.0f32, 60.0] {
+    // SAFETY: by contract.
+    unsafe { clear_water(image, b, a, [30., 60.], false) }
+}
+
+/// Extra checks for a stalled drive. Require the whole stretch to be
+/// charted open sea as well as a fresh sounding close to the bow.
+/// # Safety
+/// As `call`.
+pub(super) unsafe fn clear_remote_step(image: usize, b: [f32; 3], a: f32) -> bool {
+    let end = [b[0] - a.sin() * 60., b[1] + a.cos() * 60.];
+    searoute::straight([b[0], b[1]], end)
+        // SAFETY: by contract.
+        && unsafe { clear_water(image, b, a, [2., 30., 60.], true) }
+}
+
+unsafe fn clear_water(image: usize, b: [f32; 3], a: f32, distances: impl IntoIterator<Item = f32>, remote: bool) -> bool {
+    for dist in distances {
         let p = [b[0] - a.sin() * dist, b[1] + a.cos() * dist];
         let mut wh = [0u64; 2];
         let q = place([p[0], p[1], 10.0]);
@@ -1623,6 +1642,18 @@ unsafe fn clear_ahead(image: usize, b: [f32; 3], a: f32) -> bool {
             return false;
         }
         let top = f32::from_bits(wh[0] as u32);
+        if !top.is_finite() { return false; }
+        if remote {
+            // Require a completed miss through the whole clearance band.
+            // A pending or invalid probe cannot authorize a drive step.
+            let from = [p[0], p[1], top + 6.];
+            let to = [p[0], p[1], top - 3.];
+            // SAFETY: same live world and map mask as a normal sounding.
+            if !matches!(unsafe { super::air::probe_against(image, from, to, [0; 2], 1, 7) }, Ok(None)) {
+                return false;
+            }
+            continue;
+        }
         // From 12 m up: a causeway or a low bridge is met above the water
         // (run 753 stopped against one off Dalton Island); under a high
         // bridge's deck the depth is sounded again from below it.
@@ -1929,7 +1960,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             if on {
                 // A harbour pilot may also turn the ship. Translate a room
                 // passenger in deck axes, or a side wall can land on them.
-                let target = if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck()) {
+                let target = if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck() || deck::routes::enabled()) {
                     let (origin, yaw, _, _) = deck::hull_pose(image, w.ship);
                     let at = deck::relocate(p, origin, yaw, to, heading);
                     tracing::info!("ship levels: carried through jump in {} to {at:.2?}", l.at.title());
@@ -1992,9 +2023,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
                 } else {
                     (plan(i, b), format!("The captain sets course for {}.", DESTS[i].name))
                 };
-                call(image + FREEZE, &[boat[0], boat[1], 0]);
-                call(image + SET_BOAT_ANCHOR, &[boat[0], boat[1], 0]);
-                call(image + ENGINE_ON, &[boat[0], boat[1], 1, 1, 0]);
+                release_anchor(image, boat);
                 if w.voyage.is_none() { w.throttle = None; }
                 w.plan = course;
                 w.look_next = now;
@@ -2315,6 +2344,28 @@ unsafe fn put(image: usize, me: [u64; 2], at: [f32; 3], heading: f32) {
     }
 }
 
+/// Only the hidden drive needs the extended anchor distance. The pool is
+/// 157 m from the helm and its camera can be farther still. Leave the
+/// game's settings on other boats alone. Explicit stops still anchor it.
+pub(super) unsafe fn release_anchor(image: usize, boat: [u64; 2]) {
+    // SAFETY: the caller just verified the live cruise drive.
+    unsafe {
+        call(image + FREEZE, &[boat[0], boat[1], 0]);
+        // Keep the hull's physical drive simulated when it is behind the
+        // passenger's camera. An anchor release alone can leave it asleep.
+        let lod = image + SET_VEHICLE_LOD_MULTIPLIER;
+        if lod != 0 { call(lod, &[boat[0], boat[1], f(4.)]); }
+        let activate = image + ACTIVATE_PHYSICS;
+        if activate != 0 { call(activate, &boat); }
+        let distance = image + SET_BOAT_LOW_LOD_ANCHOR_DISTANCE;
+        if distance != 0 {
+            call(distance, &[boat[0], boat[1], f(250.)]);
+        }
+        call(image + SET_BOAT_ANCHOR, &[boat[0], boat[1], 0]);
+        call(image + ENGINE_ON, &[boat[0], boat[1], 1, 1, 0]);
+    }
+}
+
 /// Stop the live helm boat and hold it still enough to walk at rest.
 unsafe fn hold(image: usize, boat: [u64; 2]) {
     super::stretch::rig_steer(boat, None, 0);
@@ -2463,6 +2514,7 @@ pub(super) unsafe fn tests(world: u64) {
             "helm" => helm_pressed(),
             "below" => pressed(2),
             "suite" => pressed(10 + SUITE as u8),
+            test if test.starts_with("native:") => deck::routes::request(&test[7..]),
             "water" => WORLD.lock().unwrap_or_else(|e| e.into_inner()).water_check = true,
             w if w.starts_with("deckmap:") => {
                 let v: Vec<f32> = w[8..].split(':').filter_map(|x| x.parse().ok()).collect();
