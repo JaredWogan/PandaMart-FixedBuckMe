@@ -283,7 +283,12 @@ pub(super) fn rig_walk(boat: [u64; 2], position: Option<Walk>, now: u64) -> bool
     if r.walk.is_some() != position.is_some() {
         r.last = None;
     }
-    if position.is_none() { super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed); }
+    if position.is_none() {
+        super::SHIP_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+        // A lift can publish a new walk in the same tick as release.
+        // Remount the fixed floors before acquiring that new contact.
+        r.surface.leave();
+    }
     r.motion.publish(&mut r.walk, position, now);
     true
 }
@@ -654,7 +659,7 @@ pub(super) unsafe fn rig_jumped(image: usize, boat: [u64; 2], to: [f32; 2], h: f
     put_floor(plate, origin, h);
     let Some(walk) = r.walk else { return };
     for &RoomMount { entity, model, loc, turn } in &r.rooms {
-        let point = if routes::enabled() && model == mm3(super::cruise::PLATE) {
+        let point = if r.surface.id != [0; 2] && model == mm3(super::cruise::PLATE) {
             if entity == r.surface.id {
                 Some([r.surface.anchor[0], r.surface.anchor[1], r.surface.z])
             } else if entity == r.surface.pad { Some(loc) } else { None }
@@ -1103,25 +1108,28 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             let timer = image + GET_GAME_TIMER;
             let clock = (timer != 0 && now <= r.motion.steering_until())
                 .then(|| call(timer, &[])[0] as u32);
+            let wet = clock.is_some() && image + IN_WATER != 0
+                && call(image + IN_WATER, &r.boat)[0] & 255 != 0;
+            let near_water = r.motion.recent_water(b, now, wet);
             if let Some(dt) = r.motion.game_step(clock)
                 && let Some((_, _, me)) = r.plate
                 && let Some(target) = r.motion.remote_step(b, h, now, dt)
                 && let (Some(w), Some(pose)) = (r.fixed_walk, r.fixed_pose.visible)
                 && image + COLLIDED != 0 && call(image + COLLIDED, &r.boat)[0] & 255 == 0
-                && call(image + IN_WATER, &r.boat)[0] & 255 != 0
+                && image + IN_WATER != 0 && (wet || near_water)
                 && me != [0; 2] && call(image + DOES_EXIST, &me)[0] & 255 != 0
                 && call(image + IN_WATER, &me)[0] & 255 == 0
             {
                 let p = unplace(&call(image + GET_COORDS, &[me[0], me[1], 1]));
                 let distance = (p[0] - b[0]).hypot(p[1] - b[1]);
                 if (90.0..=180.0).contains(&distance) && motion::aboard_at(w, pose, p)
-                    && super::cruise::clear_remote_step(image, b, h) {
+                    && super::cruise::clear_remote_step(image, b, h, wet) {
                     let q = place(target);
                     call(image + SET_COORDS_NO_OFFSET, &[r.boat[0], r.boat[1], q[0], q[1], 0, 0, 0, 0]);
                     b = unplace(&call(image + GET_COORDS, &[r.boat[0], r.boat[1], 1]));
                     if !b.iter().all(|v| v.is_finite()) { return; }
-                    if trace_motion() || (routes::enabled() && r.moves % 60 == 0) {
-                        tracing::info!("cruise test: remote drive step {now} at {:.3} {:.3} distance {distance:.2}", b[0], b[1]);
+                    if trace_motion() || (routes::trial() && (!wet || r.moves % 60 == 0)) {
+                        tracing::info!("cruise test: remote drive step {now} at {:.3} {:.3} distance {distance:.2} wet {wet}", b[0], b[1]);
                     }
                 }
             }
@@ -1132,8 +1140,8 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             if turn.is_none() && r.plate.is_some()
                 && let Some(speed) = r.motion.departure_speed(now)
             {
-                if r.motion.wake_due(now) && b[2] < 2.
-                    && call(image + IN_WATER, &r.boat)[0] & 255 != 0 {
+                // A dry frame must not consume the next anchor retry.
+                if b[2] < 2. && wet && r.motion.wake_due(now) {
                     super::cruise::release_anchor(image, r.boat);
                     tracing::info!("cruise: refreshed stationary drive at {now} ms in water");
                 }
@@ -1192,18 +1200,22 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
         let mut face = None;
         let mut parked_coast = false;
         let before = r.surface.id;
-        let routes_on = routes::enabled();
-        if routes_on {
-            if let (Some((_, _, me)), Some(previous)) = (r.plate, r.fixed_pose.visible)
-                && me != [0; 2] && call(image + DOES_EXIST, &me)[0] & 255 != 0 {
-                let (local, altitude) = r.surface.observe_route(image, now, r.boat, me, previous);
-                let on_foot = image + super::cruise::IS_PED_ON_FOOT != 0
-                    && call(image + super::cruise::IS_PED_ON_FOOT, &me)[0] & 255 != 0;
-                if let Some(step) = r.surface.update(r.boat, local, altitude, on_foot, now) {
-                    r.motion.direct(&mut r.walk, step, now);
-                }
+        // Selection is separate from ownership. A missing prerequisite
+        // leaves the normal controller and camera in charge.
+        if routes::preferred() && !r.surface.retiring && (before == [0; 2] || r.walk.is_some())
+            && let (Some((_, _, me)), Some(previous)) = (r.plate, r.fixed_pose.visible)
+            && me != [0; 2] && call(image + DOES_EXIST, &me)[0] & 255 != 0
+            && native_deck::can_walk(image)
+        {
+            let (local, altitude) = r.surface.observe_route(image, now, r.boat, me, previous);
+            let on_foot = native_deck::on_foot(image, me);
+            if let Some(step) = r.surface.update(image, me, r.boat, local, altitude, on_foot, now) {
+                r.motion.direct(&mut r.walk, step, now);
             }
-        } else if let Some((step, turn)) = r.walk.and_then(|step|
+        }
+        let routes_on = r.surface.id != [0; 2] && !r.surface.retiring && r.walk.is_some();
+        let release_surface = before != [0; 2] && !routes_on;
+        if !routes_on && let Some((step, turn)) = r.walk.and_then(|step|
             super::cruise::deck::passenger_frame(image, r.boat, step, h, now, frame,
                 (stick, sprint, free_aim), anchored, r.plate.map(|(_, _, passenger)| passenger), helm_pivot,
                 r.fixed_pose.mounted().filter(|_| now <= r.motion.steering_until()))) {
@@ -1248,8 +1260,9 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             call(image + SET_ROTATION, &[plate[0], plate[1], prot[0], prot[1], 2, 1]);
             if let Some(spare) = reserve {
                 r.surface.place_route(image, plate, spare, before, b, h, me, now);
-            } else if routes_on {
+            } else if release_surface {
                 r.surface.release_route(image, plate, r.fixed_walk.and_then(|w|w.support));
+                r.helm_clear = false;
             }
             if let Some(speed) = native {
                 native_deck::Helm::publish(image, plate, speed);
@@ -1259,7 +1272,7 @@ pub(super) unsafe fn rig_frame(image: usize, now: u64, poll: bool) {
             // followers so a plate which just left the set is put back.
             let pose_key = [b[0], b[1], h];
             let previous = r.fixed_pose.mounted();
-            let update_all = previous != Some(pose_key) || r.moves % 120 == 0 || (routes_on && r.walk.is_some() != r.fixed_walk.is_some());
+            let update_all = previous != Some(pose_key) || r.moves % 120 == 0 || release_surface || (routes_on && before == [0; 2]);
             let helm_support = r.walk.and_then(helm_mount);
             // Use the same displayed pose as the pile and passenger, even at
             // anchor or before the first cash prop has been made.

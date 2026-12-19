@@ -39,7 +39,7 @@ pub(super) fn request(w: &World) -> Option<(Handle, Lens, Point)> {
     // The legacy camera expects a plate centred under the player. The
     // native controller parks that plate, or hands it to another floor.
     // Leave the chase camera active. Ride cameras have their own owner.
-    if deck::routes::enabled() { return None; }
+    if deck::routes::active(w) { return None; }
     let walk = w.walk.as_ref()?;
     let levels = w.levels.as_ref()?;
     if w.ashore || w.fade.is_some() || walk.ride.moving() { return None; }

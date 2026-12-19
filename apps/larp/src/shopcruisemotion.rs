@@ -175,6 +175,7 @@ pub(super) struct Motion {
     last_game_ms: Option<u32>,
     stopped_since: Option<u64>,
     next_wake: u64,
+    last_wet: Option<([f32; 2], u64)>,
     yaw_rate: f32,
     sample_frame: Option<u32>,
     fallback_at: u64,
@@ -565,6 +566,7 @@ impl Motion {
             self.left_anchor = false;
             self.stopped_since = None;
             self.next_wake = 0;
+            self.last_wet = None;
             self.yaw_rate = 0.;
         }
         if next.is_some() { self.rail_until = 0; }
@@ -580,6 +582,26 @@ impl Motion {
     pub(super) fn game_step(&mut self, game_ms: Option<u32>) -> Option<u32> {
         let last = std::mem::replace(&mut self.last_game_ms, game_ms)?;
         game_ms?.checked_sub(last).filter(|ms| (1..=50).contains(ms))
+    }
+
+    // Native water contact can briefly disappear between waves. Only an
+    // already moving ship within one second and ten metres of actual hull
+    // contact can coast. A simulated step never renews the contact window.
+    // Clearance and a fresh local depth reading are still required.
+    pub(super) fn recent_water(&mut self, b: [f32; 3], now: u64, wet: bool) -> bool {
+        if !self.left_anchor || self.rudder.is_none_or(|(_, end)| now > end)
+            || !b.into_iter().all(f32::is_finite) || b[2].abs() >= 2.
+        {
+            self.last_wet = None;
+            return false;
+        }
+        if wet {
+            self.last_wet = Some(([b[0], b[1]], now));
+        }
+        self.last_wet.is_some_and(|([x, y], t)| {
+            now.checked_sub(t).is_some_and(|age| age <= 1000)
+                && (x - b[0]).hypot(y - b[1]) <= 10.
+        })
     }
 
     // A distant, off-camera boat can stop integrating XY entirely while
@@ -1309,6 +1331,29 @@ mod tests {
         assert_eq!(m.remote_step(p, 0., 251, 11), None);
         m.steer(None, 252);
         assert_eq!(m.remote_step(p, 0., 255, 15), None);
+    }
+
+    #[test]
+    fn water_contact_expires_by_time_distance_and_voyage() {
+        let order = HelmOrder { aim: 0., speed: 7.5, radius: 200. };
+        let mut m = Motion::default();
+        m.steer(Some(order), 0);
+        assert!(!m.recent_water([0.; 3], 0, true));
+        m.turn([0.; 3], 0., 0);
+        m.turn([0., 0.15, 0.], 0., 20);
+        assert!(!m.recent_water([0.; 3], 20, false));
+        assert!(m.recent_water([0.; 3], 40, true));
+        assert!(!m.recent_water([0., 10.1, 0.], 80, false));
+        for t in (200..=1000).step_by(200) {
+            m.steer(Some(order), t);
+            assert!(m.recent_water([0., 6., 0.], t, false));
+        }
+        assert!(!m.recent_water([0., 6., 0.], 1041, false));
+        assert!(!m.recent_water([0., 6., f32::NAN], 1050, true));
+        assert!(m.recent_water([0., 6., 0.], 1060, true));
+        m.steer(None, 1070);
+        assert!(!m.recent_water([0., 6., 0.], 1080, false));
+        assert!(m.last_wet.is_none());
     }
 
     #[test]

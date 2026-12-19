@@ -580,6 +580,22 @@ impl Levels {
         if result == target { to } else { super::walkway::sub(result, origin) }
     }
 
+    // The mobile floors replace fixed landings. Keep the old walking
+    // system if a missing lift or floor could leave a passenger stranded.
+    pub(super) unsafe fn native_ready(&self, image: usize, top: Handle) -> bool {
+        if !self.ready || !self.outer || !super::car::forward_enabled() {
+            return false;
+        }
+        let floors = [top, self.support().unwrap_or_default(),
+            self.plate(Stop::Lobby, [0; 2]), self.plate(Stop::Outside(5), [0; 2])];
+        let barge = super::super::mm3(super::PLATE);
+        floors.iter().enumerate().all(|(i, &e)| !floors[..i].contains(&e)
+            && unsafe { live(image, e, barge) })
+            && [super::car::DOOR, super::car::FORE_DOOR].iter().all(|&door|
+                self.pieces.iter().any(|p| p.model == super::car::MODEL && p.loc == door
+                    && unsafe { live(image, p.handle, p.model) }))
+    }
+
     pub(super) fn car_handle(&self) -> Option<Handle> {
         // Both cars use the same model. A mount is identified by its
         // immutable surveyed threshold, never by creation order.

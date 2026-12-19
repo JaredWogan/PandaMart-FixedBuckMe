@@ -269,7 +269,7 @@ pub(super) fn surveyed(stop: Stop, q: [f32; 2], door: bool) -> bool {
 // The existing stick step is at most 0.192 m, shorter than one cell.
 // Reject diagonal shortcuts through a pair of walls. Sliding along a
 // remaining clear axis makes a handrail feel like a wall.
-fn constrain(stop: Stop, p: [f32; 2], target: [f32; 2], door: bool) -> [f32; 2] {
+pub(super) fn constrain(stop: Stop, p: [f32; 2], target: [f32; 2], door: bool) -> [f32; 2] {
     let valid = |q| {
         let upper = !lower(stop) && !aft(stop) && stop != Stop::Cabins;
         surveyed(stop, q, door) && (!upper || (door && super::car::portal(stop, q))

@@ -11,7 +11,7 @@ use super::{Addr, GET_COORDS, IS_PED_ON_FOOT, PLATE_TOP, World, call, flat, hold
 pub(in crate::shoprooms) mod routes;
 
 const CAMERA_ROTATION: Addr = Addr(0x3cd_1fc0);
-pub(super) const DEAD_OR_DYING: Addr = Addr(0x4bd_0030);
+pub(in crate::shoprooms) const DEAD_OR_DYING: Addr = Addr(0x4bd_0030);
 
 /// A point in the level deck's local axes. A turn with the ship is not a step.
 pub(in crate::shoprooms) fn local(p: [f32; 3], floor: [f32; 3], heading: f32) -> [f32; 3] {
@@ -238,6 +238,7 @@ impl Pace {
 }
 
 pub(super) struct Watch {
+    control: routes::Control,
     pace: Pace,
     trace_back: bool,
     trial: Option<usize>,
@@ -322,7 +323,7 @@ impl Watch {
 pub(super) fn passenger(w: &World, b: [f32; 3], h: f32) -> [f32; 3] {
     let center = super::levels::center(w, b, h);
     match (&w.levels, &w.walk) {
-        (Some(l), Some(watch)) if l.support().is_some() && walkway::joined(l.at) =>
+        (Some(l), Some(watch)) if l.support().is_some() && (walkway::joined(l.at) || routes::active(w)) =>
             world(center, h, watch.at, center[2]),
         _ => center,
     }
@@ -667,7 +668,7 @@ pub(in crate::shoprooms) unsafe fn vertical_probe(
 pub(super) unsafe fn walk(image: usize, w: &mut World, me: [u64; 2], b: [f32; 3], h: f32, p: [f32; 3], now: u64) {
     // A private helm run has just one real support underfoot. Never
     // create a virtual stride target or use the mapped route recovery.
-    if w.walk_failed || stretch::native_helm() || routes::enabled() {
+    if w.walk_failed || stretch::native_helm() || routes::trial() || routes::active(w) {
         return;
     }
     // arrive() changes Riding into Leaving before the floor check. Publish
@@ -740,7 +741,7 @@ pub(super) unsafe fn walk(image: usize, w: &mut World, me: [u64; 2], b: [f32; 3]
             let path = if setting.as_deref()==Some("1") && switch("LARP_CRUISE_TEST").is_some() {
                 switch("LARP_CRUISE_PATH").and_then(|v|v.parse().ok()).unwrap_or(0)
             } else {0};
-            w.walk = Some(Watch { pace: Pace::default(), trace_back: false, trial: None, survey_start: now, path, ride: car::Ride::Ready, lag: None, at, plate_z, last: now, input_frame: now, input_samples: 0, sample: (point, now), next_log: now, trace: setting.as_deref() == Some("1") });
+            w.walk = Some(Watch { control: routes::Control::Waiting, pace: Pace::default(), trace_back: false, trial: None, survey_start: now, path, ride: car::Ride::Ready, lag: None, at, plate_z, last: now, input_frame: now, input_samples: 0, sample: (point, now), next_log: now, trace: setting.as_deref() == Some("1") });
             tracing::info!("cruise deck: walking on the level floor");
         }
         let Some(watch) = &mut w.walk else { return };
@@ -1175,7 +1176,7 @@ mod tests {
     }
 
     fn watch() -> Watch {
-        Watch { pace: Pace::default(), trace_back: false, trial: None, survey_start: 0, path:0, ride:car::Ride::Ready, lag: None, at: [0.0; 2], last: 0, input_frame: 0, input_samples: 0, sample: ([0.0, 0.0, 0.9], 0), next_log: 0, trace: false, plate_z: PLATE_Z }
+        Watch { control: routes::Control::Waiting, pace: Pace::default(), trace_back: false, trial: None, survey_start: 0, path:0, ride:car::Ride::Ready, lag: None, at: [0.0; 2], last: 0, input_frame: 0, input_samples: 0, sample: ([0.0, 0.0, 0.9], 0), next_log: 0, trace: false, plate_z: PLATE_Z }
     }
 
     #[test]

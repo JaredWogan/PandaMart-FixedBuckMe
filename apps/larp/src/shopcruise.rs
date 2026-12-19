@@ -1287,7 +1287,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         // A mapped walk uses a fixed local target across a course skip.
         // Preserve it until the jump has carried the passenger and support.
         let keep_walk = jump && w.walk.is_some() && w.levels.as_ref()
-            .is_some_and(|l| l.support().is_some() && (walkway::joined(l.at) || deck::routes::enabled()));
+            .is_some_and(|l| l.support().is_some() && (walkway::joined(l.at) || deck::routes::active(&w)));
         if (jump && !keep_walk) || (leaving && !lifting && !keep_walk) {
             deck::release(&mut w);
         }
@@ -1297,7 +1297,7 @@ unsafe fn ship_tick(image: usize, me: [u64; 2], s: &mut Rooms, now: u64) {
         let on_lift_deck = w.levels.as_ref().is_some_and(|l| l.at.on_lift_deck());
         let walking_route = walkway::enabled() && w.mode == Mode::Deck
             && w.levels.as_ref().is_some_and(|l| l.support().is_some());
-        if (w.pilot.is_some() && !deck::routes::enabled()) || (w.voyage.is_none() && !on_lift_deck && !walking_route) {
+        if (w.pilot.is_some() && !deck::routes::active(&w)) || (w.voyage.is_none() && !on_lift_deck && !walking_route) {
             deck::release(&mut w);
         } else if !jump && !leaving {
             deck::walk(image, &mut w, me, b, h, pos, now);
@@ -1624,11 +1624,14 @@ unsafe fn clear_ahead(image: usize, b: [f32; 3], a: f32) -> bool {
 /// charted open sea as well as a fresh sounding close to the bow.
 /// # Safety
 /// As `call`.
-pub(super) unsafe fn clear_remote_step(image: usize, b: [f32; 3], a: f32) -> bool {
+pub(super) unsafe fn clear_remote_step(image: usize, b: [f32; 3], a: f32, wet: bool) -> bool {
     let end = [b[0] - a.sin() * 60., b[1] + a.cos() * 60.];
     searoute::straight([b[0], b[1]], end)
         // SAFETY: by contract.
-        && unsafe { clear_water(image, b, a, [2., 30., 60.], true) }
+        && unsafe {
+            (wet || clear_water(image, b, a, [0.], true))
+                && clear_water(image, b, a, [2., 30., 60.], true)
+        }
 }
 
 unsafe fn clear_water(image: usize, b: [f32; 3], a: f32, distances: impl IntoIterator<Item = f32>, remote: bool) -> bool {
@@ -1644,6 +1647,11 @@ unsafe fn clear_water(image: usize, b: [f32; 3], a: f32, distances: impl IntoIte
         let top = f32::from_bits(wh[0] as u32);
         if !top.is_finite() { return false; }
         if remote {
+            // Without native contact the hull must still be at the
+            // measured water surface, with clear depth directly below.
+            if dist == 0. && (b[2] - top).abs() > 1.5 {
+                return false;
+            }
             // Require a completed miss through the whole clearance band.
             // A pending or invalid probe cannot authorize a drive step.
             let from = [p[0], p[1], top + 6.];
@@ -1960,7 +1968,7 @@ unsafe fn voyage(image: usize, me: [u64; 2], w: &mut World, boat: [u64; 2], b: [
             if on {
                 // A harbour pilot may also turn the ship. Translate a room
                 // passenger in deck axes, or a side wall can land on them.
-                let target = if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck() || deck::routes::enabled()) {
+                let target = if let Some(l) = w.levels.as_ref().filter(|l| l.at.on_lift_deck() || deck::routes::active(&w)) {
                     let (origin, yaw, _, _) = deck::hull_pose(image, w.ship);
                     let at = deck::relocate(p, origin, yaw, to, heading);
                     tracing::info!("ship levels: carried through jump in {} to {at:.2?}", l.at.title());

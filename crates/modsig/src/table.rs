@@ -86,6 +86,7 @@ pub static ENTRIES: &[Entry] = &[
     native("DRAW_LIGHT_WITH_RANGE", 0x3c07a90, "cruisedeck", 0xf206d80b2d261fb3),
     native("GET_ENTITY_POPULATION_TYPE", 0x3c0a5a0, "yacht", 0x492847a4521d779d),
     native("GET_ENTITY_SCRIPT", 0x3c0a820, "yacht", 0x5b4d4934a2e49b9e),
+    native("GET_ENTITY_SPEED_VECTOR", 0x3c0a880, "stretch", 0x95be623a0d24f67e),
     native("GET_ENTITY_SPEED", 0x3c0a900, "yacht", 0x5acc207e04945aef),
     native("GET_ENTITY_TYPE", 0x3c0a9e0, "rooms", 0x5b994b1f68096953),
     native("_GET_PINNED_MAP_ENTITY", 0x3c0c030, "rooms", 0x447c2625b8ca1d5b),

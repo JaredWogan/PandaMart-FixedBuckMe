@@ -8,6 +8,8 @@ const ANCHOR: Addr = Addr(0x4a8_e620);
 const COLLISION: Addr = Addr(0x3c1_34d0);
 const DISABLED: Addr = Addr(0x3c0_9ca0);
 const VELOCITY: Addr = Addr(0x3c1_4f10);
+const SPEED_VECTOR: Addr = Addr(0x3c0_a880);
+const STANDING_Z: f32 = 3.007;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static TEST: Mutex<Option<Trial>> = Mutex::new(None);
 
@@ -467,7 +469,92 @@ fn helm_surface_velocity_uses_actual_travel_and_discards_skips() {
 // Helm and reserve barge are the only two walking supports in a native
 // route. Other barge models stay clear below the hull during this test.
 use super::super::cruise::deck::routes;
+pub(super) fn can_walk(image: usize) -> bool {
+    crate::modaddr::resolving() && [COLLISION, SET_COORDS_NO_OFFSET, SET_ROTATION,
+        super::super::cruise::IS_PED_ON_FOOT, super::super::cruise::deck::DEAD_OR_DYING]
+        .iter().all(|&address| image + address != 0)
+}
+
+pub(super) unsafe fn on_foot(image: usize, me: Entity) -> bool {
+    unsafe {
+        call(image + super::super::cruise::IS_PED_ON_FOOT, &me)[0] & 255 != 0
+            && call(image + super::super::cruise::deck::DEAD_OR_DYING, &[me[0],me[1],1])[0] & 255 == 0
+    }
+}
+
+// A skipped physics step can leave a small vertical velocity on a flat
+// moving barge. Preserve the exact horizontal velocity, gait and heading.
+// Only damp a slow drift away from the settled standing height.
+fn settle_velocity(height: f32, velocity: [f32; 3]) -> Option<[f32; 3]> {
+    let error = height - STANDING_Z;
+    let [x, y, vz] = velocity;
+    if !(0.012..=0.165).contains(&error.abs()) || !vz.is_finite() || vz.abs() > 0.38
+        || !x.is_finite() || !y.is_finite() || x.hypot(y) > 26.
+        || error * vz < 0. && vz.abs() > 0.004 {
+        return None;
+    }
+    // Inside three centimetres, brake without reversing direction.
+    // A proportional push here created a small repeating bob at idle.
+    if error.abs() < 0.03 {
+        return (vz.abs() > 0.0005).then_some([x, y, 0.]);
+    }
+    Some([x, y, (-1.5 * error).clamp(-0.10, 0.10)])
+}
+
+#[test]
+fn settling_preserves_world_motion_and_excludes_falls_jumps_and_recovery() {
+    let before = [-1.4, 12., -0.17];
+    let after = settle_velocity(2.98, before).unwrap();
+    assert_eq!(&after[..2], &before[..2]);
+    assert_eq!(after[2], 0.);
+    assert!(settle_velocity(2.98, after).is_none());
+    assert_eq!(settle_velocity(3.021, [0., 0., 0.012]), Some([0.; 3]));
+    assert!(settle_velocity(2.94, before).unwrap()[2] > 0.);
+    assert!(settle_velocity(3.05, [0., 0., 0.01]).unwrap()[2] < 0.);
+    for (z, v) in [(3.007, 0.), (2.98, 0.05), (3.1, -0.05), (2.99, -2.),
+        (3.10, 1.), (4., 0.), (3.05, f32::NAN), (f32::NAN, 0.)] {
+        assert!(settle_velocity(z, [0., 0., v]).is_none());
+    }
+}
+
 impl routes::Surface {
+    // SAFETY: live local actor and selected moving plate on the script thread.
+    unsafe fn settle(&mut self, image: usize, me: Entity, p: [f32; 3], now: u64) {
+        let height = p[2] - self.z;
+        if self.id == [0; 2] || self.lift_moving || now < self.settle_after
+            || !(0.012..=0.165).contains(&(height - STANDING_Z).abs())
+            || [SPEED_VECTOR, SPEED, VELOCITY, DISABLED, super::super::LOS_PROBE,
+                super::super::SHAPE_RESULT].iter().any(|&key| image + key == 0) {
+            return;
+        }
+        self.settle_after = now + 110;
+        unsafe {
+            if !check_footing(image, me, false) || !on_foot(image, me) { return; }
+            // World axes. Refuse a stale or implausible vector before
+            // echoing its horizontal components back to the game.
+            let v = unplace(&call(image + SPEED_VECTOR, &[me[0], me[1], 0]));
+            let speed = f32::from_bits(call(image + SPEED, &me)[0] as u32);
+            if !speed.is_finite() || (v[0].hypot(v[1]).hypot(v[2]) - speed).abs() > 0.04 {
+                return;
+            }
+            let Some(next) = settle_velocity(height, v) else { return };
+            let (status, hit, z, ent) = super::super::cruise::deck::vertical_probe(
+                image, me, p, p[2] + 0.25, p[2] - 2.);
+            // At a stopped landing the cabin overlaps the mobile plate.
+            // Accept only the verified floor of the current cabin or plate.
+            let cabin = self.lift == Some(ent) && located(image, ent);
+            if status != 2 || !hit || (ent != self.id && !cabin) || !(0.82..=1.20).contains(&(p[2] - z))
+                || (z - self.z - super::super::cruise::PLATE_TOP).abs() > 0.03 || call(image + DISABLED, &ent)[0] & 255 != 0 {
+                return;
+            }
+            let q = place(next);
+            call(image + VELOCITY, &[me[0], me[1], q[0], q[1]]);
+            if routes::trial() || routes::player_test() {
+                tracing::info!("native settle: t {now} height {height:.5} velocity {v:.5?} to {:.4}", next[2]);
+            }
+        }
+    }
+
     pub(super) unsafe fn observe_route(
         &mut self,
         image: usize,
@@ -479,7 +566,7 @@ impl routes::Surface {
         let actor = pose(image, me);
         let [x, y, h] = previous;
         let [f, r, _] = super::super::cruise::deck::local(actor.0, [x, y, 0.], h);
-        if self.name.is_some() && located(image, self.id) {
+        if (self.name.is_some() || routes::player_test()) && located(image, self.id) {
             let (d, yaw) = pose(image, self.id);
             let [a, b] = self.anchor;
             // Express the actual plate in the same hull frame even when
@@ -506,6 +593,9 @@ impl routes::Surface {
                 );
                 self.next_pos = now + 50;
             }
+        }
+        if self.id != [0; 2] && !self.retiring {
+            unsafe { self.settle(image, me, actor.0, now) };
         }
         ([f, r], actor.0[2])
     }
@@ -593,7 +683,6 @@ impl routes::Surface {
                 // in both stationary helm trials. Even 3 cm of initial air
                 // can leave a vertical velocity after a missed floor update.
                 // This placement happens once, only at a QA station transfer.
-                const STANDING_Z: f32 = 3.007;
                 let p = super::super::cruise::deck::world(origin, h, at, self.z + STANDING_Z);
                 let q = place(p);
                 call(image + REQUEST_COLLISION, &[q[0], q[1]]);

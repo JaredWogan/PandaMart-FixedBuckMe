@@ -32,10 +32,10 @@ fn dll_dir(module: usize) -> Option<PathBuf> {
 
 /// The settings read through [`larp_core::given`].
 #[cfg(target_os = "linux")]
-const SETTINGS: [&str; 10] = [
+const SETTINGS: [&str; 11] = [
     "LARP_SHOP", "LARP_SHOP_PICTURES", "LARP_PANDAMART_INI", "PHONEMOD_CRUISE_DECKS",
     "PHONEMOD_CRUISE_WALKWAYS", "PHONEMOD_CRUISE_CAR", "PHONEMOD_CRUISE_FORE",
-    "LARP_PANDAMART_LANG", "PHONEMOD_LANG", "LARP_GAME_LANGUAGE",
+    "PHONEMOD_CRUISE_NATIVE_WALK", "LARP_PANDAMART_LANG", "PHONEMOD_LANG", "LARP_GAME_LANGUAGE",
 ];
 
 /// `phonemod.ini` beside the DLL: `NAME=value` lines for the mod's
