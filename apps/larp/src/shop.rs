@@ -1176,7 +1176,10 @@ pub(crate) fn install(image: usize, host_player: Option<fn() -> [u64; 2]>) -> bo
         // found by decoding and refused if they hold or are the target of a
         // branch; the hook has the handler's signature; no title code runs yet.
         match unsafe { larp_loader::detour_found(at, at + 0x30, player_ped_id as *const () as usize, &ORIGINAL) } {
-            Ok(()) => tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only"),
+            Ok(()) => {
+                tracing::info!("shop probe: on (LARP_SHOP_PROBE), natives are called inside PLAYER_PED_ID, read only");
+                crate::q6moneylog::install(image);
+            }
             Err(e) => {
                 tracing::warn!("shop probe: PLAYER_PED_ID at title+{PLAYER_PED_ID:#x} not detoured: {e}");
                 return false;
