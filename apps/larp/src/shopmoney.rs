@@ -2601,6 +2601,11 @@ pub(crate) unsafe fn set_transaction_info(image: usize, inventory: u32, request:
 ///
 /// # Safety
 /// As `start`.
+/// The naming test is still to run (business takings wait for it).
+pub(crate) fn tx_testing() -> bool {
+    std::env::var("LARP_Q6_TXTEST").as_deref() != Ok("0") && TX_TEST_STEP.load(Ordering::Relaxed) < 7
+}
+
 pub(crate) unsafe fn tx_test(image: usize, inventory: u32, all: &[Item], now: u64) -> bool {
     const STEPS: usize = 7;
     if std::env::var("LARP_Q6_TXTEST").as_deref() == Ok("0") || TX_TEST_STEP.load(Ordering::Relaxed) >= STEPS {
@@ -2609,10 +2614,10 @@ pub(crate) unsafe fn tx_test(image: usize, inventory: u32, all: &[Item], now: u6
     let next = TX_TEST_NEXT.load(Ordering::Relaxed);
     if next == 0 {
         // Let the load settle first.
-        TX_TEST_NEXT.store(now + 20_000, Ordering::Relaxed);
+        TX_TEST_NEXT.store(now + 15_000, Ordering::Relaxed);
         return false;
     }
-    if now < next || !crate::modsave::ready() || crate::business::daily_outstanding() {
+    if now < next || !crate::modsave::ready() {
         return false;
     }
     // SAFETY: by contract, throughout.

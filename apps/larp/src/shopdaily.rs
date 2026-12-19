@@ -134,6 +134,12 @@ impl Receipt {
             if (1..=i64::from(self.amount)).contains(&got) {
                 return Result::Credited(got as u32);
             }
+            // More than asked: the title's own income landed there too (its
+            // sales go on to the next account as these takings do). The
+            // takings are in; never pay them twice, never block on it.
+            if got > i64::from(self.amount) && !buckme::extend() {
+                return Result::Credited(self.amount);
+            }
         }
         if got == 0 && (self.live.is_none() || state == Some(6)) { return Result::Refused; }
         // A vanished record or a timeout is not a refusal. No second income
@@ -162,7 +168,9 @@ impl Receipt {
         // SAFETY: one observed inventory; never infer a credit from the
         // aggregate (a simultaneous store purchase can alter that total).
         let all = unsafe { super::stacks(image, inventory) };
-        let account = buckme::account(&unsafe { super::purse(image, inventory, &all) })
+        // The receipt's own stack (BuckMe, or the account the takings went on
+        // to when BuckMe was at the title's limit).
+        let account = all.iter().copied().find(|c| c.guid == self.target.guid && c.parent == self.target.parent)
             .filter(|&c| valid_target(c, &all));
         let result = self.observed(account, state, expired);
         if result != Result::Waiting && (busy() || result != Result::Uncertain) {
