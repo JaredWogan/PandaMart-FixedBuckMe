@@ -49,14 +49,14 @@ VODKA and keeps that licence. The licence texts of the third-party code compiled
 into VODKA are in licenses\ (D3D12 Memory Allocator, libdeflate, opus,
 VI-Ultrawide).
 
-This package supplies mods/phonemod-v6.6.dll for stock VODKA.
+This package supplies mods/phonemod-v6.7.dll for stock VODKA.
 The combined work is covered by the GPL-3.0-or-later.
 The complete source, build scripts and shaders are in source.zip.
-Source commit 90fb044a4119e7884ffab876a2e3934dd7c7c18c.
+Source commit da4f9a4391aa8cb5bb7f5ff4294882c0ea0964dc.
 
 Rebuilding the Windows DLL with photos
 
-Extract PandaMart-v6.6-build-assets.zip separately. Set PANDAKEA_PHOTOS
+Extract PandaMart-v6.7-build-assets.zip separately. Set PANDAKEA_PHOTOS
 to the absolute path of its build-assets/pandakea directory before
 building. It supplies all 662 photos, 00.png through 661.png, and a
 manifest.csv with id,key,model,sha256. The app icon is included in

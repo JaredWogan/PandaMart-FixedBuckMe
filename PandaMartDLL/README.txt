@@ -1,4 +1,4 @@
-PandaMart v6.6
+PandaMart v6.7
 Windows, offline story mode only
 For stock VODKA with game build 1794606036
 
@@ -11,10 +11,10 @@ the shader heap setting if needed.
 
 1. Close the game and back up your saves.
 2. Enable Native mods in VODKA.
-3. Extract PandaMart-v6.6.zip.
+3. Extract PandaMart-v6.7.zip.
 4. Copy its mods folder into the folder containing vodka.exe.
    Merge the folders if prompted.
-5. Enable phonemod-v6.6.dll in VODKA's Mods tab.
+5. Enable phonemod-v6.7.dll in VODKA's Mods tab.
 6. Start story mode and open the phone.
 7. Highlight PandaMart and press A.
 
@@ -28,23 +28,34 @@ Updating PandaMart
    mods\pandamart.ini. Leave the matching saves in place.
 2. Move older PandaMart plugins such as phonemod*.dll and phonemod.asi
    out of your mods folders. Leave other mods alone.
-3. If you have the full v6.5 catalog, copy just phonemod-v6.6.dll
+3. If you have the full v6.5 or v6.6 catalog, copy just phonemod-v6.7.dll
    into mods beside vodka.exe.
-   Otherwise, extract PandaMart-v6.6.zip and merge its mods folder
+   Otherwise, extract PandaMart-v6.7.zip and merge its mods folder
    beside vodka.exe. Replace the catalog files. Skip pandamart.ini
    to keep your settings. Missing prices use the new defaults.
-4. Enable only phonemod-v6.6.dll for PandaMart. Two copies can hide
+4. Enable only phonemod-v6.7.dll for PandaMart. Two copies can hide
    map markers and interfere with the phone.
 
 Check these paths in the folder containing vodka.exe.
 
-    mods\phonemod-v6.6.dll
+    mods\phonemod-v6.7.dll
     mods\pandamart.ini
     mods\catalog\
 
 The full ZIP includes the same 266 external photos as v6.5, including
 32 pet portraits and one PandaMed picture. Some pets have no portrait.
 The DLL contains all 662 Pandakea furniture photos.
+
+Changes in v6.7
+
+Your itinerary is your business. PandaMart removes all six known
+tracker types from vehicles you buy. That includes boats and
+aircraft from your hangar.
+
+You can collect cash from the Panda Key vault with an empty BuckMe
+account. If a receipt goes missing, PandaMart checks the deposit
+before settling the payout. Couriers now turn around before walking
+out of the vault.
 
 Phone and furniture
 
@@ -107,7 +118,7 @@ Prices and language
 Close the game before editing settings. Copy entries from the new
 mods\pandamart.ini into the matching sections of your file. Furniture
 prices are under [furniture]. For dealer prices, copy the [dealer]
-section from the v6.6 ZIP. Each price covers one order. Use 0 for a
+section from the v6.7 ZIP. Each price covers one order. Use 0 for a
 free order or default to restore its price.
 
 To change the one-time medical price, edit this entry.
@@ -163,14 +174,14 @@ Source, licences and checksums
 
 Players only need the mods folder. The full ZIP also includes
 source.zip, NOTICE.txt, licence files and SHA256SUMS.txt. Browse the
-source at https://github.com/Leering/PandaMart/tree/v6.6
+source at https://github.com/Leering/PandaMart/tree/v6.7
 Check downloads against the SHA-256 digests on the release page.
-https://github.com/Leering/PandaMart/releases/tag/v6.6
+https://github.com/Leering/PandaMart/releases/tag/v6.7
 
 To rebuild the Windows DLL with all furniture photos, install Rust via
 rustup, Visual Studio Build Tools with the x64 C++ workload and the
 Windows SDK. Extract source.zip. In the folder containing the root
-Cargo.toml, extract PandaMart-v6.6-build-assets.zip so you have
+Cargo.toml, extract PandaMart-v6.7-build-assets.zip so you have
 build-assets\pandakea\manifest.csv and 00.png through 661.png.
 Open PowerShell there and run
 
