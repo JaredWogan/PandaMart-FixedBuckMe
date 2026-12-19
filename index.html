@@ -3,16 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PandaMart: own the coastline, rent the police</title>
+<title>PandaMart v6.6 · Own the coastline. Rent the police.</title>
 <meta name="description" content="PandaMart v6.6 is an offline story mode phone mod for Windows. Buy homes and vehicles, hire a driver, call Arms &amp; Atelier or sign up for PandaMed Platinum.">
 <meta name="theme-color" content="#0b0c0f">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%233fae6a'/%3E%3Ccircle cx='11' cy='12' r='5' fill='%230b0c0f'/%3E%3Ccircle cx='29' cy='12' r='5' fill='%230b0c0f'/%3E%3Ccircle cx='20' cy='22' r='12' fill='%23fff'/%3E%3Cellipse cx='15' cy='21' rx='3' ry='4' fill='%230b0c0f'/%3E%3Cellipse cx='25' cy='21' rx='3' ry='4' fill='%230b0c0f'/%3E%3Cellipse cx='20' cy='28' rx='2' ry='1.4' fill='%230b0c0f'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2040%2040%22%20fill%3D%22%231c1c1e%22%3E%3Ccircle%20cx%3D%2220%22%20cy%3D%2220%22%20r%3D%2220%22%20fill%3D%22%233fae6a%22/%3E%3Ccircle%20cx%3D%2210%22%20cy%3D%2211%22%20r%3D%224.8%22/%3E%3Ccircle%20cx%3D%2230%22%20cy%3D%2211%22%20r%3D%224.8%22/%3E%3Cellipse%20cx%3D%2220%22%20cy%3D%2222%22%20rx%3D%2213.2%22%20ry%3D%2211.4%22%20fill%3D%22%23f8f8f6%22/%3E%3Cellipse%20cx%3D%2215.3%22%20cy%3D%2220.2%22%20rx%3D%223%22%20ry%3D%224.1%22%20transform%3D%22rotate%28-32%2015.3%2020.2%29%22/%3E%3Cellipse%20cx%3D%2224.7%22%20cy%3D%2220.2%22%20rx%3D%223%22%20ry%3D%224.1%22%20transform%3D%22rotate%2832%2024.7%2020.2%29%22/%3E%3Ccircle%20cx%3D%2215.7%22%20cy%3D%2219.6%22%20r%3D%221%22%20fill%3D%22%23f8f8f6%22/%3E%3Ccircle%20cx%3D%2224.3%22%20cy%3D%2219.6%22%20r%3D%221%22%20fill%3D%22%23f8f8f6%22/%3E%3Cellipse%20cx%3D%2220%22%20cy%3D%2225%22%20rx%3D%222.1%22%20ry%3D%221.5%22/%3E%3C/svg%3E">
+<meta property="og:title" content="PandaMart v6.6 · Own the coastline. Rent the police.">
+<meta property="og:description" content="Browse the private island, Pandakea furniture and new Services tab in the free offline story mod for Windows.">
+<meta property="og:image" content="https://leering.github.io/PandaMart/img/v66/key.png">
+<meta property="og:image:alt" content="Panda Key Private Island">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://leering.github.io/PandaMart/">
 <style>
 :root{
   --bg:#0b0c0f; --panel:#17191e; --row:#2b2f38; --row-2:#22252c;
-  --text:#fff; --text-2:#b9bec8; --text-3:#80868f;
-  --accent:#3fae6a; --hair:rgba(255,255,255,.08);
+  --text:#fff; --text-2:#b9bec8; --text-3:#a7aeb9;
+  --accent:#3fae6a; --hair:rgba(255,255,255,.14);
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Times New Roman",serif;
 }
@@ -25,32 +31,6 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 .skip{position:absolute;left:-9999px;top:0}
 .skip:focus{left:16px;top:12px;z-index:30;background:var(--panel);padding:8px 12px;border-radius:8px}
 
-/* Top bar, laid out like the app's tab row */
-.tabs{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:20px;height:56px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--hair)}
-.mark{display:flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font-weight:500;white-space:nowrap}
-.mark svg{width:28px;height:28px;flex:none}
-.tabs ul{display:flex;gap:4px;margin:0;padding:0;list-style:none;overflow-x:auto;scrollbar-width:none}
-.tabs ul::-webkit-scrollbar{display:none}
-.tabs ul a{display:block;padding:7px 12px;border-radius:8px;color:var(--text-2);text-decoration:none;white-space:nowrap;font-size:15px}
-.tabs ul a:hover{background:var(--row);color:var(--text)}
-
-/* Hero */
-.hero{position:relative;background:#000}
-.hero > img{width:100%;max-height:calc(100vh - 56px);object-fit:cover}
-.hero-copy{position:absolute;left:24px;bottom:24px;width:min(540px,calc(100% - 48px));padding:28px 32px;background:rgba(11,12,15,.92);border:1px solid var(--hair);border-radius:16px}
-.hero-brand{display:flex;align-items:center;gap:14px;margin:0 0 6px;font:400 clamp(44px,6vw,76px)/1 var(--serif)}
-.hero-brand svg{width:.8em;height:.8em;flex:none}
-.slogan{margin:0 0 16px;font:400 clamp(24px,2.8vw,34px)/1.2 var(--serif);color:var(--text)}
-.hero-sub{margin:0 0 14px;color:var(--text-2)}
-.pictured{margin:0;font-size:14px;color:var(--text-3)}
-
-/* Sections */
-.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
-main section,.fine,#download{padding:96px 0;border-top:1px solid var(--hair);scroll-margin-top:56px}
-.kicker,.copy p.kicker{margin:0 0 12px;color:var(--accent);font-size:15px}
-h2{margin:0 0 32px;max-width:20ch;font:400 clamp(34px,5vw,62px)/1.08 var(--serif)}
-h3{margin:72px 0 24px;max-width:28ch;font:400 clamp(26px,3.2vw,38px)/1.15 var(--serif)}
-h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--text)}
 .cols{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:56px;align-items:start}
 .copy p{margin:0 0 16px;max-width:62ch;color:var(--text-2)}
 .copy p.lede{color:var(--text);font-size:21px;line-height:1.45}
@@ -58,18 +38,14 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 .copy p.small b{font-weight:500;color:var(--text-2)}
 
 /* Price list, styled like the app's rows */
-.prices{background:var(--panel);border:1px solid var(--hair);border-radius:16px;padding:10px 12px 12px}
-.prices table{width:100%;border-collapse:separate;border-spacing:0 6px}
+.prices{background:var(--panel);padding:0 12px 6px}
+.prices table{width:100%;border-collapse:separate;border-spacing:0}
 .prices caption{caption-side:top;text-align:left;padding:8px 6px 4px;color:var(--text-3);font-size:14px}
-.prices th,.prices td{background:var(--row);padding:11px 14px;vertical-align:top;font-weight:400;font-size:16px;line-height:1.35}
-.prices th{text-align:left;border-radius:10px 0 0 10px}
-.prices td{text-align:right;white-space:nowrap;border-radius:0 10px 10px 0;font-variant-numeric:tabular-nums}
+.prices th,.prices td{border-top:1px solid var(--hair);padding:11px 14px;vertical-align:top;font-weight:400;font-size:16px;line-height:1.35}
+.prices th{text-align:left}
+.prices td{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .prices th span,.prices td span{display:block;margin-top:2px;color:var(--text-3);font-size:13px}
 .prices + .prices{margin-top:16px}
-.tablist{align-self:end}
-.tablist th a{color:var(--text);text-decoration:none}
-.tablist th a:hover{color:var(--accent)}
-.tablist td{color:var(--text-3)}
 
 /* Customer quotes */
 .quote{margin:40px 0 0;padding:2px 0 2px 20px;border-left:2px solid var(--accent)}
@@ -77,14 +53,14 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 .quote footer{font-size:15px;color:var(--text-3)}
 
 /* Galleries */
-.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:28px 16px;margin:48px 0 0;padding:0;list-style:none}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:28px 16px;margin:48px 0 0;padding:0;list-style:none}
 .gallery figure{margin:0}
-.gallery a.shot{display:block;overflow:hidden;background:#000;border:1px solid var(--hair);border-radius:12px}
+.gallery a.shot{display:block;overflow:hidden;background:#000;border:1px solid var(--hair);border-radius:3px}
 .gallery a.shot img{width:100%;aspect-ratio:16/9;object-fit:contain}
 .gallery a.shot:hover img{opacity:.85}
 .gallery figcaption,.banner figcaption{margin-top:10px;font-size:14px;line-height:1.45;color:var(--text-2)}
 .banner{margin:0 0 48px}
-.banner a.shot{display:block;overflow:hidden;border:1px solid var(--hair);border-radius:16px;background:#000}
+.banner a.shot{display:block;overflow:hidden;border:1px solid var(--hair);border-radius:3px;background:#000}
 .banner img{width:100%}
 
 /* Cruise ship destinations */
@@ -104,13 +80,17 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 .fine li{margin:0 0 14px;break-inside:avoid}
 
 /* Out of character: plain and light, so nobody mistakes it for the advert */
-.about{background:#f3f4f6;color:#15181d;padding:80px 0;scroll-margin-top:56px}
+.about{background:#f3f4f6;color:#15181d;padding:80px 0;scroll-margin-top:0}
 .about h2{max-width:none;margin:0 0 20px;font:500 30px/1.25 var(--sans);color:#15181d}
 .about h3{max-width:none;margin:36px 0 12px;font:500 21px/1.3 var(--sans);color:#15181d}
 .about p,.about li{max-width:72ch;color:#2b3038;font-size:17px}
 .about ul{padding-left:22px}
 .about li{margin:0 0 8px}
 .about a{color:#1b6b3d}
+.about details{border-color:#d4dadd;padding:12px 0}
+.about summary{justify-content:space-between}
+.about summary:hover{background:#e9ebef}
+.about summary::after{color:#1b6b3d}
 .about .label{display:inline-block;margin:0 0 16px;padding:3px 10px;border:1px solid #c9cdd3;border-radius:8px;font-size:14px;color:#4a505a}
 .site-foot{padding:32px 0 48px;color:var(--text-3);font-size:14px}
 
@@ -125,90 +105,281 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 #lb .lb-prev{top:12px;left:12px}
 #lb .lb-next{top:12px;left:112px}
 
-@media (max-width:1000px){
-  .hero > img{max-height:none}
-  .hero-copy{position:static;width:auto;border:0;border-radius:0;padding:28px 24px 8px;background:var(--bg)}
-  .cols{grid-template-columns:1fr;gap:32px}
+/* The type, backgrounds and green selection bar match the in-game broker. */
+html{scroll-padding-top:76px}
+body{overflow-wrap:anywhere}
+.wrap{max-width:1360px;margin:auto;padding-inline:clamp(18px,5vw,70px)}
+.mast{position:sticky;top:0;z-index:20;border-bottom:1px solid var(--hair);background:var(--bg)}
+.mast .wrap,.menu,.mark,.install,.actions,.buy{display:flex;align-items:center}
+.mast .wrap{height:72px;gap:36px;justify-content:space-between}
+.mast a,.actions a,.listing a{text-decoration:none;color:inherit}
+.mark{gap:10px;font:400 28px/1 var(--serif)}
+.mark svg{width:34px;height:34px}
+.menu{gap:32px;margin-left:auto;font-size:15px;color:var(--text-2)}
+.menu a,.install{padding-block:10px}
+.mast .install{gap:10px;font-size:15px;font-weight:600;color:var(--accent)}
+.menu a:hover,.actions a:not(.buy):hover,.listing a:hover{color:var(--accent)}
+.install:hover,.listing a:hover{text-decoration:underline;text-underline-offset:4px}
+.hero{display:grid;grid-template-columns:43fr 57fr;gap:4%;align-items:center;padding-block:clamp(48px,6.5vw,94px)}
+h1,h2,h3{font-family:var(--serif);font-weight:400;line-height:1.05;text-wrap:balance}
+h1{margin:15px 0 24px;font-size:clamp(42px,4.95vw,68px);letter-spacing:-.044em}
+h2{font-size:clamp(36px,4vw,54px);letter-spacing:-.032em;margin:0 0 32px}
+h3{font-size:clamp(25px,2.6vw,34px);letter-spacing:-.015em;margin:40px 0 16px}
+.intro p:not(.kicker){max-width:43ch;margin:0;color:var(--text-2);font-size:clamp(17px,1.4vw,19px)}
+.kicker{margin:0 0 10px;color:var(--accent);font-size:15px}
+.actions{gap:12px 24px;flex-wrap:wrap;margin-top:32px;font-size:15px}
+.actions a{padding-block:12px}
+.actions .buy,.buy{background:var(--accent);padding:14px 22px;gap:10px;color:#03160a;font-weight:600}
+.buy:hover{background:#56c780}
+.showroom{position:relative}
+.listing,figure{margin:0}
+.listing img,.split img,.product-list img,.pet-list img{width:100%;aspect-ratio:16/9;object-fit:cover}
+.listing figcaption{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:16px 106px 16px 0;border-bottom:1px solid var(--hair)}
+.listing a{font:400 clamp(18px,1.7vw,24px)/1.2 var(--serif)}
+.listing a::after{content:" ↗";font-family:var(--sans);font-size:.72em;color:var(--accent)}
+.listing small,.listing strong{display:block;font:400 13px/1.6 var(--sans);color:var(--text-2)}
+.listing strong{color:var(--text);text-align:right;white-space:nowrap;font-size:16px;font-variant-numeric:tabular-nums}
+.stepper{position:absolute;right:0;bottom:18px}
+.stepper button{cursor:pointer;color:var(--text);background:var(--panel);border:0;width:44px;height:44px;line-height:1;font-size:23px}
+.stepper button:hover{background:var(--row)}
+main section,#download{padding-block:clamp(46px,5vw,74px);border-top:1px solid var(--hair)}
+.featured{background:#131519}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:5%}
+.split figure figcaption,.guide-note{color:var(--text-2);margin-top:12px;font-size:15px}
+summary{list-style:none;cursor:pointer;display:flex;gap:14px;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font:400 24px/1 var(--sans);color:var(--accent)}
+details[open]>summary::after{content:"−"}
+details{border-bottom:1px solid var(--hair)}
+details:first-of-type{border-top:1px solid var(--hair)}
+summary:hover{background:var(--row-2)}
+.offer summary{font:400 clamp(20px,2vw,27px)/1.2 var(--serif);padding-block:20px}
+.offer summary span{font:400 15px/1.35 var(--sans);color:var(--text-2);margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+.offer p{margin:0 0 16px;font-size:16px;color:var(--text-2)}
+.offer details[open]{padding-bottom:6px}
+.offer summary:hover{background:transparent;color:var(--accent)}
+/* Pandakea has its own palette and wordmark. */
+#pandakea{background:#f4f5f4;color:#092b54}
+#pandakea .kicker{color:#0055b8}
+#pandakea h2 span{display:inline-block;background:#0055b8;color:#ffda36;padding:6px 12px;font:900 .57em/1.12 'Arial Black',Arial,sans-serif;letter-spacing:-.035em;vertical-align:.13em;margin-right:10px}
+#pandakea a:focus-visible{outline-color:#0055b8}
+.product-list,.pet-list{display:grid;gap:24px 16px;grid-template-columns:repeat(4,1fr)}
+.product-list a,.pet-list a,.split a.shot{display:block}
+.product-list a:hover,.pet-list a:hover,.split a.shot:hover{opacity:.85}
+.product-list figcaption,.pet-list figcaption{margin-top:10px;font-size:14px}
+.product-list b{font:900 17px/1.2 'Arial Black',Arial,sans-serif}
+.product-list span,.pet-list span{float:right;font-weight:600;font-variant-numeric:tabular-nums}
+.product-list p{margin:2px 0 0;color:#445873}
+.instructions{display:grid;grid-template-columns:1fr 1fr;gap:4%;border-top:1px solid #d4dadd;margin-top:32px;padding-top:22px}
+.instructions p{margin:0;font-size:16px}
+.pet-list{grid-template-columns:repeat(3,1fr);margin-top:28px}
+.guide-note{margin:-12px 0 28px}
+.chapter summary{padding:14px 10px 14px 0}
+.chapter summary img{width:108px;height:66px;object-fit:cover}
+.chapter summary span{flex:1;color:var(--text-2);font:400 15px/1.4 var(--sans)}
+.chapter summary b{display:block;font:400 27px/1.2 var(--serif);color:var(--text)}
+.chapter[open]>summary{background:var(--row-2);border-left:4px solid var(--accent)}
+.chapter .body{padding-block:32px 56px}
+.chapter .body h2{font-size:clamp(28px,3vw,42px)}
+.chapter .body .copy h3:first-child{margin-top:0}
+#download{background:var(--panel)}
+#download .actions{margin-bottom:26px}
+#download .copy h3:first-child{margin-top:0}
+#download .cols+.cols{border-top:1px solid var(--hair);margin-top:26px;padding-top:32px}
+#download .guide-note{max-width:86ch}
+#download code{font-size:.9em}
+#download .actions .buy{width:fit-content}
+#download details{padding:16px 0}
+#download details summary{justify-content:space-between}
+#download details p{margin-top:16px}
+@media(max-width:1000px){
+ .cols{grid-template-columns:1fr;gap:32px}
+ .split{gap:4%}
+ .menu{gap:18px}
+ .mast .wrap{gap:22px}
+ .hero{grid-template-columns:1fr 1fr}
+ .actions{gap:10px 15px}
+ .listing figcaption{display:block;padding-right:98px}
+ .listing strong{text-align:left}
+ .stepper{bottom:26px}
 }
-@media (max-width:600px){
-  body{font-size:16px}
-  .tabs{padding:0 12px;gap:12px}
-  .mark span{display:none}
-  .wrap{padding:0 16px}
-  .hero-copy{padding:24px 16px 4px}
-  main section,.fine,#download{padding:64px 0}
-  h3{margin-top:56px}
-  .copy p.lede{font-size:19px}
-  .quote p{font-size:20px}
-  .about{padding:56px 0}
+@media(max-width:800px){
+ .mast .wrap{height:62px}
+ .menu a:not([href="#catalog"]){display:none}
+ .hero,.instructions,.split{grid-template-columns:1fr;gap:26px}
+ .hero{padding-block:40px 28px}
+ h1{font-size:clamp(39px,9vw,60px);margin:12px 0 16px}
+ .intro p:not(.kicker){max-width:55ch}
+ .actions{margin-top:20px}
+ .instructions{gap:12px}
+ .product-list{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #pandakea h2 span{display:table;margin-bottom:12px}
+ .kicker{font-size:14px}
+ .chapter summary img{width:80px;height:62px}
+ .about{padding:42px 0}
+ .fine{padding-block:36px}
+}
+@media(max-width:540px){
+ body{font-size:16px}
+ .mast .wrap{gap:14px}
+ .mark{font-size:23px;gap:7px}
+ .mark svg{height:27px;width:27px}
+ .mast .install,.menu{font-size:14px}
+ .mast .install{gap:5px}
+ .actions{font-size:14px}
+ .actions .buy{padding-inline:14px}
+ .offer summary{gap:8px}
+ .offer summary span{font-size:13px}
+ .chapter summary span{font-size:13px}
+ .chapter summary b{font-size:21px}
+ .chapter summary{gap:10px}
+ .chapter summary img{width:60px;height:60px}
+ .pet-list{grid-template-columns:1fr}
+ .prices{padding:0}
+ .prices th,.prices td{font-size:14px;white-space:normal;padding:10px 6px}
+ .prices td{width:30%}
+ .product-list b,.product-list span{font-size:14px}
+ .product-list{gap:20px 10px}
+ .copy p.lede{font-size:19px}
+ .quote p{font-size:20px}
+}
+@media(max-width:365px){
+ .menu{display:none}
+ h1{font-size:35px}
+ .product-list span{display:block;float:none}
+ .product-list figcaption{font-size:13px}
 }
 </style>
 </head>
 <body>
-<a class="skip" href="#vehicles">Skip to the catalogue</a>
-
-<nav class="tabs" aria-label="Sections">
-  <a class="mark" href="#top" aria-label="PandaMart, back to the top">
-    <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#3fae6a"/><circle cx="11" cy="12" r="5" fill="#0b0c0f"/><circle cx="29" cy="12" r="5" fill="#0b0c0f"/><circle cx="20" cy="22" r="12" fill="#fff"/><ellipse cx="15" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="25" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="20" cy="28" rx="2" ry="1.4" fill="#0b0c0f"/></svg>
-    <span>PandaMart</span>
-  </a>
-  <ul>
-    <li><a href="#vehicles">Vehicles</a></li>
-    <li><a href="#cruise-ship">Cruise ship</a></li>
-    <li><a href="#homes">Homes</a></li>
-    <li><a href="#businesses">Businesses</a></li>
-    <li><a href="#drugs">Drugs</a></li>
-    <li><a href="#bribes">Bribes</a></li>
-    <li><a href="#guards">Guards</a></li>
-    <li><a href="#services">Services</a></li>
-    <li><a href="#pets">Pets</a></li>
-    <li><a href="#numbers">Your numbers</a></li>
-    <li><a href="#download">Download</a></li>
-    <li><a href="#fine-print">Fine print</a></li>
-    <li><a href="#about">About this mod</a></li>
-  </ul>
+<a class="skip" href="#catalog">Skip to the catalog</a>
+<nav class="mast" aria-label="Main">
+  <div class="wrap">
+    <a class="mark" href="#top" aria-label="PandaMart, back to the top"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#1c1c1e"><circle cx="20" cy="20" r="20" fill="#3fae6a"/><circle cx="10" cy="11" r="4.8"/><circle cx="30" cy="11" r="4.8"/><ellipse cx="20" cy="22" rx="13.2" ry="11.4" fill="#f8f8f6"/><ellipse cx="15.3" cy="20.2" rx="3" ry="4.1" transform="rotate(-32 15.3 20.2)"/><ellipse cx="24.7" cy="20.2" rx="3" ry="4.1" transform="rotate(32 24.7 20.2)"/><circle cx="15.7" cy="19.6" r="1" fill="#f8f8f6"/><circle cx="24.3" cy="19.6" r="1" fill="#f8f8f6"/><ellipse cx="20" cy="25" rx="2.1" ry="1.5"/></svg>PandaMart</a>
+    <div class="menu">
+      <a href="#services">Services</a>
+      <a href="#pandakea">Pandakea</a>
+      <a href="#catalog">Catalog</a>
+      <a href="#about">About</a>
+    </div>
+    <a class="install" href="#download">Install v6.6 <span aria-hidden="true">↓</span></a>
+  </div>
 </nav>
 
-<header class="hero" id="top">
-  <img src="img/3g-cruise-ship-harbour-approach.jpg" srcset="img/3g-cruise-ship-harbour-approach-480.jpg 480w, img/3g-cruise-ship-harbour-approach.jpg 1280w" sizes="100vw" width="1280" height="720" fetchpriority="high" alt="A cruise ship entering the city harbour with the skyline behind. The money display at top right reads $974,478,357.">
-  <div class="hero-copy">
-    <h1 class="hero-brand"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#3fae6a"/><circle cx="11" cy="12" r="5" fill="#0b0c0f"/><circle cx="29" cy="12" r="5" fill="#0b0c0f"/><circle cx="20" cy="22" r="12" fill="#fff"/><ellipse cx="15" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="25" cy="21" rx="3" ry="4" fill="#0b0c0f"/><ellipse cx="20" cy="28" rx="2" ry="1.4" fill="#0b0c0f"/></svg>PandaMart</h1>
-    <p class="slogan">Own the coastline. Rent the police.</p>
-    <p class="hero-sub">Cars, homes, businesses, staff, a 300 m cruise ship and five minutes of police indifference, from the phone in your pocket. The button says Buy.</p>
-    <p class="pictured"><a href="#download">Download v6.6</a> · <a href="#services">What's new in Services</a></p>
+<header class="wrap hero" id="top">
+  <div class="intro">
+    <p class="kicker">PandaMart v6.6 · Windows · Offline story mode</p>
+    <h1 id="intro-h">Own the coastline.<br>Rent the police.</h1>
+    <p>From your in-game phone, buy a private island, furnish the mansion and have a helicopter pick you up. The flight is complimentary. The island is extra.</p>
+    <div class="actions">
+      <a class="buy" href="#download"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> Get the free mod</a>
+      <a href="#catalog">Browse the catalog <span aria-hidden="true">→</span></a>
+    </div>
+  </div>
+  <div class="showroom" role="region" aria-label="Featured listings" aria-roledescription="carousel">
+    <div aria-live="polite" aria-atomic="true">
+      <figure class="listing">
+        <img fetchpriority="high" src="img/v66/key.png" alt="An aerial view of Panda Key and its shallow turquoise coastline" width="1280" height="720">
+        <figcaption>
+          <div><small>Homes · Listing 1 of 4</small><a href="#homes">Panda Key Private Island</a></div>
+          <strong>$8,500,000</strong>
+        </figcaption>
+      </figure>
+      <figure class="listing" hidden>
+        <img loading="lazy" src="img/v66/mansion.png" alt="Glass-fronted mansion facing the sea on Panda Key" width="1280" height="720">
+        <figcaption>
+          <div><small>Island upgrades · Listing 2 of 4</small><a href="#homes">Glass mansion</a></div>
+          <strong>$3,500,000</strong>
+        </figcaption>
+      </figure>
+      <figure class="listing" hidden>
+        <img loading="lazy" src="img/v66/tiger.png" alt="Bengal tiger walking through a furnished home" width="640" height="360">
+        <figcaption>
+          <div><small>Pets · Listing 3 of 4</small><a href="#pets">Bengal tiger</a></div>
+          <strong>$3,000,000</strong>
+        </figcaption>
+      </figure>
+      <figure class="listing" hidden>
+        <img loading="lazy" src="img/v66/pandamed.png" alt="PandaMed helicopter waiting at the airfield" width="640" height="360">
+        <figcaption>
+          <div><small>Services · Listing 4 of 4</small><a href="#services">PandaMed Platinum</a></div>
+          <strong>$500,000</strong>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="stepper" hidden>
+      <button type="button" aria-label="Previous listing" data-step="-1">←</button>
+      <button type="button" aria-label="Next listing" data-step="1">→</button>
+    </div>
   </div>
 </header>
-
-<main>
-
-<section class="intro" aria-labelledby="intro-h">
-  <div class="wrap cols">
-    <div class="copy">
-      <p class="kicker">A message from PandaMart</p>
-      <h2 id="intro-h">Money is power. We sell the power by the item.</h2>
-      <p class="lede">Power is mostly logistics: who parks the car, who cooks, who stands at the door and who looks the other way. PandaMart takes care of the logistics. You take care of the money.</p>
-      <p>Several customers asked for a driver, a tailor and six armed medics in the same evening. We put them under <a href="#services">Services</a> to save you a few taps.</p>
-      <p>Check the price before you buy. Items you already own say Owned.</p>
-    </div>
-    <div class="prices tablist">
-      <table>
-        <caption>The eight tabs</caption>
-        <tr><th scope="row"><a href="#vehicles">Vehicles</a> <span>cars, motorcycles, trucks, boats, helicopters, planes, two yachts and a cruise ship</span></th><td>1</td></tr>
-        <tr><th scope="row"><a href="#homes">Homes</a> <span>fifteen homes, a private island, garages, an airfield and hangar, a parking lot, fixtures and house staff</span></th><td>2</td></tr>
-        <tr><th scope="row"><a href="#businesses">Businesses</a> <span>fourteen businesses and PandaMart itself</span></th><td>3</td></tr>
-        <tr><th scope="row"><a href="#drugs">Drugs</a> <span>seven operations, once you own a business</span></th><td>4</td></tr>
-        <tr><th scope="row"><a href="#bribes">Bribes</a> <span>your wanted level, the police's attention and the road ahead</span></th><td>5</td></tr>
-        <tr><th scope="row"><a href="#guards">Guards</a> <span>up to three bodyguards</span></th><td>6</td></tr>
-        <tr><th scope="row"><a href="#services">Services</a> <span>private transport, medical cover and an arms dealer</span></th><td>7</td></tr>
-        <tr><th scope="row"><a href="#pets">Pets</a> <span>choose a pet and its home</span></th><td>8</td></tr>
-      </table>
+<main id="main">
+<section id="services" aria-labelledby="services-h" class="featured">
+  <div class="wrap">
+    <p class="kicker">New in v6.6 · Tab 7 of 8 · Services</p>
+    <h2 id="services-h">We make house calls.</h2>
+    <div class="split">
+      <figure>
+        <a class="shot" href="img/v66/pandamed.png" data-w="640" data-h="360"><img src="img/v66/pandamed.png" alt="The PandaMed helicopter and response team at the airfield" width="640" height="360" loading="lazy"></a>
+        <figcaption>From Vehicles, press <b>LB</b> twice to open Services.</figcaption>
+      </figure>
+      <div class="offer">
+        <details open>
+          <summary>PandaMed Platinum <span>$500,000 once</span></summary>
+          <p>Set a main home, then choose <b>Medical cover</b>. Take fresh damage on foot at 35% health or less and up to six armed medics can arrive by helicopter or armored truck.</p>
+          <p>For a ground pickup, get outside and board within 45 seconds of dispatch. Wait at your front door after drop-off to go inside. A blocked route or another ride can prevent pickup. Your wanted level can follow you home.</p>
+        </details>
+        <details>
+          <summary>Private transport <span>Free</span></summary>
+          <p>Set a waypoint. Call a chauffeur from the roadside or a helicopter from open ground. Pick a flight destination at least 100 m away. Follow the pickup marker and hold <b>Y</b> to board. On Panda Key, the pilot can use your helipad.</p>
+        </details>
+        <details>
+          <summary>Arms &amp; Atelier <span>Per order</span></summary>
+          <p>A suit, a watch and ammunition. One discreet delivery. Stand near a road on foot and choose <b>Arms dealer → Call dealer</b>. When the truck parks, hold <b>Y</b> at the driver's window. Browse weapons, ammunition, suit jackets, trousers and watches. Press <b>A</b> to review your order.</p>
+          <p>If the truck can't park, try another street. If you're unsure an order went through, check your inventory and balance before trying again. <a href="#numbers">Set your own prices</a>.</p>
+        </details>
+      </div>
     </div>
   </div>
 </section>
 
-<!-- ============ Vehicles ============ -->
-<section id="vehicles" aria-labelledby="vehicles-h">
+<section id="pandakea" aria-labelledby="pandakea-h">
   <div class="wrap">
+    <p class="kicker">The furniture app · 662 items in 124 departments</p>
+    <h2 id="pandakea-h"><span>PANDAKEA</span> Make yourself at home.</h2>
+    <div class="product-list">
+      <figure>
+        <a class="shot" href="img/v66/loaf.png" data-w="480" data-h="270"><img src="img/v66/loaf.png" alt="Sofa" width="480" height="270" loading="lazy"></a>
+        <figcaption><span>$899</span><b>LÖAF</b><p>Sofa</p></figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="img/v66/jungle.png" data-w="480" data-h="270"><img src="img/v66/jungle.png" alt="Large planter" width="480" height="270" loading="lazy"></a>
+        <figcaption><span>$299</span><b>JÜNGLE</b><p>Large planter</p></figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="img/v66/snooz.png" data-w="480" data-h="270"><img src="img/v66/snooz.png" alt="King bed" width="480" height="270" loading="lazy"></a>
+        <figcaption><span>$1,499</span><b>SNÖÖZ</b><p>King bed</p></figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="img/v66/bubbles.png" data-w="480" data-h="270"><img src="img/v66/bubbles.png" alt="Hot tub" width="480" height="270" loading="lazy"></a>
+        <figcaption><span>$8,999</span><b>BÜBBLES</b><p>Hot tub</p></figcaption>
+      </figure>
+    </div>
+    <div class="instructions">
+      <p>Open Pandakea with VISE, or select <b>Edit furniture</b> at a supported home you own and press <b>Y</b> or <b>F</b> to open the catalog.</p>
+      <p>Choose <b>Preview in room</b>, rotate the item and confirm to pay. Use <b>My furniture</b> to move or store supported items and upgrades. Bringing them back is free.</p>
+    </div>
+  </div>
+</section>
+
+<section id="catalog" aria-labelledby="catalog-h">
+  <div class="wrap">
+    <p class="kicker">PandaMart · Player guide</p>
+    <h2 id="catalog-h">The full list.</h2>
+    <p class="guide-note">Open a department for controls, default prices and photos. Screenshots from earlier builds may show different prices and menus.</p>
+    <details class="chapter" id="vehicles">
+      <summary><img src="img/21-yacht-bow-sun-deck-480.jpg" loading="lazy" alt=""><span><b>Vehicles</b>Road, air and sea. Two yachts with optional crew.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 1 of 8 · Vehicles</p>
     <h2 id="vehicles-h">If it moves, it is for sale.</h2>
     <div class="cols">
@@ -226,7 +397,7 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
         <div class="prices">
           <table>
             <caption>Price list: vehicles</caption>
-            <tr><th scope="row">Sports car <span>the green one in the pictures</span></th><td>$34,750</td></tr>
+            <tr><th scope="row">Sports car <span>example from an earlier build</span></th><td>$34,750</td></tr>
             <tr><th scope="row">Vehicles without a listed price <span>usual default</span></th><td>$5,400</td></tr>
             <tr><th scope="row">Submersible</th><td>$5,250,000</td></tr>
             <tr><th scope="row">Everything else</th><td>the game's price</td></tr>
@@ -287,12 +458,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/26-yacht-under-way.jpg" data-w="1280" data-h="720"><img src="img/26-yacht-under-way-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The yacht under way at sea with the city skyline behind and an incoming call on screen."></a><figcaption>Under way, the city behind. The phone is ringing. It can wait.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/27-yacht-drink.jpg" data-w="1280" data-h="720"><img src="img/27-yacht-drink-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="Inside the yacht, with the message: You had a drink. Health restored."></a><figcaption>&ldquo;You had a drink. Health restored.&rdquo; The bartender is not a doctor. It works anyway.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Cruise ship ============ -->
-<section id="cruise-ship" aria-labelledby="cruise-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="cruise-ship">
+      <summary><img src="img/3g-cruise-ship-harbour-approach-480.jpg" loading="lazy" alt=""><span><b>Cruise ship</b>Six destinations, waypoint sailing and a captain. Beta. No refunds.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 1 of 8 · Vehicles, then Boats</p>
     <h2 id="cruise-h">A 300 m cruise ship. Bring your own party.</h2>
 
@@ -348,6 +518,7 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
     </div>
 
     <ul class="gallery" aria-label="Pictures: the cruise ship">
+      <li><figure><a class="shot" href="img/3g-cruise-ship-harbour-approach.jpg" data-w="1280" data-h="720"><img src="img/3g-cruise-ship-harbour-approach-480.jpg" width="480" height="270" loading="lazy" alt="The cruise ship approaching the city harbor with the skyline behind it."></a><figcaption>The approach to the city harbor.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/16-vehicles-cruise-ship-page.jpg" data-w="1280" data-h="720"><img src="img/16-vehicles-cruise-ship-page-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The cruise ship's page in the app: a 300 m ship with a captain, Buy at $15,000,000."></a><figcaption>The cruise ship's page: 300 m, a captain, $15,000,000.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/31-cruise-ship-under-way.jpg" data-w="1280" data-h="720"><img src="img/31-cruise-ship-under-way-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The cruise ship under way, seen from behind with its wake."></a><figcaption>Under way, from behind. The wide band of foam comes with the ship.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/3h-cruise-ship-captain-at-the-helm.jpg" data-w="1280" data-h="720"><img src="img/3h-cruise-ship-captain-at-the-helm-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The captain in uniform beside the helm on the cruise ship's top deck, at sea by day."></a><figcaption>The captain beside the helm, at sea by day.</figcaption></figure></li>
@@ -373,12 +544,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/3m-cruise-ship-helipad.jpg" data-w="1280" data-h="720"><img src="img/3m-cruise-ship-helipad-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The helipad on the docked ship's bow, with a helicopter and the city behind."></a><figcaption>The helipad on the bow, with a helicopter and the city behind.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/3r-cruise-ship-helicopter-lifting-off.jpg" data-w="1280" data-h="720"><img src="img/3r-cruise-ship-helicopter-lifting-off-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="A helicopter lifting off the docked ship's helipad over the bay."></a><figcaption>Lifting off from the docked ship.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Homes ============ -->
-<section id="homes" aria-labelledby="homes-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="homes">
+      <summary><img src="img/40-homes-condo-living-room-480.jpg" loading="lazy" alt=""><span><b>Homes &amp; garages</b>Fifteen homes, Panda Key, parking, a hangar and house staff.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 2 of 8 · Homes</p>
     <h2 id="homes-h">Fifteen homes and a private island.</h2>
     <div class="cols">
@@ -386,15 +556,15 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
         <p class="lede">From a $35,000 room at Gellhorn Motor Lodge to a $2,500,000 penthouse. Open Customize to see the upgrades for each property.</p>
         <h3>Panda Key Private Island</h3>
         <p>For $8,500,000, the island is yours. Add the glass mansion ($3,500,000), helipad ($350,000), dock ($250,000) and three-person patrol ($450,000) to open the vault. The outdoor gym costs $150,000 and is optional.</p>
-        <p>Choose <b>Sell all stock (-20%)</b> and wait in the mansion hall. Couriers bring 80% of the sale value to the vault. Hold Y at the back to collect into BuckMe. Excess stays in the vault.</p>
-        <h3>Pandakea</h3>
+        <p>Choose <b>Sell all stock (-20%)</b> and wait in the mansion hall. Couriers bring 80% of the buyer price before distance bonuses to the vault. Hold Y at the back to collect into BuckMe. Excess stays in the vault.</p>
+        <h3><a href="#pandakea">Pandakea</a></h3>
         <p>Pick a department, choose an item and select <b>Preview in room</b> at a home you own. You pay when you confirm. Use <b>My furniture</b> to move or store supported items. Bringing them back is free.</p>
-        <h3>New homes in v5.2</h3>
+        <h3>Star Point and Little Cuba</h3>
         <p><b>Star Point House</b> is a waterfront villa with room for a full rooftop gym. Hold Y at the front doors to enter. Head upstairs and the glass door opens as you approach.</p>
         <p><b>Little Cuba Upstairs</b> comes with a computer the previous tenant left behind. Take the courtyard stairs to the south apartment and hold Y at the upstairs door.</p>
         <p>Both homes offer a wardrobe and a housekeeper. Choose <b>Make it your main home</b> to use the cash stash.</p>
         <h3>At home</h3>
-        <p>Hold Y at an entrance or exit prompt. Try the front door at East Grace House or the street pickup west of the tower at Vice Seven Sky Loft. Watson Bay House owners can also use the gate and yard. All three Gellhorn motel prompts face the parking lot.</p>
+        <p>Choose <b>Set waypoint</b> on a location page to mark its entrance. Hold Y at an entrance or exit prompt. Try the front door at East Grace House or the street pickup west of the tower at Vice Seven Sky Loft. Watson Bay House owners can also use the gate and yard. All three Gellhorn motel prompts face the parking lot.</p>
         <p>Ambient occupants clear out when you visit your property. Hired staff, companions, police and mission characters stay.</p>
         <p>RASPUTIN's vacation home in Belville has a pool. Add weights, a wardrobe, decor or a housekeeper under Customize. Make it your main home to use the stash.</p>
         <p>The bed is included. Hold Y at it and a line shows the time now and Sleep until, 8 hours ahead. Left and Right change the hour, A sleeps and B goes back. You lie back on the bed, the screen fades, the clock moves on to the hour you chose, your health fills up and the game saves. The save costs $1. You wake up exactly as successful as you went to bed, minus a dollar.</p>
@@ -449,6 +619,8 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
     </div>
 
     <ul class="gallery" aria-label="Pictures: homes">
+      <li><figure><a class="shot" href="img/v66/key.png" data-w="1280" data-h="720"><img src="img/v66/key.png" width="1280" height="720" loading="lazy" alt="The empty island of Panda Key, viewed from the air."></a><figcaption>Panda Key. The beach comes with the deed.</figcaption></figure></li>
+      <li><figure><a class="shot" href="img/v66/mansion.png" data-w="1280" data-h="720"><img src="img/v66/mansion.png" width="1280" height="720" loading="lazy" alt="The island mansion with glass walls and steps leading to the front door."></a><figcaption>The glass mansion is a separate upgrade.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/504d4805.png" data-w="640" data-h="360"><img src="img/504d4805.png" width="640" height="360" loading="lazy" decoding="async" alt="A white waterfront villa with a sundeck and the ocean behind it."></a><figcaption>Star Point House. The rooftop gym equipment is optional. The sea view comes standard.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/504d4805-inside.png" data-w="640" data-h="360"><img src="img/504d4805-inside.png" width="640" height="360" loading="lazy" decoding="async" alt="The sunlit upper hall at Star Point House, with a desk and tall windows."></a><figcaption>Upstairs at Star Point House, on the way to the roof.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/504d4806.png" data-w="640" data-h="360"><img src="img/504d4806.png" width="640" height="360" loading="lazy" decoding="async" alt="An exterior stairway leads to the upper balcony of the Little Cuba apartment building."></a><figcaption>Little Cuba Upstairs. Follow the balcony to the south apartment.</figcaption></figure></li>
@@ -536,12 +708,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/98-house-staff-condo-housekeeper-sweeping-alone.jpg" data-w="1280" data-h="720"><img src="img/98-house-staff-condo-housekeeper-sweeping-alone-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The condo's housekeeper sweeping the bedroom floor with a push broom."></a><figcaption>Sweeping, whenever you are home. The broom comes with the $30,000.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/97-house-staff-condo-cook-at-his-counter.jpg" data-w="1280" data-h="720"><img src="img/97-house-staff-condo-cook-at-his-counter-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The condo's cook wiping his kitchen counter at his post, the living room beyond."></a><figcaption>The condo's cook, wiping his counter. $30,000, once. Hold Y beside him for a meal.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Businesses ============ -->
-<section id="businesses" aria-labelledby="biz-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="businesses">
+      <summary><img src="img/63-businesses-delights-cabaret-neon-sign-480.jpg" loading="lazy" alt=""><span><b>Businesses</b>Fourteen local businesses, plus the option to buy PandaMart.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 3 of 8 · Businesses</p>
     <h2 id="biz-h">Fourteen businesses and the company that sold them to you.</h2>
     <div class="cols">
@@ -592,21 +763,20 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/63-businesses-delights-cabaret-neon-sign.jpg" data-w="1280" data-h="720"><img src="img/63-businesses-delights-cabaret-neon-sign-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The strip club's neon sign, bar and tables from inside."></a><figcaption>The strip club's neon sign, bar and tables. Owners get automatic privacy when they visit.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/64-businesses-delights-cabaret-private-stage.jpg" data-w="1280" data-h="720"><img src="img/64-businesses-delights-cabaret-private-stage-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The strip club's caged main stage after the club was made private, the dancers still on it."></a><figcaption>The stage at Delights Cabaret. In v5, ownership replaces the old privacy switch.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Drugs ============ -->
-<section id="drugs" aria-labelledby="drugs-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="drugs">
+      <summary><img src="img/74-drugs-kilo-pile-warehouse-480.jpg" loading="lazy" alt=""><span><b>Drugs &amp; Empire</b>Seven operations for established business owners.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 4 of 8 · Drugs</p>
     <h2 id="drugs-h">Seven operations. Sold only to established business owners.</h2>
     <div class="cols">
       <div class="copy">
         <p class="lede">The Drugs tab stays empty until you own a business. It says &ldquo;Buy a business first.&rdquo; We have standards, and the standard is a coffee shop.</p>
         <p>Open <b>Drugs &rarr; Empire</b>, buy an operation and order supplies on its page. It makes stock while the supplies last.</p>
-        <p><b>Added in v5.1</b> &mdash; Westline Warehouse and Northwood Sawmill have outdoor loading yards more than 7 km apart. When stock is ready, walk to the yard marker without carrying any stock and hold <b>Y</b> at the <b>Load</b> prompt. The piles at these two sites are for display.</p>
+        <p>Westline Warehouse and Northwood Sawmill have outdoor loading yards more than 7 km apart. When stock is ready, walk to the yard marker without carrying any stock and hold <b>Y</b> at the <b>Load</b> prompt. The piles at these two sites are for display.</p>
         <p>At the original five operations, hold Y the first time to take a Stash Bag. Pick up stock from the pile one piece at a time. The pile shows up to 50 at a time, and more come out until the stock is gone.</p>
-        <p>Take the bag to a buyer on the map and hold Y. A sale takes everything you carry. The bag values a pill at $790. Buyers pay about $335. That gap is called the market.</p>
+        <p>Take the bag to a buyer on the map and hold Y. A sale takes everything you carry. At Sunrise Trailer, the default buyer price is $250 per pill before upgrades and the distance bonus.</p>
         <p>You can also sell at the operation, for less. Convenience has a price, and we set it.</p>
         <p>Each operation has six upgrades. Buy equipment, staff and security on its listing. Open <b>Upgrades</b> for Bulk supplier (20% off supplies), Premium product (buyers pay 10% more) and Bigger stockroom (25% more room for stock and supplies).</p>
         <p class="small"><b>Large BuckMe balance?</b> After an Empire sale, the game can show an account limit warning even when the payment went through. Check your balance before trying again. The $1 billion cap still applies.</p>
@@ -626,7 +796,7 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
           </table>
         </div>
         <blockquote class="quote">
-          <p>&ldquo;The bag said $790 a pill. The buyer said $335. I respect a man who knows his market.&rdquo;</p>
+          <p>&ldquo;I took the long way. For once, my accountant approved.&rdquo;</p>
           <footer>A customer, on the move</footer>
         </blockquote>
       </div>
@@ -644,12 +814,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/76-drugs-pills-loaded.jpg" data-w="1280" data-h="720"><img src="img/76-drugs-pills-loaded-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="Night at the trailer, with the message that 40 pills were loaded."></a><figcaption>Forty pills loaded at the trailer.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/77-drugs-pills-sold.jpg" data-w="1280" data-h="720"><img src="img/77-drugs-pills-sold-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The player at a pawn shop counter with the message: Sold 40 pills to the Pawn Stash buyer for $13,393."></a><figcaption>Forty pills sold at a pawn shop counter for $13,393. A sign above the counter says all sales are final.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Bribes ============ -->
-<section id="bribes" aria-labelledby="bribes-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="bribes">
+      <summary><img src="img/7d-bribes-clear-the-road-from-above-480.jpg" loading="lazy" alt=""><span><b>Bribes</b>Buy five minutes of discretion or clear the road ahead.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 5 of 8 · Bribes</p>
     <h2 id="bribes-h">The law, priced by the star and by the metre.</h2>
 
@@ -718,12 +887,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/7a-bribes-clear-wanted-level.jpg" data-w="1280" data-h="720"><img src="img/7a-bribes-clear-wanted-level-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The Clear wanted level page: $5,000 for one star, each star more doubling the price; wanted level none."></a><figcaption>Clear wanted level: $5,000 for one star, double for each star more. Wanted level: none, today.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/7b-bribes-police-look-away.jpg" data-w="1280" data-h="720"><img src="img/7b-bribes-police-look-away-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The Police look away page while it runs: 36 seconds left, and Active."></a><figcaption>Police look away, running: 36 seconds left. Use them well.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Guards ============ -->
-<section id="guards" aria-labelledby="guards-h">
-  <div class="wrap">
+      </div>
+    </details>
+    <details class="chapter" id="guards">
+      <summary><img src="img/87-bodyguards-all-three-tiers-480.jpg" loading="lazy" alt=""><span><b>Guards</b>Up to three bodyguards. Loyalty is billed daily.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 6 of 8 · Guards</p>
     <h2 id="guards-h">Loyalty, billed at midnight.</h2>
     <div class="cols">
@@ -766,57 +934,38 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li><figure><a class="shot" href="img/88-bodyguards-fight.jpg" data-w="1280" data-h="720"><img src="img/88-bodyguards-fight-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="The bodyguards with weapons drawn in a fight, the player's health bar at the top."></a><figcaption>Weapons drawn. They did not start it.</figcaption></figure></li>
       <li><figure><a class="shot" href="img/8a-bodyguards-getting-in-car.jpg" data-w="1280" data-h="720"><img src="img/8a-bodyguards-getting-in-car-480.jpg" width="480" height="270" loading="lazy" decoding="async" alt="A bodyguard getting into the player's car."></a><figcaption>Getting in. He gets out when you do.</figcaption></figure></li>
     </ul>
-  </div>
-</section>
-
-<!-- ============ Services ============ -->
-<section id="services" aria-labelledby="services-h">
-  <div class="wrap">
-    <p class="kicker">Tab 7 of 8 · Services · New in v6.6</p>
-    <h2 id="services-h">We make house calls.</h2>
-    <div class="cols">
-      <div class="copy">
-        <p class="lede">From Vehicles, press <b>LB</b> once for Pets and twice for Services. The chauffeur is easier to train.</p>
-        <h3>Private transport</h3>
-        <p>Set a waypoint, then call a chauffeur from the roadside or a helicopter from open ground. For a flight, pick a destination at least 100 m away. Follow the pickup marker and hold <b>Y</b> to board.</p>
-        <h3>Medical cover</h3>
-        <p>Pick a property you own under Homes and choose <b>Make it your main home</b>. Open <b>Services → Medical cover</b> and buy PandaMed Platinum.</p>
-        <p>Take fresh damage on foot at 35% health or less and up to six armed medics can come for you by helicopter or armored truck. The truck can push through traffic and back out of a blocked lane.</p>
-        <p>After a truck drop-off at your front door, wait a few seconds to go inside. Walk away to stay outdoors.</p>
-        <p>If you see <b>Meet the armored truck outside</b>, leave the building. You have <b>45 seconds from ground dispatch</b> to board. A blocked route or another ride can prevent pickup. Your wanted level can follow you home.</p>
-        <h3>Arms &amp; Atelier</h3>
-        <p>Stand near a road on foot and choose <b>Services → Arms dealer → Call dealer</b>. When the truck parks, hold <b>Y</b> at the driver's window. Browse weapons, ammunition, suit jackets, trousers and watches. Press <b>A</b> to review the order before you confirm.</p>
-        <p class="small">If the truck can't park, try another street. If you're unsure an order went through, check your inventory and balance before you try again.</p>
       </div>
-      <div class="prices">
-        <table>
-          <caption>Services at the default prices</caption>
-          <tr><th scope="row">Chauffeur</th><td>No charge</td></tr>
-          <tr><th scope="row">Helicopter pickup</th><td>No charge</td></tr>
-          <tr><th scope="row">PandaMed Platinum <span>one-time payment</span></th><td>$500,000</td></tr>
-          <tr><th scope="row">Arms &amp; Atelier <span><a href="#numbers">Set your own prices</a></span></th><td>Per order</td></tr>
-        </table>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ============ Pets ============ -->
-<section id="pets" aria-labelledby="pets-h">
-  <div class="wrap">
+    </details>
+    <details class="chapter" id="pets">
+      <summary><img src="img/v66/tiger.png" loading="lazy" alt=""><span><b>Pets</b>A cat for the apartment. A tiger for the penthouse.</span></summary>
+      <div class="body">
     <p class="kicker">Tab 8 of 8 · Pets</p>
     <h2 id="pets-h">The tiger needs a bigger place.</h2>
     <div class="copy">
       <p class="lede">Choose a companion in the Pets tab and select its home. Cats and dogs can move into any regular home. Other animals need an upper or luxury home.</p>
       <p>The catalog has 32 pet portraits. Some of our animals declined to sit for one.</p>
     </div>
-  </div>
-</section>
 
-<!-- ============ Your numbers ============ -->
-<section id="numbers" aria-labelledby="numbers-h">
-  <div class="wrap">
-    <p class="kicker">Not a tab</p>
+    <div class="pet-list">
+      <figure>
+        <a class="shot" href="img/v66/labrador.png" data-w="640" data-h="360"><img src="img/v66/labrador.png" alt="Labrador" width="640" height="360" loading="lazy"></a>
+        <figcaption><span>$3,000</span><b>Labrador</b></figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="img/v66/macaw.png" data-w="640" data-h="360"><img src="img/v66/macaw.png" alt="Blue-and-yellow macaw" width="640" height="360" loading="lazy"></a>
+        <figcaption><span>$15,000</span><b>Blue-and-yellow macaw</b></figcaption>
+      </figure>
+      <figure>
+        <a class="shot" href="img/v66/tiger.png" data-w="640" data-h="360"><img src="img/v66/tiger.png" alt="Bengal tiger" width="640" height="360" loading="lazy"></a>
+        <figcaption><span>$3,000,000</span><b>Bengal tiger</b></figcaption>
+      </figure>
+    </div>
+      </div>
+    </details>
+    <details class="chapter" id="numbers">
+      <summary><img src="img/03-phone-app-car-list-480.jpg" loading="lazy" alt=""><span><b>Custom settings</b>Set your own prices, wages, business income and more.</span></summary>
+      <div class="body">
+
     <h2 id="numbers-h">The prices are final. Unless you change them.</h2>
     <div class="cols">
       <div class="copy">
@@ -829,35 +978,43 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
         <p class="small">The prices on this page are defaults. Changes take effect at the next launch. Keep your settings file when you update.</p>
       </div>
     </div>
+      </div>
+    </details>
   </div>
 </section>
-
 </main>
 
 <!-- ============ Download ============ -->
 <section id="download" aria-labelledby="download-h">
   <div class="wrap">
-    <p class="kicker">Windows · Offline story mode</p>
+    <p class="kicker">Windows · Offline story mode · Game build 1794606036</p>
     <h2 id="download-h">Download PandaMart v6.6</h2>
+    <p class="actions"><a class="buy" href="https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip">Full install ZIP</a> <a href="https://github.com/Leering/PandaMart/releases/download/v6.6/phonemod-v6.6.dll">DLL only (v6.5 catalog required)</a></p>
+    <p class="guide-note"><b>Enable only one PandaMart DLL.</b> Two versions running together can hide the map markers. The old ready-to-run edition already includes PandaMart. Use a separate stock VODKA install for the DLL.</p>
     <div class="cols">
       <div class="copy">
-        <p class="lede"><a href="https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6.zip">Full install ZIP</a> or <a href="https://github.com/Leering/PandaMart/releases/download/v6.6/phonemod-v6.6.dll">DLL only (v6.5 catalog required)</a></p>
-        <p><b>Enable only one PandaMart DLL.</b> Two versions running together can hide the map markers. The old ready-to-run edition already includes PandaMart. Use a separate stock VODKA install for the DLL.</p>
         <h3>New players</h3>
         <p>Close the game and back up your saves. Enable Native mods in stock <a href="https://github.com/skuza-oss/vodka">VODKA</a>. Extract <code>PandaMart-v6.6.zip</code> and copy its <code>mods</code> folder into the folder containing <code>vodka.exe</code>. Merge the folders if asked.</p>
-        <p>Check that <code>phonemod-v6.6.dll</code> is enabled in Mods. Start story mode, open your phone and press A on the PandaMart icon. Without VISE you can also press Y on the phone home screen.</p>
+        <p>Check that <code>phonemod-v6.6.dll</code> is enabled in Mods. Start story mode, open your phone and press <b>A</b> on the PandaMart icon. Without VISE you can also press <b>Y</b> on the phone home screen.</p>
+        <p class="small">On NVIDIA systems, stock VODKA checks its driver profile at startup and writes the shader heap setting if needed.</p>
+      </div>
+      <div class="copy">
         <h3>Updating PandaMart</h3>
         <p>Close the game. Back up your game saves, <code>phonemod-saves</code> and <code>pandamart.ini</code>. Keep your saves in place. Move older PandaMart plugins (<code>phonemod*.dll</code> or <code>phonemod.asi</code>) out of your mods folders. Leave other mods alone.</p>
         <p><b>Already have the full v6.5 catalog?</b> Copy just <code>phonemod-v6.6.dll</code> into <code>mods</code>. The 266 catalog photos are the same.</p>
         <p>Otherwise, extract the full v6.6 ZIP. Merge its <code>mods</code> folder beside <code>vodka.exe</code> and replace old catalog files. Choose <b>Skip</b> for <code>pandamart.ini</code> to keep <a href="#numbers">your custom settings</a>.</p>
         <p>Check that <code>phonemod-v6.6.dll</code> is the only PandaMart plugin enabled.</p>
       </div>
+    </div>
+    <div class="cols">
       <div class="copy">
         <h3>VISE and ViceHook</h3>
-        <p>Install VISE separately for both phone icons. Without VISE, use Edit furniture in a supported home and press Y or F to open Pandakea. All 662 furniture photos are in the DLL.</p>
+        <p>Install <a href="https://github.com/letilav0/VISE">VISE</a> separately for both phone icons. Without VISE, use Edit furniture in a supported home and press Y or F to open Pandakea. All 662 furniture photos are in the DLL.</p>
         <p>Standalone ViceHook is optional. We tested PandaMart v6.5 with ACDevkit ViceHook 0.3.5 alone and with VISE 0.6.0. If a startup warning names a standalone copy, close the game and disable that copy. Keep the VISE bridge enabled.</p>
         <h3>Before you buy the ship</h3>
         <p><b>Cruise ship beta. No refunds.</b> Interiors and textures are incomplete. Back up your save first. See <a href="#cruise-ship">the ship guide</a> for controls and limits.</p>
+      </div>
+      <div class="copy">
         <h3>Downloads and help</h3>
         <p>Read the <a href="https://github.com/Leering/PandaMart/releases/tag/v6.6">v6.6 release notes</a> or the <a href="https://github.com/Leering/PandaMart/blob/main/PandaMartDLL/README.txt">install guide</a> for help with saves, VISE and ViceHook. The ZIP includes the matching source. You can also <a href="https://github.com/Leering/PandaMart/tree/v6.6">browse the v6.6 source</a> and download the <a href="https://github.com/Leering/PandaMart/releases/download/v6.6/PandaMart-v6.6-build-assets.zip">furniture build assets</a> for developers.</p>
         <p>You supply the game and stock VODKA. The target versions are VODKA v0.7.0 and game build 1794606036.</p>
@@ -865,10 +1022,11 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
         <h4>Previous downloads</h4>
         <p><a href="https://github.com/Leering/PandaMart/releases/tag/v6.5">v6.5 release notes</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5.zip">Full ZIP</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/phonemod-v6.5.dll">DLL</a> · <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v6.5.zip">Source</a> · <a href="https://github.com/Leering/PandaMart/releases/download/v6.5/PandaMart-v6.5-build-assets.zip">Build assets</a></p>
         <p>Earlier releases include <a href="https://github.com/Leering/PandaMart/releases/tag/v6">v6</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2.1">v5.2.1</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.2">v5.2</a>, <a href="https://github.com/Leering/PandaMart/releases/tag/v5.1">v5.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5.1/PandaMart-v5.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5.1/phonemod-v5.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v5">v5</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v5/PandaMart-v5.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v5/phonemod-v5.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4.1">v4.1</a> (<a href="https://github.com/Leering/PandaMart/releases/download/v4.1/PandaMart-v4.1.zip">ZIP</a>, <a href="https://github.com/Leering/PandaMart/releases/download/v4.1/phonemod-v4.1.dll">DLL</a>), <a href="https://github.com/Leering/PandaMart/releases/tag/v4">v4</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.2.zip">v3.2</a>, <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.1.zip">v3.1</a> and <a href="https://github.com/Leering/PandaMart/archive/refs/tags/v3.zip">v3</a>.</p>
-        <h4>v6.6 SHA-256 checksums</h4>
+        <details><summary>v6.6 SHA-256 checksums</summary>
         <p class="small"><b>phonemod-v6.6.dll</b><br><code style="overflow-wrap:anywhere">69a43fac6b9d34c524e85536627b7bb02847647bb728968ae90e7fbac7986e3f</code></p>
         <p class="small"><b>PandaMart-v6.6.zip</b><br><code style="overflow-wrap:anywhere">2463e0700f2093ccdebee04a611a002aaf577022b4fa9e9882271fd4a7e20edd</code></p>
         <p class="small"><b>PandaMart-v6.6-build-assets.zip</b><br><code style="overflow-wrap:anywhere">a79760a4e70dcffc12d933b9074c49c11c3ab64e63045465b36db28fc017985c</code></p>
+        </details>
       </div>
     </div>
   </div>
@@ -902,13 +1060,13 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 <section id="about" class="about" aria-labelledby="about-h">
   <div class="wrap">
     <p class="label">Out of character</p>
-    <h2 id="about-h">What this actually is</h2>
+    <h2 id="about-h">About the mod</h2>
     <p>Everything above is satire, written in the voice of a made-up company. This section is plain fact.</p>
     <p>PandaMart is a free, fan-made mod for the single-player story mode of the game shown in the pictures. It runs offline, in story mode only. It has no online or multiplayer features.</p>
     <p>It is not affiliated with, endorsed by or connected to the game's publisher or developer. The mod contains no files taken from the game. Its catalogue photos are screenshots. You need your own copy of the game.</p>
     <p>The screenshots include earlier builds. Prices, available rooms and controls may differ.</p>
 
-    <h3>What's included</h3>
+    <details><summary>What’s included</summary>
     <ul>
       <li>Road vehicles for garages, boats for the water and aircraft for Northern Airfield. My Vehicles includes a permanent removal option for eligible parked vehicles.</li>
       <li>Two yachts, delivered from My Vehicles, with crew and deck furniture.</li>
@@ -926,7 +1084,8 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li>A file, pandamart.ini, with PandaMart's prices, takings, drug prices, wages, bribes and the times of sleeping, eating and working out. Without the file, PandaMart uses its own numbers.</li>
     </ul>
 
-    <h3>Known limits</h3>
+    </details>
+    <details><summary>Known limits</summary>
     <ul>
       <li>Back up <code>phonemod-saves</code> together with your game saves. It stores your purchases, stash, parked vehicles and extra BuckMe balance.</li>
       <li>Some staff stay at fixed posts. Some furniture has no collision.</li>
@@ -944,6 +1103,7 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
       <li>The police look-away and Clear the road end when you load a save. Clear the road is priced by straight-line distance, clears moving traffic only (parked cars stay) and can staff up to 20 posts along the route.</li>
     </ul>
 
+    </details>
     <h3>Credits and licences</h3>
     <p>PandaMart uses code from <a href="https://github.com/skuza-oss/vodka">VODKA</a>, larp and VIctory. The wardrobe interface draws on <a href="https://github.com/letilav0/VISE">VISE</a> and its catalog derives from <a href="https://github.com/ACDevkit/Kerosene">Kerosene</a>. See the <a href="https://github.com/Leering/PandaMart/blob/main/PandaMartDLL/NOTICE.txt">full credits and licence notices</a>.</p>
 
@@ -970,12 +1130,41 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
 
 <script>
 (function () {
+
+// No autoplay. Before JavaScript runs, the first listing links to its guide.
+var listings = Array.from(document.querySelectorAll('.listing'));
+var current = 0;
+document.querySelector('.stepper').hidden = false;
+document.querySelectorAll('[data-step]').forEach(function (button) {
+  button.addEventListener('click', function () {
+    listings[current].hidden = true;
+    current = (current + Number(button.dataset.step) + listings.length) % listings.length;
+    listings[current].hidden = false;
+  });
+});
+
+// Follow old bookmarks into a folded chapter, including repeated clicks.
+function reveal(hash) {
+  if (!hash) return;
+  var chapter = document.getElementById(hash.slice(1));
+  chapter = chapter && chapter.closest('details.chapter');
+  if (!chapter) return;
+  chapter.open = true;
+  chapter.scrollIntoView();
+}
+window.addEventListener('hashchange', function () { reveal(location.hash); });
+document.addEventListener('click', function (event) {
+  var link = event.target.closest('a[href^="#"]');
+  if (link && link.hash === location.hash && !event.metaKey && !event.ctrlKey && !event.shiftKey) reveal(link.hash);
+});
+reveal(location.hash);
+
   var d = document.getElementById('lb');
   if (!d || typeof d.showModal !== 'function') return; // without dialog support the links open the picture itself
   var img = document.getElementById('lb-img');
   var cap = document.getElementById('lb-cap');
   var fig = d.querySelector('figure');
-  var links = Array.prototype.slice.call(document.querySelectorAll('a.shot'));
+  var links = [];
   var at = 0;
   function show(n) {
     at = (n + links.length) % links.length;
@@ -984,13 +1173,16 @@ h4,#services h3{margin:32px 0 10px;font:500 19px/1.3 var(--sans);color:var(--tex
     img.width = +a.getAttribute('data-w');
     img.height = +a.getAttribute('data-h');
     img.alt = thumb ? thumb.alt : '';
-    cap.textContent = fc ? fc.textContent : '';
+    cap.textContent = fc ? (fc.children.length && fc.querySelector('b') ? Array.from(fc.children, function (el) { return el.textContent; }).join(' · ') : fc.textContent) : img.alt;
   }
-  links.forEach(function (a, n) {
+  document.querySelectorAll('a.shot').forEach(function (a) {
     a.addEventListener('click', function (e) {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
-      show(n);
+      var group = a.closest('.product-list, .pet-list, .chapter, section');
+      links = Array.from(group.querySelectorAll('a.shot'));
+      d.querySelector('.lb-prev').hidden = d.querySelector('.lb-next').hidden = links.length < 2;
+      show(links.indexOf(a));
       d.showModal();
     });
   });
