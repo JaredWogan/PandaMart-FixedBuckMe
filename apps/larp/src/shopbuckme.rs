@@ -27,11 +27,14 @@ pub(super) fn learn_id(found: u32) {
 /// measured by Q6 2026-12-19: a native add stops there and the title sends
 /// its own income on to the next account).
 pub(super) fn native() -> i64 {
-    // (made at run time: a launcher that rewrote the bytes 0x00fc0216 in
-    // this file, as Q6 0.5.x did for PandaMart 6.x, must not make every
-    // kind look like the measured one)
-    let measured = std::hint::black_box(0x00fc_0000u32) | 0x0216;
-    if id() == measured { 400_000 } else { 15_000 }
+    if id() == measured() { 400_000 } else { 15_000 }
+}
+
+/// The measured kind, 0x00fc0216. (Not written as one constant: a launcher
+/// that rewrote those bytes in this file, as Q6 0.5.x did for PandaMart
+/// 6.x, must not make every kind look like the measured one.)
+pub(super) fn measured() -> u32 {
+    std::hint::black_box(0x00fc_0000u32) | 0x0216
 }
 
 /// The extended balance (in-memory credits past the title's limit) only

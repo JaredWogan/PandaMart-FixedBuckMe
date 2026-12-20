@@ -767,7 +767,9 @@ fn bank_accounts([a, b]: [i64; 2], all: &[Item], parents: &[([u32; 4], u32)], ca
     // save PandaMart was measured on, 26457c8e "BuckMe Premium" in others).
     let others: Vec<u32> = parents.iter().filter(|p| chosen.contains(&p.0)).map(|p| p.1)
         .filter(|id| ![PRIMARY, WALLET, 0xdb44_180c, PENDING, 0xa61b_8949].contains(id)).collect();
-    if let [one] = others[..] {
+    if others.contains(&buckme::measured()) {
+        buckme::learn_id(buckme::measured());
+    } else if let [one] = others[..] {
         buckme::learn_id(one);
     }
     Some((chosen, format!("by the bank figure: the title's two bank buckets are the accounts {ids:?}")))
@@ -1698,8 +1700,12 @@ unsafe fn next_part(image: usize, inventory: u32, remaining: i64, tries: &mut u3
             // own: the paying stack keeps 1 (an emptied stack is deleted by
             // the title, run 116).
             let amount = remaining.min(c.count - 2);
-            let r = charge_request(image, inventory, amount as u32, Some(into), c.guid)?;
-            Ok((r, c, amount, place))
+            // The $1 back goes beside the paying stack, which has just made
+            // room for it. Sent to another account at the title's limit
+            // (BuckMe at its $15,000) the whole part was refused, and that
+            // payer skipped (Q6's log of 2026-12-20, code 0xc9ba8f18).
+            let r = charge_request(image, inventory, amount as u32, Some(c), c.guid)?;
+            Ok((r, c, amount, (c.parent, c.slot)))
         };
         // 1. Ask the inventory which stack owns a shared slot before
         // guessing from enumeration order. A remembered payer may since
@@ -2564,7 +2570,8 @@ mod payment_tests {
 // carry two more words in the request struct (+0x0c, +0x10). Which of
 // these names a payment is tested here: seven income requests of $1 to $7
 // soon after a load, each filed one way, into the first account with room;
-// the phone shows which ones get a name. On with LARP_Q6_TXTEST (default on in Q6's test builds), once.
+// the phone shows which ones get a name. On with LARP_Q6_TXTEST=1, once. (Result, 2026-12-19: all seven
+// showed "Unknown"; none of these fields names an income.)
 
 const SET_TRANSACTION_INFO: Addr = Addr(0x3e8_b290);
 const TRANSACTION_INFO_TYPE: u64 = 0xb28e_5fa5_ca55_1f78;
@@ -2603,12 +2610,12 @@ pub(crate) unsafe fn set_transaction_info(image: usize, inventory: u32, request:
 /// As `start`.
 /// The naming test is still to run (business takings wait for it).
 pub(crate) fn tx_testing() -> bool {
-    std::env::var("LARP_Q6_TXTEST").as_deref() != Ok("0") && TX_TEST_STEP.load(Ordering::Relaxed) < 7
+    std::env::var("LARP_Q6_TXTEST").as_deref() == Ok("1") && TX_TEST_STEP.load(Ordering::Relaxed) < 7
 }
 
 pub(crate) unsafe fn tx_test(image: usize, inventory: u32, all: &[Item], now: u64) -> bool {
     const STEPS: usize = 7;
-    if std::env::var("LARP_Q6_TXTEST").as_deref() == Ok("0") || TX_TEST_STEP.load(Ordering::Relaxed) >= STEPS {
+    if std::env::var("LARP_Q6_TXTEST").as_deref() != Ok("1") || TX_TEST_STEP.load(Ordering::Relaxed) >= STEPS {
         return false;
     }
     let next = TX_TEST_NEXT.load(Ordering::Relaxed);
