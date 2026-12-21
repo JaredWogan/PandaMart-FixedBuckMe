@@ -114,11 +114,18 @@ pub(super) fn daily_amount(balance: i64, due: u64) -> u32 {
 /// Only the part the title cannot handle. The last dollar keeps a live
 /// inventory stack, as it does for the other accounts.
 pub(super) fn change(balance: i64, ask: Ask) -> Option<i64> {
+    change_in(extend(), balance, ask)
+}
+
+/// `change` with the extended balance on or off. Off, income is never
+/// written in memory; a stack already over the title's limit (from an
+/// earlier extended credit) is still charged in memory, down to the limit.
+fn change_in(extend: bool, balance: i64, ask: Ask) -> Option<i64> {
     match ask {
-        Ask::Income(amount) if extend() && balance.saturating_add(i64::from(amount)) > native() => {
+        Ask::Income(amount) if extend && balance.saturating_add(i64::from(amount)) > native() => {
             Some((LIMIT - balance).max(0).min(i64::from(amount)))
         }
-        Ask::Charge(price) if balance >= native() && (extend() || balance > native()) => Some(-i64::from(price).min(balance - 1)),
+        Ask::Charge(price) if balance >= native() && (extend || balance > native()) => Some(-i64::from(price).min(balance - 1)),
         _ => None,
     }
 }
@@ -268,8 +275,8 @@ mod tests {
             let due = 2_500_000;
             let balance = start + i64::from(due);
             assert_eq!(daily_amount(start, u64::from(due)), due);
-            assert_eq!(change(start, Ask::Income(due)), Some(i64::from(due)));
-            assert_eq!(change(balance, Ask::Charge(due)), Some(-i64::from(due)));
+            assert_eq!(change_in(true, start, Ask::Income(due)), Some(i64::from(due)));
+            assert_eq!(change_in(true, balance, Ask::Charge(due)), Some(-i64::from(due)));
             let s = Snapshot { account: [0x8000_0000, 0, 4, 5], stack: [0x8000_0000, 0, 6, 7], balance };
             let other = 17_000;
             assert_eq!(Snapshot::matched(&[s.line()], balance+other, native()+other), Some(s));
@@ -279,13 +286,21 @@ mod tests {
 
     #[test]
     fn buckme_credits_only_available_room_and_never_cuts_an_existing_balance() {
-        assert_eq!(change(100, Ask::Income(399_900)), None);
-        assert_eq!(change(native(), Ask::Income(2_100_000)), Some(2_100_000));
-        assert_eq!(change(999_999_990, Ask::Income(u32::MAX)), Some(10));
-        assert_eq!(change(LIMIT, Ask::Income(1)), Some(0));
-        assert_eq!(change(LIMIT + 10, Ask::Income(1)), Some(0));
-        assert_eq!(change(LIMIT, Ask::Charge(2_100_000)), Some(-2_100_000));
-        assert_eq!(change(500_000, Ask::Charge(1_000_000)), Some(-499_999));
+        assert_eq!(change_in(true, 100, Ask::Income(399_900)), None);
+        assert_eq!(change_in(true, native(), Ask::Income(2_100_000)), Some(2_100_000));
+        assert_eq!(change_in(true, 999_999_990, Ask::Income(u32::MAX)), Some(10));
+        assert_eq!(change_in(true, LIMIT, Ask::Income(1)), Some(0));
+        assert_eq!(change_in(true, LIMIT + 10, Ask::Income(1)), Some(0));
+        assert_eq!(change_in(true, LIMIT, Ask::Charge(2_100_000)), Some(-2_100_000));
+        assert_eq!(change_in(true, 500_000, Ask::Charge(1_000_000)), Some(-499_999));
+    }
+
+    #[test]
+    fn without_the_extension_income_stays_native_and_only_an_overfull_stack_is_charged_in_memory() {
+        assert_eq!(change_in(false, native(), Ask::Income(2_100_000)), None);
+        assert_eq!(change_in(false, 100, Ask::Income(u32::MAX)), None);
+        assert_eq!(change_in(false, native(), Ask::Charge(500)), None);
+        assert_eq!(change_in(false, native() + 1000, Ask::Charge(500)), Some(-500));
     }
 
     #[test]

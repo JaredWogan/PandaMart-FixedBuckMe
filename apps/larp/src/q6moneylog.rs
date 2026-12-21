@@ -1,5 +1,5 @@
 //! A watch on the title's own money requests, for research (Q6, 2026-12-19).
-//! On unless `LARP_Q6_MONEYLOG=0` in Q6's test builds (to be opt-in before release).
+//! On only with `LARP_Q6_MONEYLOG=1`; otherwise nothing is installed.
 //!
 //! Each watched inventory native is detoured: its arguments, and the memory
 //! they point to (two levels deep), are logged before the call, and its
@@ -139,7 +139,7 @@ watched! {
 /// Installs the watch when `LARP_Q6_MONEYLOG=1`. Called once with the title's image.
 #[allow(unused_variables)]
 pub(crate) fn install(image: usize) {
-    if std::env::var("LARP_Q6_MONEYLOG").as_deref() == Ok("0") || image == 0 {
+    if std::env::var("LARP_Q6_MONEYLOG").as_deref() != Ok("1") || image == 0 {
         return;
     }
     #[cfg(not(target_os = "linux"))]
